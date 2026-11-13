@@ -1,6 +1,6 @@
 ; Builds installers\Glassview-<version>-setup.exe from the release build.
 ;
-;   cargo build --release -p prototype-ui
+;   cargo build --release -p glassview
 ;   "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\glassview.iss
 ;
 ; The version is read from [workspace.package] in Cargo.toml, so that file is the
@@ -28,11 +28,11 @@ OutputBaseFilename=Glassview-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\crates\app\assets\icon.ico
 UninstallDisplayIcon={app}\Glassview.exe
 
 [Files]
-; Until the real app crate exists, the installer ships the UI prototype.
-Source: "..\target\release\prototype-ui.exe"; DestDir: "{app}"; DestName: "Glassview.exe"; Flags: ignoreversion
+Source: "..\target\release\glassview.exe"; DestDir: "{app}"; DestName: "Glassview.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Glassview"; Filename: "{app}\Glassview.exe"

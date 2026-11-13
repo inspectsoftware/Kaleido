@@ -48,7 +48,8 @@ impl eframe::App for Proto {
 }
 
 fn main() -> eframe::Result {
-    let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]);
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
+    let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon);
     eframe::run_native(
         "Glassview · UI prototype",
         eframe::NativeOptions { viewport, ..Default::default() },
@@ -67,7 +68,7 @@ mod shots {
     /// be checked (and compared with the references) without opening a window.
     #[test]
     fn render_window() {
-        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/shots");
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
         let mut app = Proto { fake: fake::Fake::new() };
         let mut fonts_ready = false;
