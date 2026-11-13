@@ -6,3 +6,12 @@ members = ["crates/app", "crates/engine"]
 # The installer takes its version and file name from this line. Raise it for every
 # feature or bugfix: see CLAUDE.md.
 version = "0.2.1"
+
+# Debug builds of the app, optimised builds of everything else. Unoptimised, egui
+# and the PNG encoder are several times slower, and the engine's pixel loops take
+# so long per frame that it cannot hold 60 fps.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.glassview-engine]
+opt-level = 2

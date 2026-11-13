@@ -4,17 +4,20 @@
 //! state; neither call ever waits for the engine.
 //!
 //! - A command cannot fail at the call. What it did arrives later as an [`Event`].
-//! - Changing the source, size, frame rate or quality while a recording runs takes
-//!   effect when that recording stops.
+//! - Changing the source, size, frame rate, quality or audio bit rate while a
+//!   recording runs takes effect when that recording stops.
 //! - Dropping the [`Engine`] finishes the open recording before it returns.
 //! - Frames stay on the GPU from capture to encoder. Video is encoded once: the
 //!   recording and the replay buffer get the same packets.
+mod audio;
 mod capture;
 mod convert;
 mod encode;
 mod mux;
 mod pipeline;
 pub mod replay;
+
+pub use audio::{MICROPHONE, SYSTEM};
 
 use std::{
     path::PathBuf,
@@ -61,6 +64,13 @@ pub struct Settings {
     pub replay: Option<Duration>,
     /// Where recordings, clips and screenshots go. Created when needed.
     pub folder: PathBuf,
+    /// Record what the PC plays, and the microphone. Both go into one track.
+    pub system_audio: bool,
+    pub microphone: bool,
+    /// Volume of each as a multiplier, 1.0 for unchanged: `[SYSTEM, MICROPHONE]`.
+    pub gain: [f32; 2],
+    /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.
+    pub audio_kilobits: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -97,11 +107,14 @@ pub struct Snapshot {
     pub recording: Option<Duration>,
     /// How much the replay buffer holds: time and bytes.
     pub replay: Option<(Duration, usize)>,
-    /// Milliseconds per frame, averaged over half a second.
-    pub convert_ms: f32,
+    /// Milliseconds of the engine's own work per frame, averaged over half a second.
+    pub work_ms: f32,
+    /// Milliseconds from a frame going into the encoder to its packet coming out.
     pub encode_ms: f32,
-    pub write_ms: f32,
+    /// Video bit rate over the last half second.
     pub megabits: f32,
+    /// Loudest recent sample of each input after gain, 0 to 1: `[SYSTEM, MICROPHONE]`.
+    pub levels: [f32; 2],
     pub encoded_fps: f32,
     /// `encoded_fps` over the last minute, oldest first, two values a second.
     pub fps_history: Vec<f32>,

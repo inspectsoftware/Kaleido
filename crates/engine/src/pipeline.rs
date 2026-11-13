@@ -2,6 +2,7 @@
 //! packets to the replay buffer and the recording.
 use crate::{
     Command, Event, Preview, Quality, Settings, Snapshot,
+    audio::Audio,
     capture::{self, Capture},
     convert::Converter,
     encode::Encoder,
@@ -12,7 +13,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, TryRecvError},
+        atomic::Ordering::Relaxed,
+        mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -68,10 +70,10 @@ pub(crate) enum Message {
 }
 
 /// The settings that cannot change while the pipeline runs.
-type VideoKey = (usize, Option<u32>, u32, Quality);
+type Fixed = (usize, Option<u32>, u32, Quality, u32);
 
-fn video_key(settings: &Settings) -> VideoKey {
-    (settings.source, settings.height, settings.fps, settings.quality)
+fn fixed(settings: &Settings) -> Fixed {
+    (settings.source, settings.height, settings.fps, settings.quality, settings.audio_kilobits)
 }
 
 pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: Settings) {
@@ -93,7 +95,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 Ok(Message::Command(Command::Apply(new))) => {
                     settings = new;
                     if let Some(running) = &mut pipeline {
-                        running.set_replay(&settings);
+                        running.apply(&settings);
                     }
                 }
                 Ok(Message::Command(command)) => match &mut pipeline {
@@ -108,7 +110,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
 
         // A change of source, size, rate or quality needs a new pipeline. It waits
         // for the recording to end, so one file never mixes two formats.
-        if pipeline.as_ref().is_some_and(|p| p.key != video_key(&settings) && p.recording.is_none()) {
+        if pipeline.as_ref().is_some_and(|p| p.fixed != fixed(&settings) && p.recording.is_none()) {
             pipeline = None;
         }
         let Some(running) = &mut pipeline else {
@@ -127,16 +129,15 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
         };
         if let Err(e) = running.tick(&settings, &shared) {
             // The display changed mode, the GPU reset, or the encoder gave up.
-            // Save what was recorded, say why, and start again.
-            running.stop_recording(&shared, &mut writers);
+            // Dropping the pipeline completes the recording; say why, start again.
             pipeline = None;
             shared.problem(Some(explain(&e)));
             retry = Instant::now() + Duration::from_millis(500);
         }
     }
-    if let Some(mut running) = pipeline {
-        running.stop_recording(&shared, &mut writers);
-    }
+    // Dropping the pipeline closes the recording's channel; its thread then
+    // completes the file, and the join below waits for that.
+    drop(pipeline);
     for writer in writers {
         let _ = writer.join();
     }
@@ -146,10 +147,22 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     }
 }
 
+/// What the thread that owns a recording's file is sent.
+enum ToFile {
+    /// The video and audio formats: sent once, before any packet.
+    Formats(SendType, SendType),
+    Packet(Packet),
+}
+
+/// Media types are thread-safe, but the bindings cannot know that.
+struct SendType(IMFMediaType);
+unsafe impl Send for SendType {}
+
 struct Recording {
-    /// Opened when the first keyframe arrives: the file must start with one.
-    mux: Option<Mux>,
-    path: PathBuf,
+    /// Dropping this completes the file.
+    to_file: Sender<ToFile>,
+    /// The formats have been sent: the first keyframe has arrived.
+    started: bool,
     since: Instant,
 }
 
@@ -159,12 +172,11 @@ struct Window {
     frames: u32,
     bytes: usize,
     ticks: u32,
-    convert: Duration,
-    write: Duration,
+    work: Duration,
 }
 
 struct Pipeline {
-    key: VideoKey,
+    fixed: Fixed,
     name: String,
     refresh: u32,
     capture: Capture,
@@ -176,10 +188,10 @@ struct Pipeline {
     ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     to_preview: Converter,
     preview: (ID3D11Texture2D, ID3D11VideoProcessorOutputView),
-    preview_staging: ID3D11Texture2D,
-    encoder: Option<Encoder>,
-    /// The encoder has taken a frame: from here on a refused frame is a dropped one.
-    feeding: bool,
+    preview_reader: capture::Readback,
+    /// The encoder and the sound that goes with it. They run only while
+    /// something wants their packets.
+    encoder: Option<(Encoder, Audio)>,
     replay: Option<ReplayBuffer>,
     recording: Option<Recording>,
     epoch: Instant,
@@ -231,10 +243,10 @@ impl Pipeline {
         let to_preview = Converter::new(device, context, &capture.frame, from, small, fps, false)?;
         let preview = capture::texture(device, small.0, small.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
         let preview_view = to_preview.target(&preview)?;
-        let preview_staging = capture::staging_like(device, &preview)?;
+        let preview_reader = capture::Readback::new(device, &preview)?;
 
         let mut pipeline = Self {
-            key: video_key(settings),
+            fixed: fixed(settings),
             name: display.name.clone(),
             refresh: display.refresh,
             capture,
@@ -246,9 +258,8 @@ impl Pipeline {
             ring,
             to_preview,
             preview: (preview, preview_view),
-            preview_staging,
+            preview_reader,
             encoder: None,
-            feeding: false,
             replay: None,
             recording: None,
             epoch: Instant::now(),
@@ -258,15 +269,22 @@ impl Pipeline {
             window_start: Instant::now(),
             shown: Snapshot::default(),
         };
-        pipeline.set_replay(settings);
+        pipeline.apply(settings);
         Ok(pipeline)
     }
 
-    fn set_replay(&mut self, settings: &Settings) {
+    /// Takes over the settings that can change while running.
+    fn apply(&mut self, settings: &Settings) {
         match (settings.replay, &mut self.replay) {
             (Some(keep), Some(buffer)) => buffer.set_keep(keep),
             (Some(keep), None) => self.replay = Some(ReplayBuffer::new(keep, REPLAY_BUDGET)),
             (None, _) => self.replay = None,
+        }
+        if let Some((_, audio)) = &self.encoder {
+            for (which, on) in [settings.system_audio, settings.microphone].into_iter().enumerate() {
+                audio.mixer.enabled[which].store(on, Relaxed);
+                audio.mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
+            }
         }
     }
 
@@ -277,11 +295,11 @@ impl Pipeline {
         // Waiting on the display paces the loop and keeps the newest image at hand.
         // The waits are short so the encoder is looked at every couple of
         // milliseconds: it only says "next frame, please" after its last output
-        // was collected, and a late look means a refused frame.
+        // was collected.
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             self.capture.poll(left.min(Duration::from_millis(2)))?;
-            if let Some(encoder) = &mut self.encoder {
+            if let Some((encoder, _)) = &mut self.encoder {
                 encoder.poll(&mut self.packets)?;
             }
             if left < Duration::from_millis(1) {
@@ -289,46 +307,54 @@ impl Pipeline {
             }
         }
 
-        let convert_started = Instant::now();
+        let work_started = Instant::now();
         self.capture.compose(settings.cursor);
         // Half rate is plenty for the preview, and only while a window shows it.
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_secs(1);
         if watched && (self.fps < 50 || self.tick % 2 == 0) {
+            // Collect the picture asked for a tick or two ago, then ask for the
+            // next. Waiting for the GPU here would stall the whole loop.
+            if let Some((width, height, rgba)) = self.preview_reader.collect(&self.capture.context)? {
+                *shared.preview.lock().unwrap() = Some(Arc::new(Preview { serial: self.tick, width, height, rgba }));
+            }
             self.to_preview.convert(&self.preview.1)?;
-            let (width, height, rgba) = capture::read_rgba(&self.capture.context, &self.preview_staging, &self.preview.0)?;
-            *shared.preview.lock().unwrap() = Some(Arc::new(Preview { serial: self.tick, width, height, rgba }));
+            self.preview_reader.request(&self.capture.context, &self.preview.0);
         }
 
-        // The encoder runs only while something wants its packets.
         if self.replay.is_none() && self.recording.is_none() {
             self.encoder = None;
-            self.feeding = false;
         } else {
             if self.encoder.is_none() {
-                self.encoder = Some(Encoder::new(&self.manager, self.output, self.fps, self.bitrate)?);
+                let encoder = Encoder::new(&self.manager, self.output, self.fps, self.bitrate)?;
+                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits)?));
+                self.apply(settings);
             }
-            let encoder = self.encoder.as_mut().unwrap();
-            encoder.poll(&mut self.packets)?;
+            let (encoder, audio) = self.encoder.as_mut().unwrap();
             let (texture, view) = &self.ring[self.tick as usize % RING];
             self.to_encoder.convert(view)?;
             let pts = self.tick as i64 * SECOND / self.fps as i64;
-            if encoder.push(texture, pts, SECOND / self.fps as i64)? {
-                self.feeding = true;
-            } else if self.feeding {
+            // While the encoder warms up it refuses frames; that is not a drop.
+            if !encoder.push(texture, pts, SECOND / self.fps as i64)? && encoder.produced > 0 {
                 self.shown.dropped += 1;
             }
             encoder.poll(&mut self.packets)?;
+            audio.poll(&mut self.packets)?;
         }
-        self.window.convert += convert_started.elapsed();
+        self.window.work += work_started.elapsed();
 
-        let write_started = Instant::now();
         for packet in std::mem::take(&mut self.packets) {
-            self.window.frames += 1;
-            self.window.bytes += packet.data.len();
-            if let Some(recording) = &mut self.recording {
-                if let Err(e) = Self::write(recording, &packet, self.encoder.as_ref()) {
-                    // Most likely the disk: keep capturing, give up on this file.
-                    shared.fail(format!("Recording stopped: {}", e.message()));
+            if packet.track == Track::Video {
+                self.window.frames += 1;
+                self.window.bytes += packet.data.len();
+            }
+            if let (Some(recording), Some((encoder, audio))) = (&mut self.recording, &self.encoder) {
+                if !recording.started && packet.track == Track::Video && packet.key {
+                    if let Some(video) = encoder.stream_type() {
+                        recording.started = recording.to_file.send(ToFile::Formats(SendType(video), SendType(audio.stream_type()))).is_ok();
+                    }
+                }
+                // A closed channel means the file's thread hit an error and said so.
+                if recording.started && recording.to_file.send(ToFile::Packet(packet.clone())).is_err() {
                     self.recording = None;
                 }
             }
@@ -336,38 +362,23 @@ impl Pipeline {
                 replay.push(packet);
             }
         }
-        self.window.write += write_started.elapsed();
         self.window.ticks += 1;
         self.publish(shared);
 
         // If the loop fell behind, skip the missed frames instead of chasing them.
         let now = (self.epoch.elapsed().as_secs_f64() * self.fps as f64) as u64;
-        if now > self.tick + 1 && self.feeding {
+        if now > self.tick + 1 && self.encoder.as_ref().is_some_and(|(encoder, _)| encoder.produced > 0) {
             self.shown.dropped += now - self.tick - 1;
         }
         self.tick = (self.tick + 1).max(now);
         Ok(())
     }
 
-    fn write(recording: &mut Recording, packet: &Packet, encoder: Option<&Encoder>) -> Result<()> {
-        if recording.mux.is_none() && packet.track == Track::Video && packet.key {
-            if let Some(kind) = encoder.and_then(|e| e.stream_type()) {
-                recording.mux = Some(Mux::create(&recording.path, &kind, None, true)?);
-            }
-        }
-        match &mut recording.mux {
-            Some(mux) => mux.write(packet),
-            None => Ok(()),
-        }
-    }
-
     fn publish(&mut self, shared: &Shared) {
         let elapsed = self.window_start.elapsed();
         if elapsed >= Duration::from_millis(500) {
             let window = std::mem::take(&mut self.window);
-            let ticks = window.ticks.max(1) as f32;
-            self.shown.convert_ms = window.convert.as_secs_f32() * 1000.0 / ticks;
-            self.shown.write_ms = window.write.as_secs_f32() * 1000.0 / ticks;
+            self.shown.work_ms = window.work.as_secs_f32() * 1000.0 / window.ticks.max(1) as f32;
             self.shown.megabits = window.bytes as f32 * 8.0 / 1e6 / elapsed.as_secs_f32();
             self.shown.encoded_fps = window.frames as f32 / elapsed.as_secs_f32();
             self.shown.fps_history.push(self.shown.encoded_fps);
@@ -380,8 +391,10 @@ impl Pipeline {
         self.shown.refresh = self.refresh;
         self.shown.output = self.output;
         self.shown.fps = self.fps;
-        self.shown.encoder = self.encoder.as_ref().map_or(String::new(), |e| e.name.clone());
-        self.shown.encode_ms = self.encoder.as_ref().map_or(0.0, |e| e.latency * 1000.0);
+        let running = self.encoder.as_ref();
+        self.shown.encoder = running.map_or(String::new(), |(encoder, _)| encoder.name.clone());
+        self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency * 1000.0);
+        self.shown.levels = running.map_or([0.0; 2], |(_, audio)| [0, 1].map(|i| f32::from_bits(audio.mixer.level[i].load(Relaxed))));
         self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed());
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         *shared.snapshot.lock().unwrap() = self.shown.clone();
@@ -391,32 +404,31 @@ impl Pipeline {
         match command {
             Command::Record(true) if self.recording.is_none() => match file(&settings.folder, "", "mp4") {
                 Ok(path) => {
-                    self.recording = Some(Recording { mux: None, path, since: Instant::now() });
-                    // Start the file now instead of at the next regular keyframe.
-                    if let Some(encoder) = &self.encoder {
-                        encoder.force_keyframe();
+                    let (to_file, inbox) = channel();
+                    let shared = shared.clone();
+                    writers.push(std::thread::spawn(move || record(path, inbox, shared)));
+                    let mut recording = Recording { to_file, started: false, since: Instant::now() };
+                    // A file must start on a keyframe. With instant replay on, the
+                    // newest one is already in the buffer, at most two seconds
+                    // back: start from it instead of waiting for the next.
+                    let formats = self.encoder.as_ref().and_then(|(encoder, audio)| Some((SendType(encoder.stream_type()?), SendType(audio.stream_type()))));
+                    let lead = self.replay.as_ref().map_or(Vec::new(), |replay| replay.last(Duration::ZERO));
+                    if let (Some((video, audio)), false) = (formats, lead.is_empty()) {
+                        recording.started = recording.to_file.send(ToFile::Formats(video, audio)).is_ok();
+                        for packet in lead {
+                            let _ = recording.to_file.send(ToFile::Packet(packet));
+                        }
                     }
+                    self.recording = Some(recording);
                 }
                 Err(e) => shared.fail(format!("Cannot record to {}: {e}", settings.folder.display())),
             },
-            Command::Record(false) => self.stop_recording(shared, writers),
+            // Dropping the recording closes its channel; its thread completes the file.
+            Command::Record(false) => self.recording = None,
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot => self.screenshot(settings, shared, writers),
             Command::Record(true) | Command::Apply(_) => {}
         }
-    }
-
-    fn stop_recording(&mut self, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
-        let Some(recording) = self.recording.take() else { return };
-        let Some(mux) = recording.mux else {
-            return shared.fail("The recording was too short to save");
-        };
-        let shared = shared.clone();
-        // Completing a long file can take a moment; do not hold up the capture.
-        writers.push(std::thread::spawn(move || match mux.finish() {
-            Ok(()) => shared.emit(Event::RecordingSaved(recording.path)),
-            Err(e) => shared.fail(format!("The recording could not be completed: {}", e.message())),
-        }));
     }
 
     fn save_clip(&mut self, last: Duration, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
@@ -424,22 +436,22 @@ impl Pipeline {
             return shared.fail("Instant replay is off");
         };
         let packets = replay.last(last);
-        let kind = self.encoder.as_ref().and_then(|e| e.stream_type());
-        let (Some(kind), false) = (kind, packets.is_empty()) else {
+        let formats = self.encoder.as_ref().and_then(|(encoder, audio)| Some((SendType(encoder.stream_type()?), SendType(audio.stream_type()))));
+        let (Some(formats), false) = (formats, packets.is_empty()) else {
             return shared.fail("Instant replay has nothing to save yet");
         };
         let path = match file(&settings.folder, "Clip ", "mp4") {
             Ok(path) => path,
             Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
         };
-        // The packets are shared with the buffer, not copied, so this is instant
-        // and the file is written off the capture thread.
-        let (shared, kind) = (shared.clone(), SendType(kind));
+        // The packets are shared with the buffer, not copied, so taking them is
+        // instant, and the file is written off the capture thread.
+        let shared = shared.clone();
         writers.push(std::thread::spawn(move || {
-            let kind = kind;
+            let formats = formats;
             let written = (|| {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-                let mut mux = Mux::create(&path, &kind.0, None, false)?;
+                let mut mux = Mux::create(&path, &formats.0.0, Some(&formats.1.0), false)?;
                 for packet in &packets {
                     mux.write(packet)?;
                 }
@@ -479,9 +491,30 @@ impl Pipeline {
     }
 }
 
-/// Media types are thread-safe, but the bindings cannot know that.
-struct SendType(IMFMediaType);
-unsafe impl Send for SendType {}
+/// The thread that owns one recording's file. It ends, and completes the file,
+/// when the engine drops its end of the channel.
+fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>) {
+    let written = (|| {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let mut mux = None;
+        for message in inbox {
+            match (message, &mut mux) {
+                (ToFile::Formats(video, audio), _) => mux = Some(Mux::create(&path, &video.0, Some(&audio.0), true)?),
+                (ToFile::Packet(packet), Some(mux)) => mux.write(&packet)?,
+                (ToFile::Packet(_), None) => {}
+            }
+        }
+        match mux {
+            Some(mux) => mux.finish().map(|()| true),
+            None => Ok(false),
+        }
+    })();
+    match written {
+        Ok(true) => shared.emit(Event::RecordingSaved(path)),
+        Ok(false) => shared.fail("The recording was too short to save"),
+        Err(e) => shared.fail(format!("Recording stopped: {}", e.message())),
+    }
+}
 
 /// A new file name in `folder` that does not exist yet, stamped with local time.
 fn file(folder: &Path, kind: &str, extension: &str) -> std::io::Result<PathBuf> {

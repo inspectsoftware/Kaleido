@@ -17,11 +17,14 @@ use windows::{
 pub struct Encoder {
     transform: IMFTransform,
     events: IMFMediaEventGenerator,
-    codec: Option<ICodecAPI>,
     /// Shown to the user: which encoder is in use.
     pub name: String,
     /// How many frames the encoder has asked for and not yet been given.
     wanted: u32,
+    /// A frame that arrived before the encoder asked for one.
+    waiting: Option<(IMFSample, i64)>,
+    /// Packets produced so far. Zero means the encoder is still warming up.
+    pub produced: u64,
     provides_samples: bool,
     output_size: u32,
     /// SPS and PPS: what a player needs before the first frame.
@@ -73,8 +76,7 @@ impl Encoder {
             transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)?;
 
             // Encoder options are best effort: not every driver knows every one.
-            let codec = transform.cast::<ICodecAPI>().ok();
-            if let Some(codec) = &codec {
+            if let Ok(codec) = transform.cast::<ICodecAPI>() {
                 let _ = codec.SetValue(&CODECAPI_AVEncCommonRateControlMode, &number(eAVEncCommonRateControlMode_CBR.0 as u32));
                 let _ = codec.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &number(bitrate));
                 // A keyframe every two seconds: the grain at which a clip can start.
@@ -98,9 +100,10 @@ impl Encoder {
             Ok(Self {
                 transform,
                 events,
-                codec,
                 name,
                 wanted: 0,
+                waiting: None,
+                produced: 0,
                 provides_samples: info.dwFlags & provides != 0,
                 output_size: info.cbSize,
                 header: Vec::new(),
@@ -113,33 +116,34 @@ impl Encoder {
         }
     }
 
-    /// Asks for a keyframe now, so a recording can start without waiting for one.
-    pub fn force_keyframe(&self) {
-        if let Some(codec) = &self.codec {
-            unsafe {
-                let _ = codec.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &number(1));
-            }
-        }
-    }
-
-    /// Hands a frame to the encoder. Returns false when the encoder is not ready
-    /// for one: the frame is dropped and the caller counts it.
+    /// Hands a frame to the encoder. If the encoder is not ready, the frame waits
+    /// and goes in at the next `poll` that finds it ready. Only one frame can
+    /// wait: returns false when this one pushed an older one out, which is a
+    /// dropped frame for the caller to count.
     pub fn push(&mut self, frame: &ID3D11Texture2D, pts: i64, duration: i64) -> Result<bool> {
-        if self.wanted == 0 {
-            return Ok(false);
-        }
-        unsafe {
+        let sample = unsafe {
             let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, frame, 0, false)?;
             buffer.SetCurrentLength(buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts)?;
             sample.SetSampleDuration(duration)?;
-            self.transform.ProcessInput(0, &sample, 0)?;
+            sample
+        };
+        let displaced = self.waiting.replace((sample, pts)).is_some();
+        self.feed()?;
+        Ok(!displaced)
+    }
+
+    fn feed(&mut self) -> Result<()> {
+        if self.wanted > 0 {
+            if let Some((sample, pts)) = self.waiting.take() {
+                unsafe { self.transform.ProcessInput(0, &sample, 0)? };
+                self.wanted -= 1;
+                self.sent.push_back((pts, Instant::now()));
+            }
         }
-        self.wanted -= 1;
-        self.sent.push_back((pts, Instant::now()));
-        Ok(true)
+        Ok(())
     }
 
     /// Collects what the encoder has finished since the last call. Never waits.
@@ -153,6 +157,7 @@ impl Encoder {
             let kind = unsafe { event.GetType()? };
             if kind == METransformNeedInput.0 as u32 {
                 self.wanted += 1;
+                self.feed()?;
             } else if kind == METransformHaveOutput.0 as u32 {
                 if let Some(packet) = self.output()? {
                     packets.push(packet);
@@ -199,6 +204,7 @@ impl Encoder {
                 self.header = self.find_header(&data);
             }
             let duration = sample.GetSampleDuration().unwrap_or(crate::replay::SECOND / self.fps as i64);
+            self.produced += 1;
             Ok(Some(Packet { track: Track::Video, pts, duration, key, data: data.into() }))
         }
     }

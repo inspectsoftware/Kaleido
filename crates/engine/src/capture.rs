@@ -43,8 +43,10 @@ pub fn displays() -> Result<Vec<Display>> {
                     adapter: adapter.clone(),
                     output: output.cast()?,
                     name: String::new(),
-                    width: (area.right - area.left) as u32,
-                    height: (area.bottom - area.top) as u32,
+                    // The mode's own size: the desktop rectangle is scaled for
+                    // programs that are not DPI aware.
+                    width: if mode.dmPelsWidth > 0 { mode.dmPelsWidth } else { (area.right - area.left) as u32 },
+                    height: if mode.dmPelsHeight > 0 { mode.dmPelsHeight } else { (area.bottom - area.top) as u32 },
                     refresh: mode.dmDisplayFrequency,
                 }));
             }
@@ -107,7 +109,14 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
-            Ok(Self { device, context, duplication, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false })
+            let mut capture = Self { device, context, duplication, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
+            // A new duplication hands out one empty frame, then the desktop.
+            // Wait for the desktop, or the first pictures made would be black.
+            let patience = std::time::Instant::now() + Duration::from_secs(1);
+            while !capture.seen && std::time::Instant::now() < patience {
+                capture.poll(Duration::from_millis(100))?;
+            }
+            Ok(capture)
         }
     }
 
@@ -118,9 +127,9 @@ impl Capture {
             let (mut info, mut resource) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
             match self.duplication.AcquireNextFrame(wait.as_millis() as u32, &mut info, &mut resource) {
                 Ok(()) => {
-                    // A frame with no present time only moved the pointer. The very
-                    // first frame has none either, and it is the whole desktop.
-                    if let (true, Some(resource)) = (info.LastPresentTime != 0 || !self.seen, resource) {
+                    // A frame with no present time carries no picture: it only moved
+                    // the pointer, or it is the empty first frame of a new duplication.
+                    if let (true, Some(resource)) = (info.LastPresentTime != 0, resource) {
                         self.context.CopyResource(&self.clean, &resource.cast::<ID3D11Texture2D>()?);
                         self.seen = true;
                     }
@@ -200,14 +209,21 @@ pub fn staging_like(device: &ID3D11Device, source: &ID3D11Texture2D) -> Result<I
 }
 
 /// Copies a BGRA texture to system memory as tightly packed RGBA rows, through
-/// a texture from `staging_like`.
+/// a texture from `staging_like`. Waits for the GPU, which can take tens of
+/// milliseconds: fine for a screenshot, not for every frame.
 pub fn read_rgba(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, source: &ID3D11Texture2D) -> Result<(u32, u32, Vec<u8>)> {
+    unsafe { context.CopyResource(staging, source) };
+    mapped(context, staging, 0)
+}
+
+/// The pixels of a staging texture. `flags` is 0 to wait for the GPU, or
+/// `D3D11_MAP_FLAG_DO_NOT_WAIT` to fail with "still drawing" instead.
+fn mapped(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, flags: u32) -> Result<(u32, u32, Vec<u8>)> {
     unsafe {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         staging.GetDesc(&mut desc);
-        context.CopyResource(staging, source);
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
-        context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        context.Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut map))?;
         let (w, h) = (desc.Width as usize, desc.Height as usize);
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
@@ -218,5 +234,66 @@ pub fn read_rgba(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, sourc
         }
         context.Unmap(staging, 0);
         Ok((desc.Width, desc.Height, rgba))
+    }
+}
+
+/// Reads pictures back from the GPU without ever waiting for it: a picture is
+/// asked for on one call and collected on a later one. For the live preview.
+pub struct Readback {
+    staging: Vec<ID3D11Texture2D>,
+    /// Slots whose copy has been asked for, oldest first.
+    waiting: std::collections::VecDeque<usize>,
+}
+
+impl Readback {
+    pub fn new(device: &ID3D11Device, like: &ID3D11Texture2D) -> Result<Self> {
+        // Three in flight covers a GPU that takes up to about 100 ms at 30 pictures a second.
+        let staging = (0..3).map(|_| staging_like(device, like)).collect::<Result<_>>()?;
+        Ok(Self { staging, waiting: Default::default() })
+    }
+
+    /// Asks for a copy of `source` as it is now. Does nothing if every slot is busy.
+    pub fn request(&mut self, context: &ID3D11DeviceContext, source: &ID3D11Texture2D) {
+        let Some(free) = (0..self.staging.len()).find(|slot| !self.waiting.contains(slot)) else { return };
+        unsafe {
+            context.CopyResource(&self.staging[free], source);
+            // Without this the copy can sit unsent, and would never become ready.
+            context.Flush();
+        }
+        self.waiting.push_back(free);
+    }
+
+    /// The oldest picture asked for, if the GPU has finished it.
+    pub fn collect(&mut self, context: &ID3D11DeviceContext) -> Result<Option<(u32, u32, Vec<u8>)>> {
+        let Some(&slot) = self.waiting.front() else { return Ok(None) };
+        match mapped(context, &self.staging[slot], D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+            Ok(picture) => {
+                self.waiting.pop_front();
+                Ok(Some(picture))
+            }
+            Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How bright the newest composed frame is, 0 to 255.
+    fn brightness(capture: &mut Capture) -> f64 {
+        capture.compose(false);
+        let staging = staging_like(&capture.device, &capture.frame).unwrap();
+        let (_, _, rgba) = read_rgba(&capture.context, &staging, &capture.frame).unwrap();
+        rgba.chunks_exact(4).map(|p| p[0] as f64 + p[1] as f64 + p[2] as f64).sum::<f64>() / (rgba.len() / 4 * 3) as f64
+    }
+
+    #[test]
+    #[ignore = "needs a display"]
+    fn the_first_image_is_the_desktop() {
+        let displays = displays().unwrap();
+        let mut capture = Capture::open(&displays[0]).unwrap();
+        let first = brightness(&mut capture);
+        assert!(first > 1.0, "the first image is black ({first:.2})");
     }
 }
