@@ -5,4 +5,4 @@ members = ["prototype-ui"]
 [workspace.package]
 # The installer takes its version and file name from this line. Raise it for every
 # feature or bugfix: see CLAUDE.md.
-version = "0.1.0"
+version = "0.1.1"

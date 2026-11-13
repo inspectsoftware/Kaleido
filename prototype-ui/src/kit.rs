@@ -36,25 +36,12 @@ pub const R: f32 = 5.0;
 pub mod ico {
     pub const MONITOR: &str = "\u{E7F4}";
     pub const CAMERA: &str = "\u{E722}";
-    pub const VIDEO: &str = "\u{E714}";
     pub const HISTORY: &str = "\u{E81C}";
     pub const LAYERS: &str = "\u{E81E}";
     pub const REFRESH: &str = "\u{E72C}";
     pub const FULLSCREEN: &str = "\u{E740}";
     pub const PAUSE: &str = "\u{E769}";
-    pub const PLAY: &str = "\u{E768}";
     pub const DOWN: &str = "\u{E70D}";
-    pub const LEFT: &str = "\u{E76B}";
-    pub const RIGHT: &str = "\u{E76C}";
-    pub const SETTINGS: &str = "\u{E713}";
-    pub const MIC: &str = "\u{E720}";
-    pub const VOLUME: &str = "\u{E767}";
-    pub const LIBRARY: &str = "\u{E8B7}";
-    pub const CUT: &str = "\u{E8C6}";
-    pub const DELETE: &str = "\u{E74D}";
-    pub const COPY: &str = "\u{E8C8}";
-    pub const SHARE: &str = "\u{E72D}";
-    pub const SEARCH: &str = "\u{E721}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }
@@ -188,7 +175,6 @@ pub fn tile(ui: &Ui, r: Rect, name: &str, note: &str, live: bool) -> Rect {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Plain,
-    Primary,
     Ghost,
 }
 
@@ -200,9 +186,8 @@ pub fn button_w(ui: &Ui, glyph: &str, label: &str, chevron: bool) -> f32 {
 pub fn button(ui: &Ui, r: Rect, salt: impl Salt, glyph: &str, label: &str, chevron: bool, kind: Kind) -> Response {
     let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
     let p = ui.painter();
-    let fg = if kind == Kind::Primary { Color32::WHITE } else { TEXT };
+    let fg = TEXT;
     match kind {
-        Kind::Primary => drop(p.rect_filled(r, R, if resp.hovered() { ACCENT.gamma_multiply(0.88) } else { ACCENT })),
         // Outlined, so it reads as a button both on the page and on a tile.
         Kind::Plain => drop(p.rect(r, R, if resp.hovered() { RAISED } else { PANEL }, Stroke::new(1.0, LINE), StrokeKind::Inside)),
         Kind::Ghost if resp.hovered() => drop(p.rect_filled(r, R, RAISED)),
@@ -389,7 +374,7 @@ pub fn badge(ui: &Ui, at: Pos2, dot: Color32, s: &str) -> f32 {
 }
 
 /// Stand-in for video: a dusk landscape whose hue depends on `seed`.
-pub fn scene(ui: &Ui, r: Rect, seed: u32, dim: f32) {
+pub fn scene(ui: &Ui, r: Rect, seed: u32) {
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     let hsv = |h: f32, s: f32, v: f32| -> Color32 { ecolor::Hsva::new((h + seed as f32 * 0.137).fract(), s, v, 1.0).into() };
     let band = |m: &mut Mesh, r: Rect, top: Color32, bottom: Color32| {
@@ -428,20 +413,14 @@ pub fn scene(ui: &Ui, r: Rect, seed: u32, dim: f32) {
         }
     }
     p.add(Shape::mesh(hills));
-    if dim > 0.0 {
-        p.rect_filled(r, 0.0, Color32::from_black_alpha((dim * 255.0) as u8));
-    }
 }
 
 /// A clip thumbnail: the scene plus its length in the corner.
-pub fn thumb(ui: &Ui, r: Rect, seed: u32, secs: u32, selected: bool) {
-    scene(ui, r, seed, 0.0);
+pub fn thumb(ui: &Ui, r: Rect, seed: u32, secs: u32) {
+    scene(ui, r, seed);
     let p = ui.painter();
     let len = mmss(secs);
     let tag = Rect::from_min_max(r.max - vec2(text_w(ui, &len, mono(10.5)) + 16.0, 24.0), r.max - vec2(6.0, 6.0));
     p.rect_filled(tag, 3.0, Color32::from_black_alpha(190));
     p.text(tag.center(), Align2::CENTER_CENTER, len, mono(10.5), TEXT);
-    if selected {
-        p.rect_stroke(r, 0.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
-    }
 }

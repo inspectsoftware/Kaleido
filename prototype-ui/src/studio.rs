@@ -60,7 +60,7 @@ fn preview(ui: &Ui, r: Rect, s: &mut Fake) {
     card(ui, r, PANEL);
     let bar = Rect::from_min_max(pos2(r.left() + 10.0, r.bottom() - 38.0), pos2(r.right() - 10.0, r.bottom()));
     let view = Rect::from_min_max(r.min, pos2(r.right(), bar.top()));
-    scene(ui, view, s.source as u32, 0.0);
+    scene(ui, view, s.source as u32);
     let mut x = view.left() + 10.0;
     if s.replay_on() {
         x += badge(ui, pos2(x, view.top() + 10.0), TEXT, &format!("REPLAY {}", mmss(s.buffer_secs()))) + GAP;
@@ -194,7 +194,7 @@ fn clip_list(ui: &Ui, r: Rect, s: &mut Fake) {
         }
         card(ui, row, if i == s.selected || resp.hovered() { RAISED } else { INSET });
         let th = Rect::from_min_size(row.min + vec2(6.0, 6.0), vec2(92.0, 52.0));
-        thumb(ui, th, c.seed, c.secs, false);
+        thumb(ui, th, c.seed, c.secs);
         p.text(pos2(th.right() + 12.0, row.center().y - 10.0), Align2::LEFT_CENTER, &c.title, sb(13.0), TEXT);
         p.text(pos2(th.right() + 12.0, row.center().y + 10.0), Align2::LEFT_CENTER, format!("{} · {} MB", c.when, c.mb), f(12.0), DIM);
     }

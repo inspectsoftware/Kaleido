@@ -22,13 +22,11 @@ pub struct Fake {
     pub scrub: f32,
     pub clips: Vec<Clip>,
     pub selected: usize,
-    pub trim: [f32; 2],
     pub toast: Option<(String, f64)>,
     /// Every setting, keyed by `settings::Item::key`.
     pub values: HashMap<&'static str, usize>,
     pub tab: usize,
     pub side: usize,
-    pub filter: usize,
     /// Microphone and system gain, 0 to 1 across the knob.
     pub gain: [f32; 2],
 }
@@ -53,12 +51,10 @@ impl Fake {
             scrub: 0.0,
             clips: (1..).zip(clips).map(|(seed, (title, secs, when, mb))| Clip { title: title.into(), secs, when: when.into(), mb, seed }).collect(),
             selected: 0,
-            trim: [0.15, 0.8],
             toast: None,
             values: settings::items().map(|i| (i.key, i.default)).collect(),
             tab: 1,
             side: 0,
-            filter: 0,
             gain: [0.75, 0.83],
         }
     }

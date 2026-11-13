@@ -4,8 +4,8 @@ Glassview is a Windows screen recorder and clipper written in Rust. It does thre
 record to a file, keep the last few minutes in memory and save clips from them, and
 manage what was captured. This file says which modules do that and where the seams are.
 
-Status: design only. The one thing built so far is the throwaway UI prototype in
-`prototype-ui/`, which is also what the installer ships for now.
+Status: design only. The one thing built so far is the UI prototype in
+`prototype-ui/`: the main window on a fake engine. The installer ships it for now.
 
 ## Terms
 
@@ -175,6 +175,8 @@ The interface is the test surface.
    must not repaint while hidden.
 
 ## Look
+ main window is the **Studio** layout: preview and a strip of instrument tiles on left, settings or recent clips on the right, actions along the top. The owner it on 2026-11-14 out of three prototype variants. The other two (a clips-first and a hotkey Overlay) and the switcher between them are on branch
+`prototype/ui-variants`.
 
 Two references from the owner, both kept in `reference/`:
 
@@ -212,7 +214,7 @@ Glassview/
   crates/engine/     glassview-engine      planned
   crates/library/    glassview-library     planned
   crates/app/        glassview (binary)    planned
-  prototype-ui/      throwaway UI prototype; delete once a variant is chosen
+  prototype-ui/      the Studio window on a fake engine; becomes crates/app
   reference/         the owner's two design references
   installer/         Inno Setup script
   installers/        one installer per feature or bugfix (see CLAUDE.md)
@@ -224,6 +226,6 @@ Glassview/
    also the spike for decision 4.
 2. Replay buffer and `SaveClip`.
 3. Audio: system and microphone, in sync.
-4. The real UI, from the chosen prototype variant, on the engine.
+4. The real UI: the Studio window from `prototype-ui`, moved onto the engine.
 5. Library and trimmer.
 6. Window and game capture, hotkeys, tray.
