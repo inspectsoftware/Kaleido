@@ -1278,17 +1278,19 @@ dependencies = [
 
 [[package]]
 name = "glassview"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui_kittest",
+ "glassview-engine",
  "image",
+ "windows",
  "winresource",
 ]
 
 [[package]]
 name = "glassview-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "png",
  "windows",

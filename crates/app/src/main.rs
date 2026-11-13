@@ -1,84 +1,212 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console behind the installed app
-//! PROTOTYPE of the Glassview main window, on a fake engine.
-//!
-//! The layout question is settled: the owner picked "Studio" out of three variants.
-//! The other two, and the switcher between them, are on branch `prototype/ui-variants`.
-//! What is left to do here is replace `fake` with the real engine (DESIGN.md).
+//! Glassview's window. It draws the engine's state and turns clicks into engine
+//! commands; it holds no capture logic (DESIGN.md).
 use eframe::egui::*;
+use glassview_engine::{Command, Engine, Event};
+use std::{
+    path::PathBuf,
+    sync::{Arc, atomic::Ordering::Relaxed},
+    thread::JoinHandle,
+    time::Duration,
+};
 
-mod fake;
+mod background;
 mod kit;
 mod settings;
+mod state;
 mod studio;
+mod win;
 
-struct Proto {
-    fake: fake::Fake,
+use state::{Action, State};
+
+/// The whole window for one frame. Free of the engine, so a test can draw it.
+fn draw(root: &mut Ui, state: &mut State) {
+    let full = root.ctx().content_rect();
+    let ui = &mut root.new_child(UiBuilder::new().max_rect(full));
+    ui.set_clip_rect(full);
+    ui.painter().rect_filled(full, 0.0, kit::BG);
+    state.t = ui.input(|i| i.time);
+    studio::show(ui, state);
+
+    // What the last action did. Bad news stays longer.
+    let Some((text, since, bad)) = &state.toast else { return };
+    if state.t - since > if *bad { 7.0 } else { 3.0 } {
+        return;
+    }
+    let text = kit::elide(ui, text, kit::sb(13.5), full.width() - 200.0);
+    let r = Rect::from_center_size(pos2(full.center().x, full.top() + 84.0), vec2(kit::text_w(ui, &text, kit::sb(13.5)) + 52.0, 38.0));
+    kit::card(ui, r, kit::RAISED);
+    ui.painter().circle_filled(r.left_center() + vec2(18.0, 0.0), 4.0, if *bad { kit::ACCENT } else { kit::TEXT });
+    ui.painter().text(r.left_center() + vec2(32.0, -1.0), Align2::LEFT_CENTER, text, kit::sb(13.5), kit::TEXT);
 }
 
-impl Proto {
-    fn draw(&mut self, root: &mut Ui) {
-        let full = root.ctx().content_rect();
-        let ui = &mut root.new_child(UiBuilder::new().max_rect(full));
-        ui.set_clip_rect(full);
-        ui.painter().rect_filled(full, 0.0, kit::BG);
-        self.fake.t = ui.input(|i| i.time);
-        studio::show(ui, &mut self.fake);
-        self.toast(ui, full);
+struct App {
+    state: State,
+    engine: Arc<Engine>,
+    shared: background::Shared,
+    background: Option<JoinHandle<()>>,
+    settings_file: PathBuf,
+    /// The preview picture now on screen.
+    shown: u64,
+    /// When the display list and the output folder were last looked at.
+    looked: f64,
+}
+
+impl App {
+    fn new(ctx: &Context) -> Self {
+        kit::install(ctx);
+        let settings_file = win::settings_file();
+        let mut state = State::new(win::videos().join("Glassview"));
+        state.load(&settings_file);
+        state.sources = glassview_engine::sources();
+        state.source = state.source.min(state.sources.len().saturating_sub(1));
+        state.scan();
+
+        let engine = Arc::new(Engine::start(state.settings()));
+        let shared = background::Shared { events: Default::default(), sound: Arc::new((state.get("replay.sound") == 1).into()), stop: Default::default() };
+        let wake = ctx.clone();
+        let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
+        Self { state, engine, shared, background: Some(background), settings_file, shown: u64::MAX, looked: 0.0 }
     }
 
-    /// What the last action did, so every click visibly changes something.
-    fn toast(&self, ui: &Ui, full: Rect) {
-        let Some((msg, since)) = &self.fake.toast else { return };
-        if self.fake.t - since > 3.0 {
-            return;
+    fn frame(&mut self, ui: &mut Ui) {
+        let state = &mut self.state;
+        state.snap = self.engine.snapshot();
+        if let Some(preview) = self.engine.preview().filter(|p| p.serial != self.shown) {
+            self.shown = preview.serial;
+            let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
+            match &mut state.preview {
+                Some(texture) => texture.set(image, TextureOptions::LINEAR),
+                None => state.preview = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+            }
         }
-        let r = Rect::from_center_size(pos2(full.center().x, full.top() + 84.0), vec2(kit::text_w(ui, msg, kit::sb(13.5)) + 52.0, 38.0));
-        kit::card(ui, r, kit::RAISED);
-        ui.painter().circle_filled(r.left_center() + vec2(18.0, 0.0), 4.0, kit::TEXT);
-        ui.painter().text(r.left_center() + vec2(32.0, -1.0), Align2::LEFT_CENTER, msg, kit::sb(13.5), kit::TEXT);
+        // Displays get plugged in and files get deleted behind our back.
+        if state.t - self.looked > 2.0 {
+            self.looked = state.t;
+            state.sources = glassview_engine::sources();
+            state.scan();
+        }
+
+        for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
+            match event {
+                Event::ClipSaved(path) => {
+                    state.say("Clip saved", false);
+                    if state.get("replay.after") == 1 {
+                        win::reveal(&path);
+                    }
+                }
+                Event::RecordingSaved(_) => state.say("Recording saved", false),
+                Event::ScreenshotSaved(_) => state.say("Screenshot saved", false),
+                Event::Failed(why) => state.say(why, true),
+            }
+            state.scan();
+        }
+
+        draw(ui, state);
+
+        for action in std::mem::take(&mut state.actions) {
+            match action {
+                Action::Record => self.engine.send(Command::Record(state.snap.recording.is_none())),
+                Action::Clip => self.engine.send(Command::SaveClip { last: state.clip() }),
+                Action::Screenshot => self.engine.send(Command::Screenshot),
+                Action::PickFolder => {
+                    if let Some(folder) = win::pick_folder(&state.folder) {
+                        state.folder = folder;
+                        state.changed = true;
+                        state.scan();
+                    }
+                }
+                Action::Open(path) => win::open(&path),
+                Action::Reveal(path) => win::reveal(&path),
+            }
+        }
+        if std::mem::take(&mut state.changed) {
+            self.engine.send(Command::Apply(state.settings()));
+            self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
+            state.save(&self.settings_file);
+        }
+        // The preview changes 30 times a second.
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+
+    /// Ends the background thread, so that ours is the last hold on the engine:
+    /// dropping it then completes any open recording.
+    fn shut_down(&mut self) {
+        self.shared.stop.store(true, Relaxed);
+        if let Some(background) = self.background.take() {
+            let _ = background.join();
+        }
     }
 }
 
-impl eframe::App for Proto {
+impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.draw(ui);
-        // Keeps the fake clocks and meters moving.
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        self.frame(ui);
+    }
+
+    fn on_exit(&mut self) {
+        self.shut_down();
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        self.shut_down();
     }
 }
 
 fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon);
-    eframe::run_native(
-        "Glassview · UI prototype",
-        eframe::NativeOptions { viewport, ..Default::default() },
-        Box::new(|cc| {
-            kit::install(&cc.egui_ctx);
-            Ok(Box::new(Proto { fake: fake::Fake::new() }))
-        }),
-    )
+    eframe::run_native("Glassview", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
 }
 
 #[cfg(test)]
 mod shots {
     use super::*;
+    use glassview_engine::Snapshot;
 
-    /// Renders the window off screen to `target/shots/studio.png`, so the look can
-    /// be checked (and compared with the references) without opening a window.
+    /// Renders the window off screen to `target/shots/studio.png` from made-up
+    /// engine state, so the look can be checked without a display or an encoder.
     #[test]
     fn render_window() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
-        let mut app = Proto { fake: fake::Fake::new() };
-        let mut fonts_ready = false;
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
+        state.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144 }; 2];
+        state.snap = Snapshot {
+            source: "Display 1 · 1920×1080".into(),
+            input: (1920, 1080),
+            refresh: 144,
+            output: (1920, 1080),
+            fps: 60,
+            encoder: "NVIDIA H.264 Encoder MFT".into(),
+            recording: Some(Duration::from_secs(72)),
+            replay: Some((Duration::from_secs(120), 310 << 20)),
+            work_ms: 4.1,
+            encode_ms: 5.5,
+            megabits: 21.4,
+            levels: [0.32, 0.02],
+            encoded_fps: 59.9,
+            fps_history: (0..120).map(|i| 60.0 - if i > 96 { 1.5 * ((i * 7 % 5) as f32 / 4.0) } else { 0.0 }).collect(),
+            dropped: 0,
+            problem: None,
+        };
+        let mut step = 0;
         let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
             // New fonts only apply from the next pass, and text in a family that
             // is not registered yet panics: spend the first pass installing them.
-            if !std::mem::replace(&mut fonts_ready, true) {
+            if step == 1 {
                 return kit::install(ui.ctx());
             }
-            app.draw(ui);
+            if state.preview.is_none() {
+                // A stand-in for the screen: a plain gradient.
+                let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
+                let picture = ColorImage::new([320, 180], pixels.collect());
+                state.preview = Some(ui.ctx().load_texture("preview", picture, TextureOptions::LINEAR));
+            }
+            draw(ui, &mut state);
         });
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("studio.png")).unwrap();

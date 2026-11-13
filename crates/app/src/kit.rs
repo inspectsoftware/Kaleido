@@ -36,11 +36,10 @@ pub const R: f32 = 5.0;
 pub mod ico {
     pub const MONITOR: &str = "\u{E7F4}";
     pub const CAMERA: &str = "\u{E722}";
+    pub const VIDEO: &str = "\u{E714}";
+    pub const FOLDER: &str = "\u{E838}";
     pub const HISTORY: &str = "\u{E81C}";
-    pub const LAYERS: &str = "\u{E81E}";
     pub const REFRESH: &str = "\u{E72C}";
-    pub const FULLSCREEN: &str = "\u{E740}";
-    pub const PAUSE: &str = "\u{E769}";
     pub const DOWN: &str = "\u{E70D}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
@@ -323,6 +322,8 @@ pub fn knob(ui: &Ui, c: Pos2, radius: f32, salt: impl Salt, value: f32) -> Optio
 pub fn chart(ui: &Ui, r: Rect, values: &[f32]) {
     let p = ui.painter();
     let (lo, hi) = values.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    // Show at least a tenth of the top value, or a steady line looks like noise.
+    let lo = lo.min(hi - (hi.abs() * 0.1).max(1.0));
     let plot = Rect::from_min_max(r.min, pos2(r.right() - 26.0, r.max.y));
     for i in 0..=2 {
         p.hline(r.x_range(), plot.top() + plot.height() * i as f32 / 2.0, Stroke::new(1.0, Color32::from_white_alpha(7)));
@@ -373,54 +374,41 @@ pub fn badge(ui: &Ui, at: Pos2, dot: Color32, s: &str) -> f32 {
     w
 }
 
-/// Stand-in for video: a dusk landscape whose hue depends on `seed`.
-pub fn scene(ui: &Ui, r: Rect, seed: u32) {
-    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    let hsv = |h: f32, s: f32, v: f32| -> Color32 { ecolor::Hsva::new((h + seed as f32 * 0.137).fract(), s, v, 1.0).into() };
-    let band = |m: &mut Mesh, r: Rect, top: Color32, bottom: Color32| {
-        let i = m.vertices.len() as u32;
-        for (pos, c) in [(r.left_top(), top), (r.right_top(), top), (r.left_bottom(), bottom), (r.right_bottom(), bottom)] {
-            m.colored_vertex(pos, c);
-        }
-        m.add_triangle(i, i + 1, i + 2);
-        m.add_triangle(i + 1, i + 2, i + 3);
-    };
-    let horizon = r.top() + r.height() * 0.6;
-    let mut sky = Mesh::default();
-    band(&mut sky, Rect::from_min_max(r.min, pos2(r.right(), horizon)), hsv(0.64, 0.5, 0.2), hsv(0.07, 0.5, 0.8));
-    band(&mut sky, Rect::from_min_max(pos2(r.left(), horizon), r.max), hsv(0.07, 0.5, 0.55), hsv(0.07, 0.4, 0.25));
-    p.add(Shape::mesh(sky));
-    let sun = pos2(r.left() + r.width() * 0.7, horizon - r.height() * 0.08);
-    for (k, a) in [(0.2, 26), (0.11, 60), (0.05, 255)] {
-        p.circle_filled(sun, r.height() * k, Color32::from_rgba_unmultiplied(255, 236, 200, a));
-    }
-    let mut hills = Mesh::default();
-    for layer in 0..3 {
-        let l = layer as f32;
-        let (base, amp) = (r.top() + r.height() * (0.6 + 0.13 * l), r.height() * (0.09 - 0.02 * l));
-        let (top, bottom) = (hsv(0.07, 0.45, 0.3 - 0.1 * l), hsv(0.07, 0.4, 0.14 - 0.05 * l));
-        let first = hills.vertices.len() as u32;
-        for k in 0..=48u32 {
-            let u = k as f32 / 48.0;
-            let wave = (u * (4.0 + l) + seed as f32 + l * 1.7).sin() * 0.7 + (u * 13.0 + seed as f32 * 2.0 + l).sin() * 0.3;
-            hills.colored_vertex(pos2(r.left() + u * r.width(), base - amp * wave), top);
-            hills.colored_vertex(pos2(r.left() + u * r.width(), r.bottom()), bottom);
-            if k > 0 {
-                let j = first + 2 * k;
-                hills.add_triangle(j - 2, j - 1, j);
-                hills.add_triangle(j - 1, j, j + 1);
-            }
-        }
-    }
-    p.add(Shape::mesh(hills));
+/// A picture drawn as large as fits in `r`, keeping its shape. Returns where it went.
+pub fn picture(ui: &Ui, r: Rect, texture: &TextureHandle) -> Rect {
+    let size = texture.size_vec2();
+    let fitted = Rect::from_center_size(r.center(), size * (r.width() / size.x).min(r.height() / size.y));
+    ui.painter().image(texture.id(), fitted, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    fitted
 }
 
-/// A clip thumbnail: the scene plus its length in the corner.
-pub fn thumb(ui: &Ui, r: Rect, seed: u32, secs: u32) {
-    scene(ui, r, seed);
+/// A level meter: a thin white bar, `level` from 0 to 1.
+pub fn meter(ui: &Ui, r: Rect, level: f32) {
     let p = ui.painter();
-    let len = mmss(secs);
-    let tag = Rect::from_min_max(r.max - vec2(text_w(ui, &len, mono(10.5)) + 16.0, 24.0), r.max - vec2(6.0, 6.0));
-    p.rect_filled(tag, 3.0, Color32::from_black_alpha(190));
-    p.text(tag.center(), Align2::CENTER_CENTER, len, mono(10.5), TEXT);
+    p.rect_filled(r, r.height() / 2.0, SUNK);
+    // Loudness is heard in decibels: show -48 dB to 0 dB across the bar.
+    let shown = ((20.0 * level.max(1e-6).log10() + 48.0) / 48.0).clamp(0.0, 1.0);
+    if shown > 0.0 {
+        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * shown, r.height())), r.height() / 2.0, if level >= 0.99 { ACCENT } else { TEXT });
+    }
+}
+
+/// A button that looks like a well: for a value you click to change.
+pub fn well_button(ui: &Ui, r: Rect, salt: impl Salt, text: &str) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    card(ui, r, if resp.hovered() { Color32::from_rgb(36, 36, 36) } else { SUNK });
+    ui.painter().text(pos2(r.left() + 14.0, r.center().y - 1.0), Align2::LEFT_CENTER, text, f(13.5), TEXT);
+    resp
+}
+
+/// Like `elide`, but drops the start: the end of a path says more than its drive.
+pub fn elide_front(ui: &Ui, s: &str, font: FontId, max_w: f32) -> String {
+    if text_w(ui, s, font.clone()) <= max_w {
+        return s.to_owned();
+    }
+    let mut rest: Vec<char> = s.chars().collect();
+    while !rest.is_empty() && text_w(ui, &format!("…{}", rest.iter().collect::<String>()), font.clone()) > max_w {
+        rest.remove(0);
+    }
+    format!("…{}", rest.iter().collect::<String>())
 }

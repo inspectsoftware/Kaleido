@@ -1,0 +1,222 @@
+//! What the window shows and what the user has set: plain data. The window draws
+//! it and queues `Action`s; `main` carries those out on the engine.
+use crate::settings;
+use glassview_engine::{MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+/// Something the user asked for that needs more than a change of settings.
+pub enum Action {
+    Record,
+    Clip,
+    Screenshot,
+    PickFolder,
+    /// Open a file with its usual program, or a folder in Explorer.
+    Open(PathBuf),
+    /// Show a file in its folder.
+    Reveal(PathBuf),
+}
+
+/// A recording, clip or screenshot found in the output folder.
+pub struct Item {
+    pub path: PathBuf,
+    pub name: String,
+    pub bytes: u64,
+    pub modified: SystemTime,
+}
+
+pub struct State {
+    /// The engine's state, refreshed every frame.
+    pub snap: Snapshot,
+    pub sources: Vec<Source>,
+    /// Every setting on the settings pages, keyed by `settings::Item::key`.
+    pub values: HashMap<&'static str, usize>,
+    pub source: usize,
+    pub folder: PathBuf,
+    /// The two gain knobs, 0 to 1: `[SYSTEM, MICROPHONE]`.
+    pub knob: [f32; 2],
+    pub tab: usize,
+    pub side: usize,
+    /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
+    pub scrub: f32,
+    /// The newest message, when it appeared, and whether it is bad news.
+    pub toast: Option<(String, f64, bool)>,
+    /// Seconds since the window opened.
+    pub t: f64,
+    pub items: Vec<Item>,
+    pub preview: Option<eframe::egui::TextureHandle>,
+    pub actions: Vec<Action>,
+    /// A setting changed this frame: tell the engine and save.
+    pub changed: bool,
+}
+
+impl State {
+    pub fn new(folder: PathBuf) -> Self {
+        Self {
+            snap: Snapshot::default(),
+            sources: Vec::new(),
+            values: settings::items().map(|i| (i.key, i.default)).collect(),
+            source: 0,
+            folder,
+            knob: [0.0; 2].map(|_| knob_for(1.0)),
+            tab: 0,
+            side: 0,
+            scrub: 0.0,
+            toast: None,
+            t: 0.0,
+            items: Vec::new(),
+            preview: None,
+            actions: Vec::new(),
+            changed: false,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> usize {
+        self.values[key]
+    }
+    pub fn set(&mut self, key: &'static str, value: usize) {
+        self.values.insert(key, value);
+        self.changed = true;
+    }
+    pub fn say(&mut self, text: impl Into<String>, bad: bool) {
+        self.toast = Some((text.into(), self.t, bad));
+    }
+
+    /// The length the replay buffer is set to.
+    pub fn replay_length(&self) -> Duration {
+        Duration::from_secs([30, 60, 120, 300][self.get("replay.length")])
+    }
+    /// How much instant replay holds right now, in seconds.
+    pub fn kept(&self) -> u64 {
+        self.snap.replay.map_or(0, |(kept, _)| kept.as_secs().min(self.replay_length().as_secs()))
+    }
+    /// The length of the clip the Clip button would save right now.
+    pub fn clip(&self) -> Duration {
+        Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
+    }
+
+    /// What the engine should be doing, from what the user has set.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            source: self.source,
+            height: [None, Some(1440), Some(1080), Some(720)][self.get("video.res")],
+            fps: [30, 60, 120][self.get("video.fps")],
+            quality: [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")],
+            cursor: self.get("video.cursor") == 1,
+            replay: (self.get("replay.on") == 1).then(|| self.replay_length()),
+            folder: self.folder.clone(),
+            system_audio: self.get("audio.system") == 1,
+            microphone: self.get("audio.mic") == 1,
+            gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
+            audio_kilobits: [128, 160, 192][self.get("audio.rate")],
+        }
+    }
+
+    /// Lists the output folder, newest first.
+    pub fn scan(&mut self) {
+        let mut items: Vec<Item> = std::fs::read_dir(&self.folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let (path, meta) = (entry.path(), entry.metadata().ok()?);
+                let known = matches!(path.extension()?.to_str()?, "mp4" | "png");
+                let name = path.file_stem()?.to_str()?.trim_start_matches("Glassview ").to_owned();
+                (known && meta.is_file()).then(|| Item { path, name, bytes: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
+            })
+            .collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.modified));
+        self.items = items;
+    }
+
+    /// The settings as text, one `key=value` a line.
+    pub fn save(&self, file: &Path) {
+        let mut lines: Vec<String> = self.values.iter().map(|(key, value)| format!("{key}={value}")).collect();
+        lines.sort();
+        lines.push(format!("source={}", self.source));
+        lines.push(format!("folder={}", self.folder.display()));
+        lines.push(format!("knob.system={}", self.knob[SYSTEM]));
+        lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
+        if let Some(parent) = file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(file, lines.join("\n"));
+    }
+
+    /// Reads what `save` wrote. Lines it does not understand are skipped, so a
+    /// file from an older or newer version does no harm.
+    pub fn load(&mut self, file: &Path) {
+        for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            match key {
+                "source" => self.source = value.parse().unwrap_or(0),
+                "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
+                "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
+                "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
+                _ => {
+                    // Only known settings, and only values the control can show.
+                    let known = settings::items().find(|item| item.key == key);
+                    if let (Some(item), Ok(value)) = (known, value.parse::<usize>()) {
+                        if value < item.choices() {
+                            self.values.insert(item.key, value);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A gain knob covers -30 dB to +6 dB.
+pub fn decibels(knob: f32) -> f32 {
+    -30.0 + 36.0 * knob
+}
+fn gain(knob: f32) -> f32 {
+    10f32.powf(decibels(knob) / 20.0)
+}
+fn knob_for(gain: f32) -> f32 {
+    (20.0 * gain.log10() + 30.0) / 36.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_a_save_and_a_load() {
+        let file = std::env::temp_dir().join(format!("glassview-settings-test-{}.txt", std::process::id()));
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.set("video.fps", 0);
+        state.set("replay.on", 0);
+        state.knob = [0.25, 0.5];
+        state.source = 1;
+        state.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(loaded.settings(), state.settings());
+        assert_eq!(loaded.settings().fps, 30);
+        assert_eq!(loaded.settings().replay, None);
+    }
+
+    #[test]
+    fn a_damaged_settings_file_is_ignored() {
+        let file = std::env::temp_dir().join(format!("glassview-settings-bad-{}.txt", std::process::id()));
+        std::fs::write(&file, "video.fps=99\nnonsense\nunknown.key=1\nknob.system=abc\nvideo.quality=0").unwrap();
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(state.settings().fps, 60, "an out-of-range value must not be taken");
+        assert_eq!(state.settings().quality, Quality::Low, "a good line after bad ones is still read");
+    }
+
+    #[test]
+    fn the_middle_of_the_knob_range_is_unity_gain() {
+        assert!((gain(knob_for(1.0)) - 1.0).abs() < 1e-4);
+        assert!((decibels(knob_for(1.0))).abs() < 1e-3);
+    }
+}

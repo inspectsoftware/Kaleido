@@ -3,10 +3,23 @@ name = "glassview"
 version.workspace = true
 edition = "2024"
 publish = false
-description = "Glassview: the window, tray and hotkeys"
+description = "Glassview: the window, the settings and the hotkeys"
 
 [dependencies]
 eframe = "0.37"
+glassview-engine = { path = "../engine" }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+]
 
 [build-dependencies]
 winresource = "0.1"
