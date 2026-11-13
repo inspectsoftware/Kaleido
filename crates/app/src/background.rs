@@ -22,9 +22,12 @@ use windows::{
     core::{PCWSTR, w},
 };
 
-/// The hidden window that owns the tray icon. Its class name is also how a second
-/// Glassview finds the first.
-const CLASS: PCWSTR = w!("GlassviewTray");
+/// The class of the hidden window that owns the tray icon. It is also how a second
+/// Glassview finds the first. A copy run with `GLASSVIEW_DATA` (a test run) uses
+/// another name, so it neither finds nor disturbs the user's own Glassview.
+fn class() -> PCWSTR {
+    if std::env::var_os("GLASSVIEW_DATA").is_some() { w!("GlassviewTrayTest") } else { w!("GlassviewTray") }
+}
 /// The tray icon was clicked.
 const TRAY: u32 = WM_APP + 1;
 /// "Show your window": posted by a second Glassview, which then exits.
@@ -54,7 +57,7 @@ pub struct Shared {
 /// If Glassview is already running, asks it to show its window and returns true.
 pub fn hand_over_to_running() -> bool {
     unsafe {
-        match FindWindowW(CLASS, None) {
+        match FindWindowW(class(), None) {
             Ok(running) => PostMessageW(Some(running), SHOW, WPARAM(0), LPARAM(0)).is_ok(),
             Err(_) => false,
         }
@@ -73,8 +76,8 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(handle), hInstance: instance.into(), lpszClassName: CLASS, ..Default::default() });
-        let window = CreateWindowExW(WINDOW_EX_STYLE(0), CLASS, w!("Glassview tray"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance.into()), None).unwrap_or_default();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(handle), hInstance: instance.into(), lpszClassName: class(), ..Default::default() });
+        let window = CreateWindowExW(WINDOW_EX_STYLE(0), class(), w!("Glassview tray"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance.into()), None).unwrap_or_default();
         // The exe's own icon is resource 1.
         let icon = LoadIconW(Some(instance.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
         let mut tray = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: TRAY, hIcon: icon, ..Default::default() };

@@ -65,7 +65,8 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
             item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
-            item("audio.rate", "Bitrate (kb/s)", "Both go into one AAC track", Ctl::Seg(&["128", "160", "192"]), 2),
+            item("audio.tracks", "Tracks", "Separate adds two tracks after the mix: system sound alone and the microphone alone. Players play the mix; an editor shows all three", Ctl::Seg(&["One, mixed", "Mix + separate"]), 0),
+            item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
         ]),
     ]),
     ("Hotkeys", &[

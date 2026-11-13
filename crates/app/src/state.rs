@@ -110,6 +110,7 @@ impl State {
             folder: self.folder.clone(),
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
+            separate_audio: self.get("audio.tracks") == 1,
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
         }

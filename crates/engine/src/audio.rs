@@ -44,16 +44,26 @@ pub struct Mixer {
 pub struct Audio {
     pub mixer: Arc<Mixer>,
     thread: Option<JoinHandle<()>>,
-    chunks: Receiver<(i64, Vec<i16>)>,
-    encoder: IMFTransform,
-    output_size: u32,
+    /// A time and, for each track, the sound from then on.
+    chunks: Receiver<(i64, Vec<Vec<i16>>)>,
+    /// One encoder per track, with the size of its output buffer.
+    encoders: Vec<(IMFTransform, u32)>,
     kind: IMFMediaType,
 }
 
 impl Audio {
-    /// `epoch` is the moment video time zero refers to, so both tracks share a clock.
-    pub fn start(epoch: Instant, kilobits: u32) -> Result<Self> {
-        let (encoder, kind, output_size) = aac_encoder(kilobits)?;
+    /// `epoch` is the moment video time zero refers to, so sound and picture share
+    /// a clock. With `separate`, there are three tracks instead of one: everything
+    /// mixed (what a player plays), then system sound alone, then the microphone
+    /// alone, so an editor can rebalance or drop either.
+    pub fn start(epoch: Instant, kilobits: u32, separate: bool) -> Result<Self> {
+        let mut encoders = Vec::new();
+        let mut kind = None;
+        for _ in 0..if separate { 3 } else { 1 } {
+            let (encoder, format, size) = aac_encoder(kilobits)?;
+            encoders.push((encoder, size));
+            kind = Some(format);
+        }
         let mixer = Arc::new(Mixer {
             enabled: [AtomicBool::new(true), AtomicBool::new(true)],
             gain: [AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())],
@@ -62,62 +72,64 @@ impl Audio {
         });
         let (sender, chunks) = channel();
         let for_thread = mixer.clone();
-        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread, sender)).ok();
-        Ok(Self { mixer, thread, chunks, encoder, output_size, kind })
+        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread, sender, separate)).ok();
+        Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap() })
     }
 
-    /// The format of the audio packets, for the file writer.
-    pub fn stream_type(&self) -> IMFMediaType {
-        self.kind.clone()
+    /// The format of each audio track, in track order, for the file writer.
+    pub fn stream_types(&self) -> Vec<IMFMediaType> {
+        vec![self.kind.clone(); self.encoders.len()]
     }
 
     /// Encodes the sound gathered since the last call.
     pub fn poll(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
-        while let Ok((pts, pcm)) = self.chunks.try_recv() {
-            unsafe {
-                let bytes = std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2);
-                let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
-                let mut target = std::ptr::null_mut();
-                buffer.Lock(&mut target, None, None)?;
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
-                buffer.Unlock()?;
-                buffer.SetCurrentLength(bytes.len() as u32)?;
-                let sample = MFCreateSample()?;
-                sample.AddBuffer(&buffer)?;
-                sample.SetSampleTime(pts)?;
-                sample.SetSampleDuration(pcm.len() as i64 / 2 * SECOND / RATE as i64)?;
-                self.encoder.ProcessInput(0, &sample, 0)?;
-                self.drain(packets)?;
+        while let Ok((pts, tracks)) = self.chunks.try_recv() {
+            for (track, (pcm, (encoder, output_size))) in tracks.iter().zip(&self.encoders).enumerate() {
+                unsafe {
+                    let bytes = std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2);
+                    let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
+                    let mut target = std::ptr::null_mut();
+                    buffer.Lock(&mut target, None, None)?;
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
+                    buffer.Unlock()?;
+                    buffer.SetCurrentLength(bytes.len() as u32)?;
+                    let sample = MFCreateSample()?;
+                    sample.AddBuffer(&buffer)?;
+                    sample.SetSampleTime(pts)?;
+                    sample.SetSampleDuration(pcm.len() as i64 / 2 * SECOND / RATE as i64)?;
+                    encoder.ProcessInput(0, &sample, 0)?;
+                    drain(encoder, *output_size, track as u8, packets)?;
+                }
             }
         }
         Ok(())
     }
+}
 
-    unsafe fn drain(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
-        unsafe {
-            loop {
-                let sample = MFCreateSample()?;
-                sample.AddBuffer(&MFCreateMemoryBuffer(self.output_size.max(8192))?)?;
-                let mut buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(Some(sample)), dwStatus: 0, pEvents: ManuallyDrop::new(None) };
-                let mut status = 0;
-                let result = self.encoder.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
-                let sample = ManuallyDrop::take(&mut buffer.pSample);
-                ManuallyDrop::drop(&mut buffer.pEvents);
-                match result {
-                    Ok(()) => {}
-                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
-                    Err(e) => return Err(e),
-                }
-                let Some(sample) = sample else { return Ok(()) };
-                let data = crate::encode::bytes(&sample)?;
-                // One AAC packet is always 1024 samples.
-                let duration = sample.GetSampleDuration().unwrap_or(1024 * SECOND / RATE as i64);
-                packets.push(Packet { track: Track::Audio, pts: sample.GetSampleTime()?, duration, key: true, data: data.into() });
+/// Takes every finished packet out of one track's encoder.
+unsafe fn drain(encoder: &IMFTransform, output_size: u32, track: u8, packets: &mut Vec<Packet>) -> Result<()> {
+    unsafe {
+        loop {
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&MFCreateMemoryBuffer(output_size.max(8192))?)?;
+            let mut buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(Some(sample)), dwStatus: 0, pEvents: ManuallyDrop::new(None) };
+            let mut status = 0;
+            let result = encoder.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
+            let sample = ManuallyDrop::take(&mut buffer.pSample);
+            ManuallyDrop::drop(&mut buffer.pEvents);
+            match result {
+                Ok(()) => {}
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
+                Err(e) => return Err(e),
             }
+            let Some(sample) = sample else { return Ok(()) };
+            let data = crate::encode::bytes(&sample)?;
+            // One AAC packet is always 1024 samples.
+            let duration = sample.GetSampleDuration().unwrap_or(1024 * SECOND / RATE as i64);
+            packets.push(Packet { track: Track::Audio(track), pts: sample.GetSampleTime()?, duration, key: true, data: data.into() });
         }
     }
 }
-
 impl Drop for Audio {
     fn drop(&mut self) {
         self.mixer.stop.store(true, Relaxed);
@@ -300,7 +312,7 @@ impl Line {
 /// The capture thread. Every 10 ms it sends the next piece of the mixed track,
 /// stamped on the video's clock. The track never has holes: where a device gave
 /// nothing in time (nothing was playing, or it was unplugged) there is silence.
-fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<i16>)>) {
+fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>)>, separate: bool) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -335,25 +347,30 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<i16>)>) {
         if frames == 0 {
             continue;
         }
-        let mut mixed = vec![[0f32; 2]; frames];
+        // Each input after its switch and gain; an input that is off is silence.
+        let mut heard = [vec![[0f32; 2]; frames], vec![[0f32; 2]; frames]];
         for (which, line) in lines.iter_mut().enumerate() {
             let on = mixer.enabled[which].load(Relaxed);
             let gain = f32::from_bits(mixer.gain[which].load(Relaxed));
             let mut peak = 0f32;
-            for (i, slot) in mixed.iter_mut().enumerate() {
+            for (i, slot) in heard[which].iter_mut().enumerate() {
                 let frame = line.at(sent + i as u64);
                 if on {
-                    slot[0] += frame[0] * gain;
-                    slot[1] += frame[1] * gain;
-                    peak = peak.max(frame[0].abs().max(frame[1].abs()) * gain);
+                    *slot = [frame[0] * gain, frame[1] * gain];
+                    peak = peak.max(slot[0].abs().max(slot[1].abs()));
                 }
             }
             mixer.level[which].store(peak.to_bits(), Relaxed);
         }
-        let pcm = mixed.iter().flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
+        let pcm = |frames: &mut dyn Iterator<Item = [f32; 2]>| -> Vec<i16> { frames.flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect() };
+        let mut tracks = vec![pcm(&mut heard[SYSTEM].iter().zip(&heard[MICROPHONE]).map(|(a, b)| [a[0] + b[0], a[1] + b[1]]))];
+        if separate {
+            tracks.push(pcm(&mut heard[SYSTEM].iter().copied()));
+            tracks.push(pcm(&mut heard[MICROPHONE].iter().copied()));
+        }
         let pts = offset + (sent as i64) * SECOND / RATE as i64;
         sent += frames as u64;
-        if chunks.send((pts, pcm)).is_err() {
+        if chunks.send((pts, tracks)).is_err() {
             return;
         }
     }

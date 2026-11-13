@@ -79,7 +79,7 @@ holds up capture.
 | Display capture | `capture.rs` | Desktop Duplication. The device is created on the GPU that drives the display. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264. Tries each hardware encoder until one accepts the capture device. |
-| Sound | `audio.rs` | WASAPI loopback and microphone, mixed to 48 kHz stereo, Microsoft AAC encoder. |
+| Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or three: the mix, system sound, microphone. |
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a memory budget. |
 | File writer | `mux.rs` | Media Foundation sink writer, copying packets. Fragmented MP4 for recordings. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |

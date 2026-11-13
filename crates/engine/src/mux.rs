@@ -9,7 +9,8 @@ use windows::{
 pub struct Mux {
     writer: IMFSinkWriter,
     video: u32,
-    audio: Option<u32>,
+    /// The stream of each audio track, in track order.
+    audio: Vec<u32>,
     /// The time of the first packet: the file starts at zero.
     start: Option<i64>,
 }
@@ -20,7 +21,7 @@ unsafe impl Send for Mux {}
 impl Mux {
     /// `fragmented` writes the file in self-contained pieces, so a crash or power
     /// cut leaves everything up to the last piece playable. Use it for recordings.
-    pub fn create(path: &Path, video: &IMFMediaType, audio: Option<&IMFMediaType>, fragmented: bool) -> Result<Self> {
+    pub fn create(path: &Path, video: &IMFMediaType, audio: &[IMFMediaType], fragmented: bool) -> Result<Self> {
         unsafe {
             let mut attributes = None;
             MFCreateAttributes(&mut attributes, 2)?;
@@ -34,14 +35,14 @@ impl Mux {
             // Input type equal to stream type means "copy the packets as they are".
             let video_stream = writer.AddStream(video)?;
             writer.SetInputMediaType(video_stream, video, None)?;
-            let mut audio_stream = None;
-            if let Some(audio) = audio {
-                let stream = writer.AddStream(audio)?;
-                writer.SetInputMediaType(stream, audio, None)?;
-                audio_stream = Some(stream);
+            let mut audio_streams = Vec::new();
+            for track in audio {
+                let stream = writer.AddStream(track)?;
+                writer.SetInputMediaType(stream, track, None)?;
+                audio_streams.push(stream);
             }
             writer.BeginWriting()?;
-            Ok(Self { writer, video: video_stream, audio: audio_stream, start: None })
+            Ok(Self { writer, video: video_stream, audio: audio_streams, start: None })
         }
     }
 
@@ -50,8 +51,8 @@ impl Mux {
     pub fn write(&mut self, packet: &Packet) -> Result<()> {
         let stream = match packet.track {
             Track::Video => self.video,
-            Track::Audio => match self.audio {
-                Some(stream) => stream,
+            Track::Audio(track) => match self.audio.get(track as usize) {
+                Some(&stream) => stream,
                 None => return Ok(()),
             },
         };

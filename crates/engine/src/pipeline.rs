@@ -70,10 +70,10 @@ pub(crate) enum Message {
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (usize, Option<u32>, u32, Quality, u32);
+type Fixed = (usize, Option<u32>, u32, Quality, u32, bool);
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.quality, settings.audio_kilobits)
+    (settings.source, settings.height, settings.fps, settings.quality, settings.audio_kilobits, settings.separate_audio)
 }
 
 pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: Settings) {
@@ -149,14 +149,22 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
 
 /// What the thread that owns a recording's file is sent.
 enum ToFile {
-    /// The video and audio formats: sent once, before any packet.
-    Formats(SendType, SendType),
+    /// The video format and each audio track's: sent once, before any packet.
+    Formats(Formats),
     Packet(Packet),
 }
 
-/// Media types are thread-safe, but the bindings cannot know that.
-struct SendType(IMFMediaType);
-unsafe impl Send for SendType {}
+/// The format of the video and of each audio track. Media types are thread-safe,
+/// but the bindings cannot know that.
+struct Formats(IMFMediaType, Vec<IMFMediaType>);
+unsafe impl Send for Formats {}
+
+impl Formats {
+    /// None until the encoder has put out its first keyframe.
+    fn of(running: &(Encoder, Audio)) -> Option<Self> {
+        Some(Self(running.0.stream_type()?, running.1.stream_types()))
+    }
+}
 
 struct Recording {
     /// Dropping this completes the file.
@@ -326,7 +334,7 @@ impl Pipeline {
         } else {
             if self.encoder.is_none() {
                 let encoder = Encoder::new(&self.manager, self.output, self.fps, self.bitrate)?;
-                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits)?));
+                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, settings.separate_audio)?));
                 self.apply(settings);
             }
             let (encoder, audio) = self.encoder.as_mut().unwrap();
@@ -347,10 +355,10 @@ impl Pipeline {
                 self.window.frames += 1;
                 self.window.bytes += packet.data.len();
             }
-            if let (Some(recording), Some((encoder, audio))) = (&mut self.recording, &self.encoder) {
+            if let (Some(recording), Some(running)) = (&mut self.recording, &self.encoder) {
                 if !recording.started && packet.track == Track::Video && packet.key {
-                    if let Some(video) = encoder.stream_type() {
-                        recording.started = recording.to_file.send(ToFile::Formats(SendType(video), SendType(audio.stream_type()))).is_ok();
+                    if let Some(formats) = Formats::of(running) {
+                        recording.started = recording.to_file.send(ToFile::Formats(formats)).is_ok();
                     }
                 }
                 // A closed channel means the file's thread hit an error and said so.
@@ -411,10 +419,10 @@ impl Pipeline {
                     // A file must start on a keyframe. With instant replay on, the
                     // newest one is already in the buffer, at most two seconds
                     // back: start from it instead of waiting for the next.
-                    let formats = self.encoder.as_ref().and_then(|(encoder, audio)| Some((SendType(encoder.stream_type()?), SendType(audio.stream_type()))));
+                    let formats = self.encoder.as_ref().and_then(Formats::of);
                     let lead = self.replay.as_ref().map_or(Vec::new(), |replay| replay.last(Duration::ZERO));
-                    if let (Some((video, audio)), false) = (formats, lead.is_empty()) {
-                        recording.started = recording.to_file.send(ToFile::Formats(video, audio)).is_ok();
+                    if let (Some(formats), false) = (formats, lead.is_empty()) {
+                        recording.started = recording.to_file.send(ToFile::Formats(formats)).is_ok();
                         for packet in lead {
                             let _ = recording.to_file.send(ToFile::Packet(packet));
                         }
@@ -436,7 +444,7 @@ impl Pipeline {
             return shared.fail("Instant replay is off");
         };
         let packets = replay.last(last);
-        let formats = self.encoder.as_ref().and_then(|(encoder, audio)| Some((SendType(encoder.stream_type()?), SendType(audio.stream_type()))));
+        let formats = self.encoder.as_ref().and_then(Formats::of);
         let (Some(formats), false) = (formats, packets.is_empty()) else {
             return shared.fail("Instant replay has nothing to save yet");
         };
@@ -451,7 +459,7 @@ impl Pipeline {
             let formats = formats;
             let written = (|| {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-                let mut mux = Mux::create(&path, &formats.0.0, Some(&formats.1.0), false)?;
+                let mut mux = Mux::create(&path, &formats.0, &formats.1, false)?;
                 for packet in &packets {
                     mux.write(packet)?;
                 }
@@ -499,7 +507,7 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>) {
         let mut mux = None;
         for message in inbox {
             match (message, &mut mux) {
-                (ToFile::Formats(video, audio), _) => mux = Some(Mux::create(&path, &video.0, Some(&audio.0), true)?),
+                (ToFile::Formats(formats), _) => mux = Some(Mux::create(&path, &formats.0, &formats.1, true)?),
                 (ToFile::Packet(packet), Some(mux)) => mux.write(&packet)?,
                 (ToFile::Packet(_), None) => {}
             }

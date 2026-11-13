@@ -9,7 +9,8 @@ holds the module design and the rules of the look.
 The owner uses Glassview on this PC, installed, with real clips in `Videos\Glassview`.
 
 - Run the app for a test with `GLASSVIEW_DATA` set to a scratch folder. It then keeps
-  its settings and output there.
+  its settings and output there, and runs beside the owner's copy instead of handing
+  over to it.
 - Delete only files a test created, in that scratch folder. A file in the owner's
   `Videos\Glassview` is theirs.
 - Leave the installed copy alone: a test install or uninstall shares its AppId and

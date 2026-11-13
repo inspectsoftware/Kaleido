@@ -43,6 +43,7 @@ fn records_clips_and_takes_a_screenshot() {
         folder: folder.clone(),
         system_audio: true,
         microphone: true,
+        separate_audio: true,
         gain: [1.0, 1.0],
         audio_kilobits: 192,
     };
@@ -90,8 +91,22 @@ fn records_clips_and_takes_a_screenshot() {
         let entry = entry.unwrap();
         println!("{} ({} bytes)", entry.path().display(), entry.metadata().unwrap().len());
         assert!(entry.metadata().unwrap().len() > 10_000);
+        // Video, then the mix, system sound alone and the microphone alone.
+        if entry.path().extension().is_some_and(|e| e == "mp4") {
+            assert_eq!(streams(&entry.path()).unwrap(), 4, "{} should have one video and three audio tracks", entry.path().display());
+        }
     }
 }
+/// How many tracks `file` has, by Windows' own reader.
+fn streams(file: &std::path::Path) -> windows::core::Result<u32> {
+    use windows::{Win32::Media::MediaFoundation::*, core::HSTRING};
+    unsafe {
+        MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file.as_os_str()), None)?;
+        Ok((0..).take_while(|&stream| reader.GetNativeMediaType(stream, 0).is_ok()).count() as u32)
+    }
+}
+
 /// How many video frames a player could read from `file`, using Windows' own reader.
 fn readable_frames(file: &std::path::Path) -> windows::core::Result<u32> {
     use windows::{Win32::Media::MediaFoundation::*, core::HSTRING};
@@ -125,6 +140,7 @@ fn child_records_until_killed() {
         folder: folder.into(),
         system_audio: true,
         microphone: false,
+        separate_audio: false,
         gain: [1.0, 1.0],
         audio_kilobits: 192,
     };

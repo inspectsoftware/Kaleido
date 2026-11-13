@@ -64,9 +64,13 @@ pub struct Settings {
     pub replay: Option<Duration>,
     /// Where recordings, clips and screenshots go. Created when needed.
     pub folder: PathBuf,
-    /// Record what the PC plays, and the microphone. Both go into one track.
+    /// Record what the PC plays, and the microphone.
     pub system_audio: bool,
     pub microphone: bool,
+    /// Write three audio tracks instead of one: everything mixed, then system
+    /// sound alone, then the microphone alone. Players play the first; editors
+    /// see all three.
+    pub separate_audio: bool,
     /// Volume of each as a multiplier, 1.0 for unchanged: `[SYSTEM, MICROPHONE]`.
     pub gain: [f32; 2],
     /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.

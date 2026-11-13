@@ -8,7 +8,8 @@ pub const SECOND: i64 = 10_000_000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Track {
     Video,
-    Audio,
+    /// An audio track, by its number in the file, from 0.
+    Audio(u8),
 }
 
 /// One piece of encoded video or audio.
@@ -108,7 +109,7 @@ mod tests {
         for frame in 0..seconds * 10 {
             let pts = frame * SECOND / 10;
             buffer.push(Packet { track: Track::Video, pts, duration: SECOND / 10, key: frame % 10 == 0, data: vec![0; 100].into() });
-            buffer.push(Packet { track: Track::Audio, pts, duration: SECOND / 10, key: true, data: vec![0; 10].into() });
+            buffer.push(Packet { track: Track::Audio(0), pts, duration: SECOND / 10, key: true, data: vec![0; 10].into() });
         }
     }
 
@@ -154,7 +155,7 @@ mod tests {
     #[test]
     fn nothing_is_kept_before_the_first_keyframe() {
         let mut buffer = ReplayBuffer::new(Duration::from_secs(5), usize::MAX);
-        buffer.push(Packet { track: Track::Audio, pts: 0, duration: 1, key: true, data: vec![0; 10].into() });
+        buffer.push(Packet { track: Track::Audio(0), pts: 0, duration: 1, key: true, data: vec![0; 10].into() });
         buffer.push(Packet { track: Track::Video, pts: 0, duration: 1, key: false, data: vec![0; 10].into() });
         assert_eq!(buffer.bytes(), 0);
     }
