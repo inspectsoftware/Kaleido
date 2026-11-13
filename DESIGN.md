@@ -196,6 +196,8 @@ The rules taken from the video, as built in `prototype-ui/src/kit.rs`:
 - A value that slides is a **knob**: dot ring, red tick at the value. A value over
   time is a **white line chart** with a faint fill, its range at the right.
 - Things you type or drag in sit in darker wells.
+- The logo is the owner's lens (`crates/app/assets/logo.png`, 1024 px; the icon is built
+  from the same set). It is the one place with a full spectrum.
 
 Colours were sampled from the video: page `#111111`, tile `#2F2F2F`, well `#1E1E1E`,
 accent `#ED3A0C`.
