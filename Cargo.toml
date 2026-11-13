@@ -1,0 +1,8 @@
+[workspace]
+resolver = "3"
+members = ["prototype-ui"]
+
+[workspace.package]
+# The installer takes its version and file name from this line. Raise it for every
+# feature or bugfix: see CLAUDE.md.
+version = "0.1.0"
