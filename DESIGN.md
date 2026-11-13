@@ -95,8 +95,11 @@ It holds no capture logic. `state.rs` is plain data: the window draws it and que
 actions, and `main.rs` carries them out on the engine. That keeps drawing testable
 without hardware.
 
-A background thread owns the hotkeys and the save sound, so both work while the
-window is minimised or behind a game.
+A background thread owns the tray icon, the hotkeys and the save sound, so all three
+work while the window is hidden, minimised or behind a game. Closing the window hides
+it to the tray; Quit is in the tray menu. Only one Glassview runs: starting it again
+brings the first one's window up. `GLASSVIEW_DATA=<folder>` moves its settings and
+default output there, which is how test runs stay out of the user's own files.
 
 **Every control in the window works.** A setting that is not implemented yet is not
 shown. Waiting for their feature: encoder choice (HEVC, AV1), capture method, HDR,
@@ -146,7 +149,8 @@ player. There is no database: the folder is the truth.
   interpolation.
 - A recording's sound ends about 0.15 s before its picture.
 - Rotated (portrait) displays and HDR are not handled.
-- The window must stay open. There is no tray icon yet.
+- Started with `--hidden` (Start with Windows), the window shows for one frame
+  before it hides: eframe shows it after its first paint whatever it is told.
 
 ## Look
 
@@ -198,8 +202,5 @@ Glassview/
 
 ## What comes next
 
-1. Tray icon, so the window can close while replay keeps running.
-2. Window and game capture (Windows Graphics Capture), with the `Devices` seam.
-3. The library: thumbnails, trimming, deleting.
-4. Rebindable hotkeys and a nicer save sound.
-5. HEVC and AV1.
+`REQUIREMENTS.md` is the owner's full list, with the state of every item and the
+order of work.

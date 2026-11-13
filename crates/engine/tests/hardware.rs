@@ -92,3 +92,69 @@ fn records_clips_and_takes_a_screenshot() {
         assert!(entry.metadata().unwrap().len() > 10_000);
     }
 }
+/// How many video frames a player could read from `file`, using Windows' own reader.
+fn readable_frames(file: &std::path::Path) -> windows::core::Result<u32> {
+    use windows::{Win32::Media::MediaFoundation::*, core::HSTRING};
+    unsafe {
+        MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file.as_os_str()), None)?;
+        let mut frames = 0;
+        loop {
+            let (mut flags, mut sample) = (0, None);
+            reader.ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return Ok(frames);
+            }
+            frames += sample.is_some() as u32;
+        }
+    }
+}
+
+/// Not a test of its own: the process `a_killed_recording_still_plays` starts and kills.
+#[test]
+#[ignore = "helper for a_killed_recording_still_plays"]
+fn child_records_until_killed() {
+    let Ok(folder) = std::env::var("GLASSVIEW_CHILD_FOLDER") else { return };
+    let settings = Settings {
+        source: 0,
+        height: Some(720),
+        fps: 60,
+        quality: Quality::Medium,
+        cursor: true,
+        replay: None,
+        folder: folder.into(),
+        system_audio: true,
+        microphone: false,
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(1));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(3600));
+}
+
+/// The promise "a crash never costs the recording": kill the process in the middle
+/// of a recording, with no chance to tidy up, and the file must still play.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_killed_recording_still_plays() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-crash");
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "child_records_until_killed"])
+        .env("GLASSVIEW_CHILD_FOLDER", &folder)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(7));
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let recording = std::fs::read_dir(&folder).expect("the child made no folder").flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "mp4"));
+    let recording = recording.expect("the child left no recording");
+    let bytes = std::fs::metadata(&recording).unwrap().len();
+    let frames = readable_frames(&recording).unwrap_or_else(|e| panic!("the killed recording cannot be read: {e} ({bytes} bytes)"));
+    println!("{}: {bytes} bytes, {frames} readable frames after the kill", recording.display());
+    // About five seconds were recorded. Losing the last fragment is expected; losing more is not.
+    assert!(frames >= 180, "only {frames} frames survived the kill");
+}

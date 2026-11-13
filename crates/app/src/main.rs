@@ -50,10 +50,16 @@ struct App {
     shown: u64,
     /// When the display list and the output folder were last looked at.
     looked: f64,
+    /// The user chose Quit: the next close request is real, not "hide to the tray".
+    quitting: bool,
+    /// Started by Windows at sign-in: how many more painted frames must hide the
+    /// window again. eframe shows it after its first paint whatever it was told,
+    /// so the hiding that sticks is the one sent from the second.
+    hide: u8,
 }
 
 impl App {
-    fn new(ctx: &Context) -> Self {
+    fn new(ctx: &Context, hidden: bool) -> Self {
         kit::install(ctx);
         let settings_file = win::settings_file();
         let mut state = State::new(win::videos().join("Glassview"));
@@ -63,13 +69,37 @@ impl App {
         state.scan();
 
         let engine = Arc::new(Engine::start(state.settings()));
-        let shared = background::Shared { events: Default::default(), sound: Arc::new((state.get("replay.sound") == 1).into()), stop: Default::default() };
+        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), ..Default::default() };
         let wake = ctx.clone();
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, shown: u64::MAX, looked: 0.0 }
+        Self { state, engine, shared, background: Some(background), settings_file, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+    }
+
+    /// Runs whether the window is showing or not: what the tray asked for, and
+    /// what closing the window means.
+    fn tray(&mut self, ctx: &Context) {
+        // Closing the window keeps Glassview in the tray, so replay and the
+        // hotkeys go on. Quit is in the tray menu.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.state.get("app.close") == 0 {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+        if self.shared.quit.swap(false, Relaxed) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        if self.shared.show.swap(false, Relaxed) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
     }
 
     fn frame(&mut self, ui: &mut Ui) {
+        if self.hide > 0 {
+            self.hide -= 1;
+            ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
+        }
         let state = &mut self.state;
         state.snap = self.engine.snapshot();
         if let Some(preview) = self.engine.preview().filter(|p| p.serial != self.shown) {
@@ -123,8 +153,10 @@ impl App {
         if std::mem::take(&mut state.changed) {
             self.engine.send(Command::Apply(state.settings()));
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
+            win::start_with_windows(state.get("app.startup") == 1);
             state.save(&self.settings_file);
         }
+
         // The preview changes 30 times a second.
         ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
@@ -140,6 +172,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.tray(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
     }
@@ -156,9 +192,15 @@ impl Drop for App {
 }
 
 fn main() -> eframe::Result {
+    // One Glassview at a time: a second start just brings the first one's window up.
+    if background::hand_over_to_running() {
+        return Ok(());
+    }
+    // "--hidden" is how Windows starts us at sign-in: straight to the tray.
+    let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
-    let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon);
-    eframe::run_native("Glassview", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon).with_visible(!hidden);
+    eframe::run_native("Glassview", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
 #[cfg(test)]

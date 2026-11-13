@@ -79,6 +79,10 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("out.folder", "Save to", "Recordings, clips and screenshots", Ctl::Folder, 0),
         ]),
+        ("Glassview itself", &[
+            item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),
+            item("app.startup", "Start with Windows", "Starts in the tray, so replay is armed before you think of it", Ctl::Toggle, 0),
+        ]),
     ]),
 ];
 

@@ -1,0 +1,234 @@
+# Glassview requirements
+
+The owner's product requirements, received 2026-11-14, with the state of each item.
+`DESIGN.md` says how things are built; this file says what must exist.
+
+Marks: `[x]` done and checked, `[~]` partly there (the note says what is missing),
+`[ ]` not started. Update a mark in the same change that lands the feature.
+
+## Product philosophy
+
+1. Recording should take as few clicks as possible.
+2. Performance overhead should be practically unnoticeable.
+3. Users should never lose footage because of an unexpected crash.
+4. Advanced features should exist without overwhelming beginners.
+5. Every important operation should be configurable.
+6. The software should work exceptionally well without requiring an NVIDIA GPU.
+   ShadowPlay's hardware ecosystem is NVIDIA's advantage; Glassview competes across
+   NVIDIA, AMD and Intel.
+
+Two cautions from the owner, which are rules:
+
+- **Do not promise what the machine cannot do.** Offer resolutions, frame rates and
+  codecs from what this hardware and encoder really support, not from a fixed list.
+- **Game integrations stay clean.** No injecting into protected games, no bypassing
+  anti-cheat, no collecting what the game does not authorise.
+
+## Order of work
+
+The owner's priorities: the recording engine is the heart ("if it is unreliable,
+nothing else matters"), instant replay is what competes with ShadowPlay, audio
+isolation is essential, the library keeps users out of Explorer, and streaming can
+wait until the engine is competitive.
+
+1. Never lose footage: crash-safe files, recovery, background running, tray.
+2. Audio isolation: separate tracks, then per-application capture.
+3. Replay: longer buffers, bookmarks, pause, game folders.
+4. Capture sources: window and game capture, region, HDR.
+5. Video choices from real capabilities: HEVC, AV1, more frame rates, bitrate.
+6. Library: thumbnails, search, trim, delete, favourites.
+7. Screenshots: region, window, formats.
+8. Audio processing: noise suppression, gate, compressor, push-to-talk.
+9. Streaming and scenes.
+
+## 2.1 Recording engine
+
+### Capture sources
+
+- [x] Full monitor capture
+- [ ] Specific application/window capture
+- [ ] Game capture
+- [~] Borderless fullscreen capture: works through monitor capture; no per-game source
+- [~] Exclusive fullscreen capture: expected to work through monitor capture; not tested
+- [~] Multiple monitor capture: any one display, picked in the window; not several at once
+- [ ] Region/area capture
+- [ ] Webcam capture
+- [ ] Capture card input
+- [ ] Browser/window capture
+- [x] Cursor visibility toggle
+- [ ] Mouse click visualization
+- [ ] Transparent window handling
+- [ ] HDR desktop capture
+- [x] Multi-GPU support: checked on NVIDIA and AMD in one laptop; Intel not yet tested
+- [x] Automatic resolution and refresh-rate detection
+- [~] Capture source recovery after display changes: built (the engine reopens capture
+      and completes the open recording first); not yet tested with a real mode change
+- [~] Capture exclusion and protected-content handling: a protected screen pauses
+      capture with a message and capture resumes after it; no exclusion list
+
+### Recording controls
+
+- [x] Start/stop recording
+- [ ] Pause/resume recording
+- [x] Instant Replay
+- [~] Configurable replay duration: 30 s to 5 min
+- [x] Save replay without stopping the buffer
+- [ ] Manual bookmarks during recording
+- [ ] Automatic recording when a game launches
+- [ ] Automatic recording when a specific application launches
+- [ ] Recording countdown
+- [~] Recording status overlay: badges in the window only
+- [x] Background recording: closing the window keeps Glassview in the tray with replay
+      and hotkeys running; it can start with Windows, straight to the tray
+- [ ] Automatic recovery after application crashes
+- [x] Recording recovery after unexpected shutdown: nothing to recover. A recording
+      killed mid-way plays up to its last moment (tested by killing the process)
+- [ ] Recording session history
+- [x] Automatic file naming
+- [~] Configurable recording directories: one folder for everything
+- [ ] Automatic storage cleanup
+
+### Video configuration
+
+| Feature | Required options | State |
+|---|---|---|
+| Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 1440p, 1080p, 720p |
+| Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[~]` 30, 60, 120 |
+| Video codec | H.264, HEVC, AV1 | `[~]` H.264 |
+| Container | MP4, MKV, MOV | `[~]` MP4 |
+| Bitrate | Custom and automatic | `[~]` automatic, three quality levels |
+| Color | SDR, HDR10 where supported | `[~]` SDR |
+| Scaling | Bilinear, bicubic, Lanczos | `[~]` the GPU's default |
+| Quality | Performance, balanced, quality, lossless | `[~]` Low, Medium, High |
+
+- [ ] Variable and constant frame rate as separate choices
+
+## 2.2 Instant Replay
+
+- [~] 15 seconds to 60 minutes configurable replay duration: 30 s to 5 min, in memory
+- [~] Adjustable replay buffer quality: shares the recording quality
+- [ ] Independent audio tracks
+- [~] Replay buffer pause/resume: on and off only
+- [~] Save the previous 30 seconds, minute, 5 minutes, etc.: the handle under the
+      preview picks the length; the hotkey saves the whole buffer
+- [x] Save multiple replays without restarting the buffer
+- [ ] Replay bookmarks
+- [ ] Automatic replay segmentation
+- [ ] Automatic game-specific replay folders
+- [~] Replay storage limits: fixed 2 GB memory cap
+- [x] Storage usage indicator
+- [~] Buffer health monitoring: encoded frame rate and dropped frames
+- [x] Automatic buffer recovery
+- [ ] Replay preview
+- [ ] Replay trimming
+- [ ] Save replay as GIF
+- [ ] Save replay as WebM
+- [x] Save replay as MP4
+
+The owner's target workflow: a game launches, the buffer starts by itself, an optional
+integration bookmarks the moment, one hotkey saves it with microphone and game sound
+on separate tracks.
+
+## 2.3 Audio recording
+
+- [x] System audio capture
+- [x] Microphone capture
+- [ ] Application-specific audio capture
+- [~] Multiple simultaneous audio devices: system output plus one microphone
+- [ ] Independent audio tracks
+- [ ] Microphone monitoring
+- [x] Audio gain control
+- [ ] Noise suppression
+- [ ] Noise gate
+- [ ] Compressor
+- [ ] Limiter
+- [ ] Equalizer
+- [ ] VST3 plugin support
+- [ ] Push-to-talk
+- [ ] Push-to-mute
+- [ ] Audio delay adjustment
+- [ ] Audio synchronization correction
+- [~] Automatic microphone detection: uses the default input
+- [~] Device switching without restarting recording: an unplugged device is retried
+      every second; a changed default device is not followed yet
+- [~] Audio clipping detection: the meter turns red at full scale
+- [ ] Per-application volume control
+- [ ] Audio track naming
+
+Essential, in the owner's words: **audio isolation**. Track 1 game, track 2 microphone,
+track 3 voice chat, track 4 music, track 5 everything else, so a recording can be
+edited without every source mixed together for good.
+
+## 2.4 Streaming
+
+Not needed at launch. Do not rebuild all of OBS before the recording engine is
+competitive.
+
+- [ ] Twitch integration
+- [ ] YouTube Live integration
+- [ ] Kick integration
+- [ ] Custom RTMP/RTMPS
+- [ ] SRT support
+- [ ] Multiple simultaneous streaming destinations
+- [ ] Scene management
+- [ ] Scene transitions
+- [ ] Source management
+- [ ] Webcam overlays
+- [ ] Browser sources
+- [ ] Image and video sources
+- [ ] Text overlays
+- [ ] Chroma key
+- [ ] Audio mixer
+- [ ] Stream health monitoring
+- [ ] Dropped frame monitoring
+- [ ] Automatic reconnection
+- [ ] Stream recording while broadcasting
+- [ ] Stream delay
+- [ ] Stream bitrate adaptation
+- [ ] Stream profiles
+- [ ] Virtual camera
+- [ ] Replay integration
+
+## 2.5 Screenshots and visual capture
+
+- [x] Screenshot hotkey
+- [x] Screenshot current monitor
+- [ ] Screenshot active window
+- [ ] Screenshot selected region
+- [ ] HDR screenshots
+- [~] PNG, JPEG and WebP: PNG
+- [x] Lossless screenshot option
+- [ ] Automatic screenshot organization
+- [~] Screenshot history: the Files panel lists them
+- [ ] Screenshot annotations
+- [ ] OCR text extraction
+- [x] Automatic screenshot naming
+- [ ] GIF recording
+
+## 2.6 Glassview Replay Library
+
+Users should not have to dig through Windows folders to find their clips.
+
+- [ ] Video thumbnail generation
+- [ ] Timeline previews
+- [ ] Search by filename
+- [ ] Search by application/game
+- [ ] Search by recording date
+- [ ] Filter by duration
+- [ ] Filter by resolution
+- [ ] Filter by FPS
+- [ ] Filter by codec
+- [ ] Favorite clips
+- [ ] Tags
+- [ ] Collections
+- [ ] Clip metadata
+- [~] Video playback: a click opens the file in the user's own player
+- [ ] Basic trimming
+- [ ] Clip deletion
+- [ ] Batch export
+- [ ] File integrity verification
+- [ ] Duplicate detection
+- [ ] Disk space tracking
+
+Wanted in particular: a searchable recording timeline, so every recording made while
+playing one game can be found without reading file names.
