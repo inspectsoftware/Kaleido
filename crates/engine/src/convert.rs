@@ -1,0 +1,69 @@
+//! Scaling and colour conversion on the GPU, with the Direct3D 11 video processor.
+use std::mem::ManuallyDrop;
+use windows::{
+    Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_RATIONAL},
+    core::{Interface, Result},
+};
+
+/// Turns one fixed source texture into pictures of another size and format.
+pub struct Converter {
+    video_device: ID3D11VideoDevice,
+    video_context: ID3D11VideoContext,
+    enumerator: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+    input: ID3D11VideoProcessorInputView,
+}
+
+impl Converter {
+    /// `to_yuv` is for encoder input: BT.709, limited range. Without it the
+    /// output stays RGB, for the preview.
+    pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: (u32, u32), to: (u32, u32), fps: u32, to_yuv: bool) -> Result<Self> {
+        unsafe {
+            let video_device: ID3D11VideoDevice = device.cast()?;
+            let video_context: ID3D11VideoContext = context.cast()?;
+            let rate = DXGI_RATIONAL { Numerator: fps, Denominator: 1 };
+            let content = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+                InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+                InputFrameRate: rate,
+                InputWidth: from.0,
+                InputHeight: from.1,
+                OutputFrameRate: rate,
+                OutputWidth: to.0,
+                OutputHeight: to.1,
+                Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+            };
+            let enumerator = video_device.CreateVideoProcessorEnumerator(&content)?;
+            let processor = video_device.CreateVideoProcessor(&enumerator, 0)?;
+            // No driver "enhancements": the recording should show what was on screen.
+            video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            video_context.VideoProcessorSetStreamFrameFormat(&processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+            // The colour space is a bit field: bit 2 picks BT.709, bits 4-5 = 1 pick
+            // the 16-235 range. All zero is full-range RGB.
+            let rgb = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
+            let yuv = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 2 | 1 << 4 };
+            video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &rgb);
+            video_context.VideoProcessorSetOutputColorSpace(&processor, if to_yuv { &yuv } else { &rgb });
+
+            let view = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { FourCC: 0, ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() };
+            let mut input = None;
+            video_device.CreateVideoProcessorInputView(source, &enumerator, &view, Some(&mut input))?;
+            Ok(Self { video_device, video_context, enumerator, processor, input: input.unwrap() })
+        }
+    }
+
+    /// A texture has to be wrapped in a view before the converter can draw into it.
+    pub fn target(&self, texture: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorOutputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC { ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D, ..Default::default() };
+        let mut view = None;
+        unsafe { self.video_device.CreateVideoProcessorOutputView(texture, &self.enumerator, &desc, Some(&mut view))? };
+        Ok(view.unwrap())
+    }
+
+    pub fn convert(&self, target: &ID3D11VideoProcessorOutputView) -> Result<()> {
+        // The stream struct borrows the input view: a copy of the pointer that is
+        // never released, so the reference count stays right.
+        let stream = D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: unsafe { std::mem::transmute_copy(&self.input) }, ..Default::default() };
+        let stream = ManuallyDrop::new(stream);
+        unsafe { self.video_context.VideoProcessorBlt(&self.processor, target, 0, std::slice::from_ref(&*stream)) }
+    }
+}

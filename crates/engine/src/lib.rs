@@ -1,0 +1,171 @@
+//! Everything live in Glassview: capture, encode, the replay buffer, writing files.
+//!
+//! The engine runs on its own thread. A caller sends it commands and reads back
+//! state; neither call ever waits for the engine.
+//!
+//! - A command cannot fail at the call. What it did arrives later as an [`Event`].
+//! - Changing the source, size, frame rate or quality while a recording runs takes
+//!   effect when that recording stops.
+//! - Dropping the [`Engine`] finishes the open recording before it returns.
+//! - Frames stay on the GPU from capture to encoder. Video is encoded once: the
+//!   recording and the replay buffer get the same packets.
+mod capture;
+mod convert;
+mod encode;
+mod mux;
+mod pipeline;
+pub mod replay;
+
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+/// Something that can be captured.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    /// Refresh rate in Hz.
+    pub refresh: u32,
+}
+
+/// What can be captured right now, the primary display first.
+pub fn sources() -> Vec<Source> {
+    let found = capture::displays().unwrap_or_default();
+    found.into_iter().map(|d| Source { name: d.name.clone(), width: d.width, height: d.height, refresh: d.refresh }).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Settings {
+    /// Index into [`sources`].
+    pub source: usize,
+    /// Height of the video in pixels. `None`, or a height above the source's,
+    /// keeps the source size. The width follows the source's shape.
+    pub height: Option<u32>,
+    pub fps: u32,
+    pub quality: Quality,
+    /// Draw the mouse pointer into the video.
+    pub cursor: bool,
+    /// How much instant replay keeps. `None` turns it off.
+    pub replay: Option<Duration>,
+    /// Where recordings, clips and screenshots go. Created when needed.
+    pub folder: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub enum Command {
+    Apply(Settings),
+    Record(bool),
+    /// Save the newest `last` of the replay buffer as a clip.
+    SaveClip { last: Duration },
+    Screenshot,
+}
+
+/// What just happened. Read with [`Engine::events`].
+#[derive(Clone, Debug)]
+pub enum Event {
+    RecordingSaved(PathBuf),
+    ClipSaved(PathBuf),
+    ScreenshotSaved(PathBuf),
+    /// A command, or the engine itself, hit a problem. The text is for the user.
+    Failed(String),
+}
+
+/// The state a UI draws. Cheap to read every frame.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    /// Name of the source being captured; empty while capture is not running.
+    pub source: String,
+    pub input: (u32, u32),
+    pub refresh: u32,
+    pub output: (u32, u32),
+    pub fps: u32,
+    /// Which hardware encoder is running; empty while nothing is being encoded.
+    pub encoder: String,
+    /// How long the current recording has run.
+    pub recording: Option<Duration>,
+    /// How much the replay buffer holds: time and bytes.
+    pub replay: Option<(Duration, usize)>,
+    /// Milliseconds per frame, averaged over half a second.
+    pub convert_ms: f32,
+    pub encode_ms: f32,
+    pub write_ms: f32,
+    pub megabits: f32,
+    pub encoded_fps: f32,
+    /// `encoded_fps` over the last minute, oldest first, two values a second.
+    pub fps_history: Vec<f32>,
+    /// Frames the encoder was too busy to take.
+    pub dropped: u64,
+    /// Why capture is not running, when it is not.
+    pub problem: Option<String>,
+}
+
+/// A small copy of the newest frame, for showing on screen.
+pub struct Preview {
+    /// Goes up with every new picture.
+    pub serial: u64,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub struct Engine {
+    messages: mpsc::Sender<pipeline::Message>,
+    shared: Arc<pipeline::Shared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Engine {
+    pub fn start(settings: Settings) -> Engine {
+        let (messages, inbox) = mpsc::channel();
+        let shared = Arc::new(pipeline::Shared {
+            snapshot: Mutex::new(Snapshot::default()),
+            events: Mutex::new(Vec::new()),
+            preview: Mutex::new(None),
+            preview_asked: Mutex::new(Instant::now()),
+        });
+        let for_thread = shared.clone();
+        let thread = std::thread::Builder::new().name("glassview-engine".into()).spawn(move || pipeline::run(inbox, for_thread, settings));
+        Engine { messages, shared, thread: thread.ok() }
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.messages.send(pipeline::Message::Command(command));
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.shared.snapshot.lock().unwrap().clone()
+    }
+
+    /// Everything that happened since the last call.
+    pub fn events(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.shared.events.lock().unwrap())
+    }
+
+    /// The newest preview picture. The engine only makes them while someone
+    /// keeps asking, so a hidden window costs nothing.
+    pub fn preview(&self) -> Option<Arc<Preview>> {
+        *self.shared.preview_asked.lock().unwrap() = Instant::now();
+        self.shared.preview.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.messages.send(pipeline::Message::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

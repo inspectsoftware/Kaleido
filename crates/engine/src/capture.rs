@@ -1,0 +1,222 @@
+//! Display capture with Desktop Duplication. Frames stay on the GPU: `Capture::frame`
+//! is a texture holding the newest desktop image with the cursor drawn on it.
+use std::time::Duration;
+use windows::{
+    Win32::{
+        Foundation::{HMODULE, POINT},
+        Graphics::{
+            Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
+            Direct3D11::*,
+            Dxgi::{Common::*, *},
+            Gdi::{DEVMODEW, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW},
+        },
+        UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HCURSOR, HICON, ICONINFO},
+    },
+    core::{Interface, PCWSTR, Result},
+};
+
+/// A display that can be captured.
+pub struct Display {
+    adapter: IDXGIAdapter1,
+    output: IDXGIOutput1,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh: u32,
+}
+
+/// Every display attached to the desktop, the primary one first.
+pub fn displays() -> Result<Vec<Display>> {
+    let mut found = Vec::new();
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        for adapter in (0..).map_while(|i| factory.EnumAdapters1(i).ok()) {
+            for output in (0..).map_while(|i| adapter.EnumOutputs(i).ok()) {
+                let desc = output.GetDesc()?;
+                if !desc.AttachedToDesktop.as_bool() {
+                    continue;
+                }
+                let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+                let _ = EnumDisplaySettingsW(PCWSTR(desc.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode);
+                let area = desc.DesktopCoordinates;
+                found.push((area.left != 0 || area.top != 0, Display {
+                    adapter: adapter.clone(),
+                    output: output.cast()?,
+                    name: String::new(),
+                    width: (area.right - area.left) as u32,
+                    height: (area.bottom - area.top) as u32,
+                    refresh: mode.dmDisplayFrequency,
+                }));
+            }
+        }
+    }
+    // The primary display is the one whose desktop rectangle starts at 0,0.
+    found.sort_by_key(|(secondary, _)| *secondary);
+    Ok(found
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, mut d))| {
+            d.name = format!("Display {} · {}×{}", i + 1, d.width, d.height);
+            d
+        })
+        .collect())
+}
+
+pub struct Capture {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
+    duplication: IDXGIOutputDuplication,
+    pub width: u32,
+    pub height: u32,
+    origin: POINT,
+    /// The newest desktop image, untouched.
+    clean: ID3D11Texture2D,
+    /// `clean` plus the cursor: what gets encoded, previewed and saved.
+    pub frame: ID3D11Texture2D,
+    cursor: (HCURSOR, POINT),
+    /// A desktop image has arrived.
+    seen: bool,
+}
+
+impl Capture {
+    pub fn open(display: &Display) -> Result<Self> {
+        unsafe {
+            // The device must live on the adapter that drives this display, or
+            // Desktop Duplication refuses it. On a laptop that is often the
+            // integrated GPU, not the fast one.
+            let (mut device, mut context) = (None, None);
+            D3D11CreateDevice(
+                &display.adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+            let (device, context) = (device.unwrap(), context.unwrap());
+            // Media Foundation's encoder uses the device from its own threads.
+            let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+
+            let duplication = display.output.DuplicateOutput(&device)?;
+            let desc = duplication.GetDesc();
+            let (width, height) = (desc.ModeDesc.Width, desc.ModeDesc.Height);
+            let area = display.output.GetDesc()?.DesktopCoordinates;
+            let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
+            // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
+            let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
+            Ok(Self { device, context, duplication, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false })
+        }
+    }
+
+    /// Waits up to `wait` for the desktop to change and takes the new image.
+    /// An error means the display went away or changed mode: reopen the capture.
+    pub fn poll(&mut self, wait: Duration) -> Result<()> {
+        unsafe {
+            let (mut info, mut resource) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
+            match self.duplication.AcquireNextFrame(wait.as_millis() as u32, &mut info, &mut resource) {
+                Ok(()) => {
+                    // A frame with no present time only moved the pointer. The very
+                    // first frame has none either, and it is the whole desktop.
+                    if let (true, Some(resource)) = (info.LastPresentTime != 0 || !self.seen, resource) {
+                        self.context.CopyResource(&self.clean, &resource.cast::<ID3D11Texture2D>()?);
+                        self.seen = true;
+                    }
+                    self.duplication.ReleaseFrame()
+                }
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+    }
+
+    /// Builds `frame` from the newest desktop image.
+    // shortcut: the cursor is drawn through GDI, which costs a GPU round trip per
+    // frame. Fine at 60 fps on one display; move it to a shader if it shows up in
+    // the Pipeline timings.
+    pub fn compose(&mut self, cursor: bool) {
+        unsafe {
+            self.context.CopyResource(&self.frame, &self.clean);
+            let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
+            if !cursor || GetCursorInfo(&mut info).is_err() || info.flags.0 & CURSOR_SHOWING.0 == 0 {
+                return;
+            }
+            if info.hCursor != self.cursor.0 {
+                let mut shape = ICONINFO::default();
+                if GetIconInfo(HICON(info.hCursor.0), &mut shape).is_ok() {
+                    self.cursor = (info.hCursor, POINT { x: shape.xHotspot as i32, y: shape.yHotspot as i32 });
+                    let _ = DeleteObject(shape.hbmMask.into());
+                    let _ = DeleteObject(shape.hbmColor.into());
+                }
+            }
+            let (x, y) = (info.ptScreenPos.x - self.origin.x - self.cursor.1.x, info.ptScreenPos.y - self.origin.y - self.cursor.1.y);
+            if x < -256 || y < -256 || x >= self.width as i32 || y >= self.height as i32 {
+                return;
+            }
+            let Ok(surface) = self.frame.cast::<IDXGISurface1>() else { return };
+            if let Ok(dc) = surface.GetDC(false) {
+                let _ = DrawIconEx(dc, x, y, HICON(info.hCursor.0), 0, 0, 0, None, DI_NORMAL);
+                let _ = surface.ReleaseDC(None);
+            }
+        }
+    }
+}
+
+/// A plain 2D texture on the GPU.
+pub fn texture(device: &ID3D11Device, width: u32, height: u32, format: DXGI_FORMAT, bind: D3D11_BIND_FLAG, misc: u32) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: bind.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: misc,
+    };
+    let mut made = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut made))? };
+    Ok(made.unwrap())
+}
+
+/// A texture the CPU can read, shaped like `source`: the stop on the way from
+/// the GPU to system memory.
+pub fn staging_like(device: &ID3D11Device, source: &ID3D11Texture2D) -> Result<ID3D11Texture2D> {
+    unsafe {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        source.GetDesc(&mut desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.MiscFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+        let mut staging = None;
+        device.CreateTexture2D(&desc, None, Some(&mut staging))?;
+        Ok(staging.unwrap())
+    }
+}
+
+/// Copies a BGRA texture to system memory as tightly packed RGBA rows, through
+/// a texture from `staging_like`.
+pub fn read_rgba(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, source: &ID3D11Texture2D) -> Result<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        staging.GetDesc(&mut desc);
+        context.CopyResource(staging, source);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+        let (w, h) = (desc.Width as usize, desc.Height as usize);
+        let mut rgba = vec![0u8; w * h * 4];
+        for y in 0..h {
+            let row = std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4);
+            for (out, bgra) in rgba[y * w * 4..][..w * 4].chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+                out.copy_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
+            }
+        }
+        context.Unmap(staging, 0);
+        Ok((desc.Width, desc.Height, rgba))
+    }
+}
