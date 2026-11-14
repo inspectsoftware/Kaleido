@@ -2,7 +2,7 @@
 //! it and queues `Action`s; `main` carries those out on the engine.
 use crate::{settings, win};
 use eframe::egui::TextureHandle;
-use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
+use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, Target};
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
@@ -126,12 +126,14 @@ pub struct Detail {
 pub struct State {
     /// The engine's state, refreshed every frame.
     pub snap: Snapshot,
+    /// What can be captured: the displays, then the open windows.
     pub sources: Vec<Source>,
     /// The codecs this PC has a hardware encoder for.
     pub codecs: Vec<Codec>,
     /// Every setting on the settings pages, keyed by `settings::Item::key`.
     pub values: HashMap<&'static str, usize>,
-    pub source: usize,
+    /// The one being captured.
+    pub target: Target,
     pub folder: PathBuf,
     /// The two gain knobs, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub knob: [f32; 2],
@@ -177,7 +179,7 @@ impl State {
             sources: Vec::new(),
             codecs: vec![Codec::H264],
             values: settings::items().map(|i| (i.key, i.default)).collect(),
-            source: 0,
+            target: Target::Display(0),
             folder,
             knob: [0.0; 2].map(|_| knob_for(1.0)),
             voice: VOICE.iter().map(|app| app.to_string()).collect(),
@@ -214,7 +216,7 @@ impl State {
     /// The choices of a setting that this PC can really do, by number; the rest
     /// are not offered. `None` for a setting that does not depend on the PC.
     pub fn offered(&self, key: &str) -> Option<Vec<usize>> {
-        let source = self.sources.get(self.source);
+        let source = self.picked();
         let fits = |test: &dyn Fn(usize, &Source) -> bool, count: usize| (0..count).filter(|&i| source.is_none_or(|source| test(i, source))).collect();
         match key {
             // Never faster than the display, though 60 is always there.
@@ -224,6 +226,11 @@ impl State {
             "video.codec" => Some((0..CODECS.len()).filter(|&i| self.codecs.contains(&CODECS[i])).collect()),
             _ => None,
         }
+    }
+
+    /// The source being captured, if it is still there.
+    pub fn picked(&self) -> Option<&Source> {
+        self.sources.iter().find(|source| source.target == self.target)
     }
 
     /// A setting's value, moved to the nearest offered choice at or below it when
@@ -261,7 +268,7 @@ impl State {
     /// What the engine should be doing, from what the user has set.
     pub fn settings(&self) -> Settings {
         Settings {
-            source: self.source,
+            source: self.target,
             height: SIZES[self.chosen("video.size")],
             fps: RATES[self.chosen("video.rate")],
             codec: CODECS[self.chosen("video.codec")],
@@ -454,7 +461,10 @@ impl State {
     pub fn save(&self, file: &Path) {
         let mut lines: Vec<String> = self.values.iter().map(|(key, value)| format!("{key}={value}")).collect();
         lines.sort();
-        lines.push(format!("source={}", self.source));
+        // A window is only there for this run; the display last used is what is kept.
+        if let Target::Display(display) = self.target {
+            lines.push(format!("source={display}"));
+        }
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
@@ -473,7 +483,7 @@ impl State {
         for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key {
-                "source" => self.source = value.parse().unwrap_or(0),
+                "source" => self.target = Target::Display(value.parse().unwrap_or(0)),
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
@@ -545,7 +555,7 @@ mod tests {
         state.set("video.rate", 1);
         state.set("replay.on", 0);
         state.knob = [0.25, 0.5];
-        state.source = 1;
+        state.target = Target::Display(1);
         state.music = programs("Spotify.exe, VLC ");
         state.favor(Path::new("C:\\Clips\\Best = ever.mp4"));
         state.save(&file);
@@ -670,7 +680,10 @@ mod tests {
     #[test]
     fn only_what_the_display_and_gpu_can_do_is_offered() {
         let mut state = State::new(PathBuf::from("C:\\Clips"));
-        state.sources = vec![Source { name: "A 1080p display".into(), width: 1920, height: 1080, refresh: 144 }];
+        state.sources = vec![
+            Source { name: "A 1080p display".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) },
+            Source { name: "A small window".into(), width: 800, height: 600, refresh: 144, target: Target::Window(7) },
+        ];
         // 24 to 144 fps, not 165 or 240.
         assert_eq!(state.offered("video.rate").unwrap(), [0, 1, 2, 3, 4, 5]);
         // The display's own size and 720p; nothing as large as the display or larger.
@@ -684,6 +697,18 @@ mod tests {
         state.set("video.codec", 1);
         let settings = state.settings();
         assert_eq!((settings.fps, settings.height, settings.codec), (144, None, Codec::H264));
+
+        // A window is offered no size as large as itself, and is not kept for the next run.
+        state.target = Target::Window(7);
+        assert_eq!(state.offered("video.size").unwrap(), [0]);
+        assert_eq!(state.settings().source, Target::Window(7));
+        let file = std::env::temp_dir().join(format!("glassview-settings-window-{}.txt", std::process::id()));
+        state.save(&file);
+        let mut next = State::new(PathBuf::from("C:\\Clips"));
+        next.target = Target::Display(1);
+        next.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(next.target, Target::Display(1), "a window must not be read back as a display");
     }
 
     #[test]

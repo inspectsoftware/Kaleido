@@ -6,9 +6,9 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, E_FAIL, GENERIC_WRITE, RECT},
+        Foundation::{CloseHandle, E_FAIL, GENERIC_WRITE, HWND, LPARAM, RECT},
         Graphics::{
-            Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
             Imaging::*,
         },
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
@@ -16,9 +16,11 @@ use windows::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
             Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, OpenProcess, SetPriorityClass, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_HIGHEST},
         },
-        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId},
+        UI::WindowsAndMessaging::{
+            EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW,
+        },
     },
-    core::{HSTRING, PCWSTR, PWSTR, Result},
+    core::{BOOL, HSTRING, PCWSTR, PWSTR, Result},
 };
 
 /// Puts the calling thread ahead of ordinary work. Capture, the encoder and sound
@@ -29,6 +31,50 @@ pub fn ahead_of_others() {
         let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
+}
+
+/// The text in a window's title bar.
+pub fn window_title(handle: isize) -> String {
+    let mut text = [0u16; 256];
+    let length = unsafe { GetWindowTextW(HWND(handle as _), &mut text) };
+    String::from_utf16_lossy(&text[..length.max(0) as usize]).trim().to_owned()
+}
+
+/// The windows a user would call open: on screen, with a title, belonging to
+/// another program. Each with its handle and its size.
+pub fn windows() -> Vec<(isize, String, u32, u32)> {
+    unsafe extern "system" fn collect(window: HWND, list: LPARAM) -> BOOL {
+        unsafe { (*(list.0 as *mut Vec<HWND>)).push(window) };
+        true.into()
+    }
+    let mut all: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM(&mut all as *mut _ as isize));
+    }
+    let open = |window: &HWND| unsafe {
+        let window = *window;
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        // Windows keeps some windows "cloaked": there, but not shown (other desktops, idle apps).
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+        let mut class = [0u16; 64];
+        let length = GetClassNameW(window, &mut class).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..length]);
+        let shown = IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && cloaked == 0;
+        let own = GetWindow(window, GW_OWNER).is_ok_and(|owner| !owner.is_invalid()) || GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        if !shown || own || pid == std::process::id() || ["Progman", "WorkerW", "Shell_TrayWnd"].contains(&class.as_str()) {
+            return None;
+        }
+        let title = window_title(window.0 as isize);
+        let mut area = RECT::default();
+        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut area as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(window, &mut area).ok()?;
+        }
+        let (width, height) = ((area.right - area.left).max(0) as u32, (area.bottom - area.top).max(0) as u32);
+        (!title.is_empty() && width >= 64 && height >= 64).then_some((window.0 as isize, title, width, height))
+    };
+    all.iter().filter_map(open).collect()
 }
 
 /// The window the user is working in.

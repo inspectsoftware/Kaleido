@@ -42,20 +42,36 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Which thing to capture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    /// A display, by its place among the displays: 0 is the primary one.
+    Display(usize),
+    /// One window, by its handle: what it shows, wherever it is and whatever
+    /// covers it. Windows 10 draws a yellow border round a captured window.
+    Window(isize),
+}
+
 /// Something that can be captured.
 #[derive(Clone, Debug)]
 pub struct Source {
+    /// A display's number and size, or a window's title.
     pub name: String,
     pub width: u32,
     pub height: u32,
-    /// Refresh rate in Hz.
+    /// Refresh rate in Hz. For a window, the primary display's.
     pub refresh: u32,
+    pub target: Target,
 }
 
-/// What can be captured right now, the primary display first.
+/// What can be captured right now: the displays, the primary one first, then
+/// the open windows of other programs.
 pub fn sources() -> Vec<Source> {
-    let found = capture::displays().unwrap_or_default();
-    found.into_iter().map(|d| Source { name: d.name.clone(), width: d.width, height: d.height, refresh: d.refresh }).collect()
+    let displays = capture::displays().unwrap_or_default();
+    let refresh = displays.first().map_or(60, |display| display.refresh);
+    let displays = displays.iter().enumerate().map(|(i, d)| Source { name: d.name.clone(), width: d.width, height: d.height, refresh: d.refresh, target: Target::Display(i) });
+    let windows = desktop::windows().into_iter().map(|(handle, name, width, height)| Source { name, width, height, refresh, target: Target::Window(handle) });
+    displays.chain(windows).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,8 +83,9 @@ pub enum Quality {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
-    /// Index into [`sources`].
-    pub source: usize,
+    /// One of [`sources`]. A display that is not there falls back to the
+    /// primary one; a window that is not there is a problem the snapshot reports.
+    pub source: Target,
     /// Height of the video in pixels. `None`, or a height above the source's,
     /// keeps the source size. The width follows the source's shape.
     pub height: Option<u32>,
@@ -178,6 +195,10 @@ pub struct Snapshot {
     pub frozen: bool,
     /// How many times that has happened, and passed, since capture started.
     pub recovered: u32,
+    /// A window is being captured and Windows is drawing a yellow border round
+    /// it on screen (not in the recording). Only Windows 11 lets a program
+    /// turn that off.
+    pub bordered: bool,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
 }

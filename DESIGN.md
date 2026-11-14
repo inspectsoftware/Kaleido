@@ -76,7 +76,7 @@ holds up capture.
 
 | Part | File | Notes |
 |---|---|---|
-| Display capture | `capture.rs` | Desktop Duplication. The device is created on the GPU that drives the display. |
+| Capture | `capture.rs` | A display, with Desktop Duplication: the device is created on the GPU that drives the display. Or one window, with Windows Graphics Capture. Both end in the same texture, so nothing after capture knows which it is. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264 or HEVC. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
 | Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
@@ -88,9 +88,10 @@ holds up capture.
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
 
-Not built: the `Devices` seam with fake capture and a fake encoder. There is one real
-capture method and one real encoder family so far, so a trait here would be a guess.
-It goes in with the second capture method (window capture).
+Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
+methods live inside `Capture` itself, which keeps one interface (`poll`,
+`compose`, `frame`); a trait would only earn its place with a fake for tests, and
+the tests that matter here run on the real display.
 
 ### app (`crates/app`, built)
 
@@ -144,6 +145,9 @@ Not built: tags, playing with sound inside the window, batch export.
   state, off screen, to `target/shots/studio.png` and `library.png`. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
   `cargo test -p glassview -- --ignored --test-threads=1`.
+- **Window capture** is tested on a stand-in window the test makes itself: behind
+  every other window, let through for clicks and one part in 255 opaque, so the
+  user sees neither it nor the yellow border.
 - **What cannot be asked of Windows politely**: `glassview_engine::lose_desktop`
   makes capture lose its desktop as a fullscreen switch or a change of mode does.
   A hardware test uses it; the real causes would disturb the display in use.
@@ -157,9 +161,10 @@ Not built: tags, playing with sound inside the window, batch export.
 
 1. **GPU path end to end.** Direct3D 11 textures from capture to encoder.
 2. **Encode once, fan out packets.** Stated above.
-3. **Desktop Duplication for displays.** Windows Graphics Capture draws a yellow
-   border on Windows 10 that only build 20348 and later can remove. It is still the
-   way to capture a single window; that is not built yet.
+3. **Desktop Duplication for displays, Windows Graphics Capture for one window.**
+   Graphics Capture draws a yellow border on Windows 10 that only build 20348 and
+   later can remove, so displays stay on Duplication. For a single window it is the
+   only way that shows the window's own picture whatever covers it.
 4. **Media Foundation hardware encoders.** Proven on this PC with both the NVIDIA and
    the AMD encoder: one code path, nothing to bundle or license. It exposes fewer
    tuning options than the vendor SDKs; a direct NVENC adapter can come later.
@@ -199,6 +204,12 @@ Not built: tags, playing with sound inside the window, batch export.
   (it is always in the mix): programs are looked for once a second.
 - If a program and one it started both play sound, the second is heard twice on
   its track.
+- A captured window that changes size restarts capture once it has kept the new size
+  for a second, and a running recording goes on in a new file. While it is being
+  dragged, its picture is cut or padded to the old size.
+- A minimised window gives no new pictures: the last one stands.
+- Windows refuses to capture some windows (tool windows, ones that never take
+  focus). They are left out of the list where that can be told.
 - Rotated (portrait) displays and HDR are not handled.
 - AV1: the hardware encoder is there on some GPUs, but neither file writer can hold
   AV1 yet, so it is not offered.

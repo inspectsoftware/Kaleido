@@ -6,7 +6,7 @@ use crate::{
     state::{Action, State, decibels},
 };
 use eframe::egui::*;
-use glassview_engine::{MICROPHONE, SYSTEM};
+use glassview_engine::{MICROPHONE, SYSTEM, Target};
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     let full = ui.max_rect().shrink(12.0);
@@ -64,12 +64,23 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
         s.side = i;
     }
 
-    // A click moves to the next display.
-    let source = s.sources.get(s.source).map_or("No display", |source| source.name.as_str());
-    let several = s.sources.len() > 1;
-    if button(ui, row.left(button_w(ui, ico::MONITOR, source, several)), "source", ico::MONITOR, source, several, Kind::Plain).clicked() && several {
-        s.source = (s.source + 1) % s.sources.len();
-        s.changed = true;
+    // What is captured: a display, or one window.
+    let width = 250.0;
+    let names: Vec<String> = s
+        .sources
+        .iter()
+        .map(|source| elide(ui, &if matches!(source.target, Target::Window(_)) { format!("Window · {}", source.name) } else { source.name.clone() }, f(13.5), width - 46.0))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let source = row.left(width);
+    match s.sources.iter().position(|source| source.target == s.target) {
+        Some(at) => {
+            if let Some(pick) = dropdown(ui, source, "source", &names, at) {
+                s.target = s.sources[pick].target;
+                s.changed = true;
+            }
+        }
+        None => drop(button(ui, source, "source", ico::MONITOR, "No display", false, Kind::Plain)),
     }
     if s.snap.input.0 == 0 {
         return;
@@ -78,7 +89,9 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     row.0.min.x += 6.0;
     let input = format!("{}×{} · {} Hz", s.snap.input.0, s.snap.input.1, s.snap.refresh);
     let output = format!("Output {}×{} · {} fps", s.snap.output.0, s.snap.output.1, s.snap.fps);
-    for text in [input, output] {
+    // Said because it would otherwise look like Glassview's doing.
+    let border = if s.snap.bordered { "The yellow border is Windows 10's" } else { "" }.to_owned();
+    for text in [input, output, border].into_iter().filter(|text| !text.is_empty()) {
         let w = chip_w(ui, &text);
         if w <= row.0.width() {
             chip(ui, row.left(w), &text, DIM, PANEL);
@@ -174,7 +187,7 @@ fn instruments(ui: &Ui, r: Rect, s: &mut State) {
     kv_list(ui, body, &[
         ("Input", format!("{}x{} · {}", snap.input.0, snap.input.1, snap.refresh)),
         ("Output", format!("{}x{} · {}", snap.output.0, snap.output.1, snap.fps)),
-        ("Capture", "Duplication".into()),
+        ("Capture", if matches!(s.target, Target::Window(_)) { "Window" } else { "Duplication" }.into()),
         ("Encoder", encoder(&snap.encoder).into()),
         ("Bitrate", format!("{:.1} Mb/s", snap.megabits)),
         ("Audio", sound.into()),

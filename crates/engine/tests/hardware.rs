@@ -7,7 +7,7 @@
 //!
 //! It leaves its files in `target/hardware-test/` so they can be checked with
 //! other tools (ffprobe, a player).
-use glassview_engine::{AppTrack, Codec, Command, Engine, Event, Quality, Settings, sources};
+use glassview_engine::{AppTrack, Codec, Command, Engine, Event, Quality, Settings, Target, sources};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -44,7 +44,7 @@ fn records_clips_and_takes_a_screenshot() {
     // 60 fps unless `GLASSVIEW_FPS` asks for another rate.
     let fps = std::env::var("GLASSVIEW_FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
     let settings = Settings {
-        source,
+        source: Target::Display(source),
         height: Some(720),
         fps,
         codec: codec(),
@@ -159,7 +159,7 @@ fn readable_frames(file: &std::path::Path) -> windows::core::Result<u32> {
 fn child_records_until_killed() {
     let Ok(folder) = std::env::var("GLASSVIEW_CHILD_FOLDER") else { return };
     let settings = Settings {
-        source: 0,
+        source: Target::Display(0),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -234,7 +234,7 @@ fn a_program_gets_its_own_track() {
         .spawn()
         .expect("ffplay is needed for this test");
     let settings = Settings {
-        source: 0,
+        source: Target::Display(0),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -287,7 +287,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         folders.map(|entry| std::fs::read_dir(entry.path()).map_or(0, |inside| inside.count())).sum()
     };
     let settings = Settings {
-        source: 0,
+        source: Target::Display(0),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -337,7 +337,7 @@ fn a_pause_is_left_out_of_the_recording() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-pause");
     let _ = std::fs::remove_dir_all(&folder);
     let settings = Settings {
-        source: 0,
+        source: Target::Display(0),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -394,7 +394,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
     let _ = std::fs::remove_dir_all(&folder);
     let _ = std::fs::remove_dir_all(&beside);
     let settings = Settings {
-        source: 0,
+        source: Target::Display(0),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -488,7 +488,7 @@ fn watch_capture_for_twenty_seconds() {
     }
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-watch");
     let settings = Settings {
-        source: std::env::var("GLASSVIEW_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+        source: Target::Display(std::env::var("GLASSVIEW_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0)),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -544,7 +544,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-lost");
     let _ = std::fs::remove_dir_all(&folder);
     let settings = Settings {
-        source: 0,
+        source: Target::Display(0),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -598,4 +598,130 @@ fn a_lost_desktop_does_not_end_the_recording() {
     // picture stands: up to a second of the four may be missing as frames.
     assert!(readable_frames(files[0]).unwrap() >= 170);
     assert!(readable_frames(files[1]).unwrap() >= 60, "the second file is short");
+}
+/// A stand-in window for capture tests: a plain magenta rectangle. Windows only
+/// captures what a window has painted, and a window only paints what is on a
+/// display, so it has to be on screen. It is kept out of the user's way all the
+/// same: behind every other window, let through for clicks, and one part in 255
+/// opaque, which the eye does not see and capture does not care about. Its own
+/// thread answers Windows for it.
+struct StandIn {
+    handle: isize,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StandIn {
+    fn open(width: i32, height: i32) -> Self {
+        use windows::{
+            Win32::{
+                Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM},
+                Graphics::Gdi::CreateSolidBrush,
+                UI::WindowsAndMessaging::*,
+            },
+            core::w,
+        };
+        unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            unsafe {
+                if message == WM_DESTROY {
+                    PostQuitMessage(0);
+                }
+                DefWindowProcW(window, message, wparam, lparam)
+            }
+        }
+        let (tell, told) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || unsafe {
+            // Blue and red full, green none.
+            let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("GlassviewStandIn"), hbrBackground: CreateSolidBrush(COLORREF(0x00FF_00FF)), ..Default::default() };
+            RegisterClassW(&class);
+            let window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("GlassviewStandIn"), w!("Glassview stand-in"), WS_POPUP, 40, 40, width, height, None, None, None, None).unwrap();
+            let _ = SetLayeredWindowAttributes(window, COLORREF(0), 1, LWA_ALPHA);
+            let _ = SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            tell.send(window.0 as isize).unwrap();
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                DispatchMessageW(&message);
+            }
+        });
+        Self { handle: told.recv().unwrap(), thread: Some(thread) }
+    }
+
+    fn resize(&self, width: i32, height: i32) {
+        use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+        unsafe { SetWindowPos(HWND(self.handle as _), None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE).unwrap() };
+    }
+}
+
+impl Drop for StandIn {
+    fn drop(&mut self) {
+        use windows::Win32::{Foundation::{HWND, LPARAM, WPARAM}, UI::WindowsAndMessaging::*};
+        unsafe {
+            let _ = PostMessageW(Some(HWND(self.handle as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// One window is captured, not the display it is on: the picture is the window's
+/// own, at the window's size. When the window settles on another size, capture
+/// follows and the recording goes on in a new file. When it closes, the engine
+/// says so.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_window_is_captured_by_itself() {
+    let stand_in = StandIn::open(640, 360);
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-window");
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = Settings {
+        source: Target::Window(stand_in.handle),
+        height: None,
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: false,
+        replay: None,
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    watch(&engine, Duration::from_secs(2));
+    let state = engine.snapshot();
+    println!("capturing {:?} at {:?}, problem {:?}", state.source, state.input, state.problem);
+    assert_eq!((state.input, &state.problem), ((640, 360), &None));
+    assert_eq!(state.source, "Glassview stand-in");
+    let preview = engine.preview().expect("no picture of the window");
+    let magenta = preview.rgba.chunks_exact(4).filter(|pixel| pixel[0] > 200 && pixel[1] < 60 && pixel[2] > 200).count();
+    println!("{magenta} of {} pixels are the window's colour", preview.rgba.len() / 4);
+    assert!(magenta * 10 > preview.rgba.len() / 4 * 9, "the picture is not the window");
+
+    engine.send(Command::Record(true));
+    watch(&engine, Duration::from_secs(2));
+    stand_in.resize(800, 450);
+    watch(&engine, Duration::from_secs(5));
+    let state = engine.snapshot();
+    println!("after the resize: {:?}, recording {:?}, problem {:?}", state.input, state.recording, state.problem);
+    assert_eq!(state.input, (800, 450), "capture should have followed the window's new size");
+    assert!(state.recording.is_some(), "the recording should have gone on");
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_millis(1500));
+    let events = engine.events();
+
+    drop(stand_in);
+    std::thread::sleep(Duration::from_secs(3));
+    let gone = engine.snapshot().problem;
+    println!("after the window closed: {gone:?}");
+    assert!(gone.is_some_and(|why| why.contains("gone")), "the engine should say that the window is gone");
+    drop(engine);
+
+    let sizes: Vec<(u32, u32)> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { glassview_engine::probe(path).map(|info| info.size) } else { None }).collect();
+    assert_eq!(sizes, [(640, 360), (800, 450)], "one file at each size: {events:?}");
 }

@@ -2,7 +2,7 @@
 //! Glassview's window. It draws the engine's state and turns clicks into engine
 //! commands; it holds no capture logic (DESIGN.md).
 use eframe::egui::*;
-use glassview_engine::{Command, Engine, Event};
+use glassview_engine::{Command, Engine, Event, Target};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering::Relaxed},
@@ -69,7 +69,9 @@ impl App {
         state.load(&settings_file);
         state.thumbs = Some(win::thumbnails());
         state.sources = glassview_engine::sources();
-        state.source = state.source.min(state.sources.len().saturating_sub(1));
+        if state.picked().is_none() {
+            state.target = Target::Display(0);
+        }
         state.scan();
         state.prune_thumbnails();
 
@@ -120,6 +122,12 @@ impl App {
         if state.t - self.looked > 2.0 {
             self.looked = state.t;
             state.sources = glassview_engine::sources();
+            // The window being captured has closed: back to the display.
+            if state.picked().is_none() && !state.sources.is_empty() {
+                state.target = Target::Display(0);
+                state.changed = true;
+                state.say("That window has closed. Capturing the display again", true);
+            }
             state.scan();
             state.free = win::free_space(&state.folder);
         }
@@ -296,7 +304,10 @@ mod shots {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
         let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
-        state.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144 }; 2];
+        state.sources = vec![
+            glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) },
+            glassview_engine::Source { name: "Starfall".into(), width: 1600, height: 900, refresh: 144, target: Target::Window(1) },
+        ];
         state.snap = Snapshot {
             source: "Display 1 · 1920×1080".into(),
             input: (1920, 1080),
@@ -349,7 +360,7 @@ mod shots {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
         let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
-        state.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144 }];
+        state.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
         state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
         state.side = 1;
         state.free = Some(212 << 30);

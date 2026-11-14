@@ -1,21 +1,30 @@
-//! Display capture with Desktop Duplication. Frames stay on the GPU: `Capture::frame`
-//! is a texture holding the newest desktop image with the cursor drawn on it.
+//! Capture of a display (Desktop Duplication) or of one window (Windows Graphics
+//! Capture). Frames stay on the GPU: `Capture::frame` is a texture holding the
+//! newest image with the cursor drawn on it.
 use std::{
     sync::atomic::{AtomicU8, Ordering::Relaxed},
     time::{Duration, Instant},
 };
 use windows::{
+    Graphics::{
+        Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
+        DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
+    },
     Win32::{
-        Foundation::{E_ACCESSDENIED, HMODULE, POINT},
+        Foundation::{E_ACCESSDENIED, E_HANDLE, HMODULE, HWND, POINT, RECT},
+        System::WinRT::{
+            Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+            Graphics::Capture::IGraphicsCaptureItemInterop,
+        },
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::*,
             Dxgi::{Common::*, *},
             Gdi::{DEVMODEW, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW},
         },
-        UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, HCURSOR, HICON, ICONINFO},
+        UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect, HCURSOR, HICON, ICONINFO, IsWindow},
     },
-    core::{Interface, PCWSTR, Result},
+    core::{Error, Interface, PCWSTR, Result},
 };
 
 /// A display that can be captured.
@@ -77,11 +86,48 @@ pub fn lose_desktop(for_good: bool) {
     LOSE.store(if for_good { 2 } else { 1 }, Relaxed);
 }
 
+/// One window's pictures, from Windows Graphics Capture.
+struct WindowFeed {
+    handle: HWND,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    /// Whether Windows is drawing the pointer into the pictures.
+    cursor: bool,
+    /// A size the window has changed to, and since when it has had it.
+    resized: Option<((i32, i32), Instant)>,
+    /// Windows draws its yellow border round the window: this Windows cannot turn it off.
+    border: bool,
+}
+
+/// A Direct3D device on one graphics card, set up for video work from several threads.
+unsafe fn device_on(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    unsafe {
+        let (mut device, mut context) = (None, None);
+        D3D11CreateDevice(
+            adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut context),
+        )?;
+        let (device, context) = (device.unwrap(), context.unwrap());
+        // Media Foundation's encoder uses the device from its own threads.
+        let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+        Ok((device, context))
+    }
+}
+
 pub struct Capture {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
-    /// The display, kept to ask for its picture again.
-    output: IDXGIOutput1,
+    /// The display, kept to ask for its picture again. `None` when a window is captured.
+    output: Option<IDXGIOutput1>,
+    /// The window captured instead of a display.
+    window: Option<WindowFeed>,
     /// `None` while Windows has taken the desktop away.
     duplication: Option<IDXGIOutputDuplication>,
     /// Since when the desktop is gone, and when to ask for it next.
@@ -107,21 +153,7 @@ impl Capture {
             // The device must live on the adapter that drives this display, or
             // Desktop Duplication refuses it. On a laptop that is often the
             // integrated GPU, not the fast one.
-            let (mut device, mut context) = (None, None);
-            D3D11CreateDevice(
-                &display.adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )?;
-            let (device, context) = (device.unwrap(), context.unwrap());
-            // Media Foundation's encoder uses the device from its own threads.
-            let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+            let (device, context) = device_on(&display.adapter)?;
 
             let duplication = display.output.DuplicateOutput(&device)?;
             let desc = duplication.GetDesc();
@@ -130,7 +162,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
-            let mut capture = Self { device, context, output: display.output.clone(), duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
+            let mut capture = Self { device, context, output: Some(display.output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -141,9 +173,94 @@ impl Capture {
         }
     }
 
+    /// Captures one window: what it shows, wherever it is and whatever covers it.
+    /// `display` lends its graphics card. On Windows 10, Windows draws a yellow
+    /// border round a window that is being captured; only Windows 11 lets a
+    /// program turn that off.
+    pub fn open_window(handle: isize, display: &Display) -> Result<Self> {
+        unsafe {
+            let window = HWND(handle as _);
+            if !IsWindow(Some(window)).as_bool() {
+                return Err(E_HANDLE.into());
+            }
+            let (device, context) = device_on(&display.adapter)?;
+            let item: GraphicsCaptureItem = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)?;
+            let size = item.Size()?;
+            let (width, height) = (size.Width.max(2) as u32, size.Height.max(2) as u32);
+            let shared: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
+            let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&shared, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+            let session = pool.CreateCaptureSession(&item)?;
+            let border = session.SetIsBorderRequired(false).is_err();
+            session.StartCapture()?;
+            let mut area = RECT::default();
+            let _ = GetWindowRect(window, &mut area);
+            let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
+            let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
+            let feed = WindowFeed { handle: window, pool, session, cursor: true, resized: None, border };
+            let mut capture = Self { device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
+            let patience = Instant::now() + Duration::from_secs(1);
+            while !capture.seen && Instant::now() < patience {
+                capture.poll(Duration::from_millis(100))?;
+            }
+            Ok(capture)
+        }
+    }
+
+    /// A window is being captured, not a display.
+    pub fn is_window(&self) -> bool {
+        self.window.is_some()
+    }
+
+    /// Windows is drawing a yellow border round the captured window.
+    pub fn bordered(&self) -> bool {
+        self.window.as_ref().is_some_and(|feed| feed.border)
+    }
+
+    /// Takes the newest picture of the window, waiting up to `wait` for one. An
+    /// error means the window has gone, or has settled on another size.
+    unsafe fn poll_window(&mut self, wait: Duration) -> Result<()> {
+        unsafe {
+            let until = Instant::now() + wait;
+            let Some(feed) = &mut self.window else { return Ok(()) };
+            loop {
+                // Older pictures waiting in the pool are passed over.
+                let mut newest = None;
+                while let Ok(picture) = feed.pool.TryGetNextFrame() {
+                    newest = Some(picture);
+                }
+                if let Some(picture) = newest {
+                    let texture: ID3D11Texture2D = picture.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+                    self.context.CopyResource(&self.clean, &texture);
+                    self.seen = true;
+                    // While the window is being dragged to a new size its pictures
+                    // are cut or padded to the old one. Once it has kept a size for a
+                    // second, everything is built again for that size.
+                    let size = picture.ContentSize()?;
+                    let now = (size.Width, size.Height);
+                    if now == (self.width as i32, self.height as i32) {
+                        feed.resized = None;
+                    } else if feed.resized.is_none_or(|(to, _)| to != now) {
+                        feed.resized = Some((now, Instant::now()));
+                    }
+                    return Ok(());
+                }
+                if feed.resized.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(1)) {
+                    return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
+                }
+                if !IsWindow(Some(feed.handle)).as_bool() {
+                    return Err(E_HANDLE.into());
+                }
+                if Instant::now() >= until {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
     /// Windows has taken the desktop away for now: the last image stands.
     pub fn lost(&self) -> bool {
-        self.duplication.is_none()
+        self.window.is_none() && self.duplication.is_none()
     }
 
     /// Waits up to `wait` for the desktop to change and takes the new image.
@@ -156,6 +273,9 @@ impl Capture {
     /// the display unplugged, the GPU reset): open a new capture.
     pub fn poll(&mut self, wait: Duration) -> Result<()> {
         unsafe {
+            if self.window.is_some() {
+                return self.poll_window(wait);
+            }
             let faked = LOSE.swap(0, Relaxed);
             if faked == 2 {
                 return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
@@ -168,7 +288,8 @@ impl Capture {
                     std::thread::sleep(wait.min(Duration::from_millis(4)));
                     return Ok(());
                 }
-                return match self.output.DuplicateOutput(&self.device) {
+                let Some(output) = &self.output else { return Err(Error::from(E_HANDLE)) };
+                return match output.DuplicateOutput(&self.device) {
                     Ok(duplication) => {
                         let mode = duplication.GetDesc().ModeDesc;
                         // Another size: everything after capture was built for the old one.
@@ -216,6 +337,14 @@ impl Capture {
     pub fn compose(&mut self, cursor: bool) {
         unsafe {
             self.context.CopyResource(&self.frame, &self.clean);
+            // For a window, Windows draws the pointer into the picture itself.
+            if let Some(feed) = &mut self.window {
+                if feed.cursor != cursor {
+                    feed.cursor = cursor;
+                    let _ = feed.session.SetIsCursorCaptureEnabled(cursor);
+                }
+                return;
+            }
             let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
             if !cursor || GetCursorInfo(&mut info).is_err() || info.flags.0 & CURSOR_SHOWING.0 == 0 {
                 return;

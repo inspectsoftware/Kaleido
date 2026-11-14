@@ -18,7 +18,8 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Step($name, [scriptblock]$run) {
     $lines = & $run 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -ne 0) {
-        $lines | Select-Object -Last 40
+        # Straight to the screen: the caller filters what comes down the pipeline.
+        $lines | Where-Object { $_ -match "FAILED|panicked|error|left:|right:|assert|should|slow|dipped" } | Select-Object -First 30 | ForEach-Object { Write-Host $_ }
         throw "$name failed"
     }
     "ok: $name"

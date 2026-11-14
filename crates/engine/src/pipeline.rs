@@ -1,7 +1,7 @@
 //! The engine thread: one loop that captures, converts, encodes and hands the
 //! packets to the replay buffer and the recording.
 use crate::{
-    Command, Event, Preview, Quality, Settings, Snapshot,
+    Command, Event, Preview, Quality, Settings, Snapshot, Target,
     audio::{Audio, Layout},
     capture::{self, Capture},
     desktop,
@@ -23,7 +23,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::E_ACCESSDENIED,
+        Foundation::{E_ACCESSDENIED, E_HANDLE},
         Graphics::{
             Direct3D11::*,
             Dxgi::{Common::*, DXGI_ERROR_MODE_CHANGE_IN_PROGRESS, DXGI_ERROR_UNSUPPORTED},
@@ -86,7 +86,7 @@ fn layout(settings: &Settings) -> Layout {
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (usize, Option<u32>, u32, Codec, Quality, u32, Layout);
+type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout);
 
 fn fixed(settings: &Settings) -> Fixed {
     (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings))
@@ -306,8 +306,15 @@ struct Pipeline {
 impl Pipeline {
     fn open(settings: &Settings) -> Result<Self> {
         let displays = capture::displays()?;
-        let display = displays.get(settings.source).or(displays.first()).ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
-        let capture = Capture::open(display)?;
+        let first = displays.first().ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
+        let (capture, name, refresh) = match settings.source {
+            Target::Display(index) => {
+                let display = displays.get(index).unwrap_or(first);
+                (Capture::open(display)?, display.name.clone(), display.refresh)
+            }
+            // A window is drawn by whichever graphics card; the primary display's does the work.
+            Target::Window(handle) => (Capture::open_window(handle, first)?, desktop::window_title(handle), first.refresh),
+        };
         // Encoders want even sizes.
         let (width, height) = (capture.width & !1, capture.height & !1);
         let output = match settings.height {
@@ -348,8 +355,8 @@ impl Pipeline {
 
         let mut pipeline = Self {
             fixed: fixed(settings),
-            name: display.name.clone(),
-            refresh: display.refresh,
+            name,
+            refresh,
             capture,
             manager,
             output,
@@ -533,7 +540,7 @@ impl Pipeline {
         self.shown.paused = self.recording.as_ref().is_some_and(|r| r.paused.is_some());
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
-        (self.shown.frozen, self.shown.recovered) = (self.capture.lost(), self.capture.recovered);
+        (self.shown.frozen, self.shown.recovered, self.shown.bordered) = (self.capture.lost(), self.capture.recovered, self.capture.bordered());
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
 
@@ -663,7 +670,7 @@ impl Pipeline {
             Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
         };
         // Just the window in front: cut its rectangle out of the picture of the display.
-        if let Some(front) = window.then(desktop::foreground).flatten() {
+        if let Some(front) = window.then(desktop::foreground).flatten().filter(|_| !self.capture.is_window()) {
             let (origin, area) = (self.capture.origin, front.area);
             let (left, top) = ((area.left - origin.x).clamp(0, width as i32) as usize, (area.top - origin.y).clamp(0, height as i32) as usize);
             let (right, bottom) = ((area.right - origin.x).clamp(0, width as i32) as usize, (area.bottom - origin.y).clamp(0, height as i32) as usize);
@@ -774,6 +781,8 @@ fn explain(error: &Error) -> String {
         "This display cannot be captured: Windows does not offer Desktop Duplication for it here".to_owned()
     } else if code == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS {
         "The display changed. Capture is starting again".to_owned()
+    } else if code == E_HANDLE {
+        "The window being captured is gone. Pick another source".to_owned()
     } else if code == E_ACCESSDENIED {
         "Windows is showing a protected screen. Capture resumes when it is gone".to_owned()
     } else if code == MF_E_TOPO_CODEC_NOT_FOUND {

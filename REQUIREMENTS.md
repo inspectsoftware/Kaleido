@@ -46,15 +46,21 @@ wait until the engine is competitive.
 ### Capture sources
 
 - [x] Full monitor capture
-- [ ] Specific application/window capture
-- [ ] Game capture
+- [x] Specific application/window capture: any open window, picked from the source
+      list: what the window shows, wherever it is and whatever covers it. When the
+      window settles on a new size, capture follows and a running recording goes on
+      in a new file. Windows 10 draws a yellow border round a captured window on
+      screen (not in the recording); only Windows 11 lets a program turn it off
+- [~] Game capture: a game is captured as its window or as the display it runs on,
+      and its files are named after it. There is no hook into the game's process,
+      by the rule above. Not yet tried with a real fullscreen game
 - [~] Borderless fullscreen capture: works through monitor capture; no per-game source
 - [~] Exclusive fullscreen capture: expected to work through monitor capture; not tested
 - [~] Multiple monitor capture: any one display, picked in the window; not several at once
 - [ ] Region/area capture
 - [ ] Webcam capture
 - [ ] Capture card input
-- [ ] Browser/window capture
+- [x] Browser/window capture: as any other window
 - [x] Cursor visibility toggle
 - [ ] Mouse click visualization
 - [ ] Transparent window handling
