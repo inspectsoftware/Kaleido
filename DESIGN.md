@@ -80,6 +80,7 @@ holds up capture.
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264 or HEVC. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
 | Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
+| Microphone treatment | `voice.rs` | Talk key, delay, noise gate, compressor, limiter: plain arithmetic on samples, unit tested. Runs in the sound thread on the microphone alone, before the mix. |
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
 | Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. |
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |

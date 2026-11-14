@@ -86,10 +86,10 @@ fn layout(settings: &Settings) -> Layout {
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout);
+type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>);
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings))
+    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate)
 }
 
 pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: Settings) {
@@ -330,7 +330,7 @@ impl Pipeline {
             Quality::Medium => 0.14,
             Quality::High => 0.28,
         };
-        let bitrate = (output.0 as f64 * output.1 as f64 * fps as f64 * density) as u32;
+        let bitrate = settings.bitrate.unwrap_or((output.0 as f64 * output.1 as f64 * fps as f64 * density) as u32);
 
         let (device, context) = (&capture.device, &capture.context);
         let manager = unsafe {
@@ -404,6 +404,7 @@ impl Pipeline {
                 audio.mixer.enabled[which].store(on, Relaxed);
                 audio.mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
             }
+            *audio.mixer.voice.lock().unwrap() = settings.voice;
         }
     }
 
@@ -439,7 +440,8 @@ impl Pipeline {
         } else {
             if self.encoder.is_none() {
                 // The bit rate was worked out for H.264; a thriftier codec needs less.
-                let rate = |codec: Codec| (self.bitrate as f64 * codec.thrift()) as u32;
+                // One the user set is taken as it is.
+                let rate = |codec: Codec| if settings.bitrate.is_some() { self.bitrate } else { (self.bitrate as f64 * codec.thrift()) as u32 };
                 let encoder = match Encoder::new(&self.manager, settings.codec, self.output, self.fps, rate(settings.codec)) {
                     Ok(encoder) => encoder,
                     // Every GPU that encodes at all has H.264.

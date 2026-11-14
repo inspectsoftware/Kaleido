@@ -61,6 +61,8 @@ fn records_clips_and_takes_a_screenshot() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
 
@@ -176,6 +178,8 @@ fn child_records_until_killed() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -251,6 +255,8 @@ fn a_program_gets_its_own_track() {
         app_tracks: vec![AppTrack { name: "Tone".into(), apps: vec!["FFplay".into()] }],
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -305,6 +311,8 @@ fn a_long_replay_buffer_lives_on_disk() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(7));
@@ -354,6 +362,8 @@ fn a_pause_is_left_out_of_the_recording() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -411,6 +421,9 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        // Push to talk on Scroll Lock, which nobody is holding: the microphone must be silent.
+        voice: glassview_engine::Voice { key: Some((0x91, false)), limiter: true, ..Default::default() },
+        bitrate: Some(4_000_000),
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -446,6 +459,18 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
     println!("clip marks: {clip_marks:?}");
     assert_eq!(clip_marks.len(), 1);
     assert!((0.0..2.6).contains(&clip_marks[0].as_secs_f32()), "{clip_marks:?}");
+
+    // Track 3 is the microphone alone, and its talk key was never held.
+    let microphone = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&recording).args(["-map", "0:a:2", "-f", "s16le", "-"]).output().expect("ffmpeg is needed for this test");
+    let loudest = microphone.stdout.chunks_exact(2).map(|sample| i16::from_le_bytes([sample[0], sample[1]]).unsigned_abs()).max().unwrap_or(u16::MAX);
+    println!("microphone track: {} samples, the loudest {loudest} of 32767", microphone.stdout.len() / 2);
+    assert!(microphone.stdout.len() > 100_000 && loudest <= 2, "the microphone should be silent with its talk key up");
+    // The bit rate was set to 4 Mb/s, where automatic would be 7.7. The encoder
+    // treats it as a ceiling: a still screen takes far less, so only "not above"
+    // can be checked here.
+    let megabits = std::fs::metadata(&recording).unwrap().len() as f32 * 8.0 / 1e6 / glassview_engine::probe(&recording).unwrap().length.as_secs_f32();
+    println!("recording: {megabits:.1} Mb/s in all");
+    assert!(megabits < 5.2, "4 Mb/s of video and three sound tracks were asked for: {megabits:.1} Mb/s");
 
     // Trim both kinds of file: the recording is fragmented, the clip is not.
     let whole = glassview_engine::probe(&recording).unwrap();
@@ -505,6 +530,8 @@ fn watch_capture_for_twenty_seconds() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
     let started = Instant::now();
@@ -561,6 +588,8 @@ fn a_lost_desktop_does_not_end_the_recording() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -691,6 +720,8 @@ fn a_window_is_captured_by_itself() {
         app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));

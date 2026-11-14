@@ -13,6 +13,7 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::{
     Win32::{
         Foundation::E_FAIL,
@@ -75,6 +76,8 @@ pub struct Mixer {
     pub level: [AtomicU32; 2],
     /// The programs being captured on their own, and the app track each is in.
     pub apps: Mutex<Vec<(String, Option<usize>)>>,
+    /// How the microphone is treated.
+    pub voice: Mutex<crate::voice::Voice>,
     stop: AtomicBool,
 }
 
@@ -104,6 +107,7 @@ impl Audio {
             gain: [AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())],
             level: [AtomicU32::new(0), AtomicU32::new(0)],
             apps: Mutex::new(Vec::new()),
+            voice: Mutex::new(Default::default()),
             stop: AtomicBool::new(false),
         });
         let (sender, chunks) = channel();
@@ -442,6 +446,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
     let started = Instant::now();
     let offset = (started - epoch).as_nanos() as i64 / 100;
     let mut sent: u64 = 0;
+    let mut treatment = crate::voice::Processor::default();
     while !mixer.stop.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
         // Once a second: retry a device that is missing or was unplugged, and
@@ -501,6 +506,12 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
             }
             mixer.level[which].store(peak.to_bits(), Relaxed);
         }
+        // The microphone's treatment, and the meter shows what comes out of it.
+        let voice = *mixer.voice.lock().unwrap();
+        let open = voice.key.is_none_or(|(key, mutes)| (unsafe { GetAsyncKeyState(key as i32) } < 0) != mutes);
+        treatment.run(&voice, open, &mut heard[MICROPHONE]);
+        let peak = heard[MICROPHONE].iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
+        mixer.level[MICROPHONE].store(peak.to_bits(), Relaxed);
         let pcm = |frames: &mut dyn Iterator<Item = [f32; 2]>| -> Vec<i16> { frames.flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect() };
         let mut tracks = vec![pcm(&mut heard[SYSTEM].iter().zip(&heard[MICROPHONE]).map(|(a, b)| [a[0] + b[0], a[1] + b[1]]))];
         match &layout {

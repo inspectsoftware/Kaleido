@@ -26,6 +26,7 @@ mod pipeline;
 mod probe;
 mod reader;
 pub mod replay;
+mod voice;
 
 pub use audio::{AppTrack, MICROPHONE, SYSTEM};
 #[doc(hidden)]
@@ -34,6 +35,7 @@ pub use encode::{Codec, codecs};
 pub use desktop::{forget, marks, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim};
+pub use voice::Voice;
 
 use std::{
     path::PathBuf,
@@ -125,6 +127,11 @@ pub struct Settings {
     pub gain: [f32; 2],
     /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.
     pub audio_kilobits: u32,
+    /// What is done to the microphone before it is mixed and recorded.
+    pub voice: Voice,
+    /// The video bit rate, in bits a second. `None` works it out from the
+    /// picture size, the frame rate and `quality`.
+    pub bitrate: Option<u32>,
 }
 
 #[derive(Clone, Debug)]

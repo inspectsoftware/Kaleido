@@ -111,7 +111,7 @@ wait until the engine is competitive.
 | Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, offered up to the display's refresh rate. 144 fps holds on the NVIDIA GPU; the AMD integrated GPU reaches about 138 |
 | Video codec | H.264, HEVC, AV1 | `[~]` H.264 and HEVC, each offered only if a hardware encoder exists. AV1: the NVIDIA GPU has an encoder, but the file writers cannot hold AV1 yet |
 | Container | MP4, MKV, MOV | `[~]` MP4 |
-| Bitrate | Custom and automatic | `[~]` automatic, three quality levels |
+| Bitrate | Custom and automatic | `[x]` automatic from quality, size and frame rate, or a set rate from 6 to 100 Mb/s, which the encoder treats as a ceiling |
 | Color | SDR, HDR10 where supported | `[~]` SDR |
 | Scaling | Bilinear, bicubic, Lanczos | `[~]` the GPU's default |
 | Quality | Performance, balanced, quality, lossless | `[~]` Low, Medium, High |
@@ -160,15 +160,15 @@ on separate tracks.
 - [ ] Microphone monitoring
 - [x] Audio gain control
 - [ ] Noise suppression
-- [ ] Noise gate
-- [ ] Compressor
-- [ ] Limiter
+- [x] Noise gate: three strengths
+- [x] Compressor: one setting, "even out loud and quiet"
+- [x] Limiter: "never clip", on unless turned off
 - [ ] Equalizer
 - [ ] VST3 plugin support
-- [ ] Push-to-talk
-- [ ] Push-to-mute
-- [ ] Audio delay adjustment
-- [ ] Audio synchronization correction
+- [x] Push-to-talk: one of seven keys, held; it works in any program
+- [x] Push-to-mute
+- [x] Audio delay adjustment: the microphone, up to 500 ms
+- [~] Audio synchronization correction: by hand, with the microphone delay
 - [~] Automatic microphone detection: uses the default input
 - [~] Device switching without restarting recording: an unplugged device is retried
       every second; a changed default device is not followed yet

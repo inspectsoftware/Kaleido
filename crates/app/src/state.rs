@@ -2,7 +2,7 @@
 //! it and queues `Action`s; `main` carries those out on the engine.
 use crate::{settings, win};
 use eframe::egui::TextureHandle;
-use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, Target};
+use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, Target, Voice};
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
@@ -285,6 +285,17 @@ impl State {
             app_tracks: vec![AppTrack { name: "Voice chat".into(), apps: self.voice.clone() }, AppTrack { name: "Music".into(), apps: self.music.clone() }],
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
+            voice: Voice {
+                gate: [None, Some(-50.0), Some(-40.0), Some(-30.0)][self.get("mic.gate")],
+                compressor: self.get("mic.even") == 1,
+                limiter: self.get("mic.limit") == 1,
+                delay: Duration::from_millis([0, 50, 100, 150, 200, 300, 500][self.get("mic.delay")]),
+                key: match self.get("mic.talk") {
+                    0 => None,
+                    mode => Some((TALK_KEYS[self.get("mic.key")], mode == 2)),
+                },
+            },
+            bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
         }
     }
 
@@ -509,6 +520,10 @@ const RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
 const SIZES: [Option<u32>; 5] = [None, Some(2160), Some(1440), Some(1080), Some(720)];
 const CODECS: [Codec; 2] = [Codec::H264, Codec::Hevc];
 
+/// The keys offered for push to talk, as Windows numbers them: the two side
+/// buttons of a mouse, right Ctrl, right Alt, Caps Lock, V, and the key left of 1.
+const TALK_KEYS: [u32; 7] = [0x05, 0x06, 0xA3, 0xA5, 0x14, 0x56, 0xC0];
+
 /// Programs whose sound is voice chat, unless the settings file says otherwise.
 const VOICE: [&str; 11] = ["discord", "discordptb", "discordcanary", "teamspeak", "ts3client_win64", "mumble", "skype", "ms-teams", "zoom", "slack", "telegram"];
 /// Programs whose sound is music.
@@ -566,6 +581,13 @@ mod tests {
         assert_eq!(loaded.settings(), state.settings());
         assert_eq!(loaded.settings().fps, 30);
         assert_eq!(loaded.settings().replay, None);
+        // The microphone is left alone but for the limiter, and the bit rate is automatic, until set.
+        assert_eq!(loaded.settings().voice, Voice { limiter: true, ..Default::default() });
+        loaded.set("mic.talk", 2);
+        loaded.set("mic.key", 4);
+        loaded.set("video.bitrate", 3);
+        assert_eq!(loaded.settings().voice.key, Some((0x14, true)), "Caps Lock mutes while held");
+        assert_eq!(loaded.settings().bitrate, Some(16_000_000));
         assert_eq!(loaded.favorites, state.favorites);
     }
 
