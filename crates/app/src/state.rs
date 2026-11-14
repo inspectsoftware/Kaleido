@@ -93,7 +93,12 @@ impl State {
 
     /// The length the replay buffer is set to.
     pub fn replay_length(&self) -> Duration {
-        Duration::from_secs([30, 60, 120, 300][self.get("replay.length")])
+        Duration::from_secs([15, 30, 60, 120, 300, 600, 1200, 1800, 3600][self.get("replay.keep")])
+    }
+    /// How much the clip hotkey saves. An hour stands for "everything kept": the
+    /// engine gives what it has when asked for more.
+    pub fn hotkey_clip(&self) -> Duration {
+        Duration::from_secs([3600, 15, 30, 60, 120, 300][self.get("replay.hotkey")])
     }
     /// How much instant replay holds right now, in seconds.
     pub fn kept(&self) -> u64 {

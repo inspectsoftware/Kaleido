@@ -154,7 +154,7 @@ fn instruments(ui: &Ui, r: Rect, s: &mut State) {
         ("Frame work", format!("{:.1} ms", snap.work_ms)),
         ("Encode", format!("{:.1} ms", snap.encode_ms)),
         ("Dropped", snap.dropped.to_string()),
-        ("Replay", snap.replay.map_or("Off".into(), |(_, bytes)| format!("{} MB", bytes >> 20))),
+        (if snap.replay_on_disk { "Replay, disk" } else { "Replay, RAM" }, snap.replay.map_or("Off".into(), |(_, bytes)| format!("{} MB", bytes >> 20))),
         ("Kept", snap.replay.map_or("-".into(), |(kept, _)| mmss(kept.as_secs() as u32))),
         ("Disk", if snap.recording.is_some() { "Writing".into() } else { "Idle".to_owned() }),
     ]);

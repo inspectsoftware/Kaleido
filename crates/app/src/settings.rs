@@ -54,7 +54,8 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ("Replay", &[
         ("", &[
             item("replay.on", "Instant replay", "Keeps the last minutes in memory · nothing is written until you clip", Ctl::Toggle, 1),
-            item("replay.length", "Replay length", "", Ctl::Seg(&["30 s", "1 min", "2 min", "5 min"]), 2),
+            item("replay.keep", "Replay length", "Short buffers stay in memory. Long ones go to temporary files", Ctl::Drop(&["15 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes", "20 minutes", "30 minutes", "60 minutes"]), 3),
+            item("replay.hotkey", "The clip hotkey saves", "The Clip button uses the handle under the preview instead", Ctl::Drop(&["Everything kept", "The last 15 seconds", "The last 30 seconds", "The last minute", "The last 2 minutes", "The last 5 minutes"]), 0),
         ]),
         ("When a clip is saved", &[
             item("replay.sound", "Play a sound", "", Ctl::Toggle, 1),
@@ -71,7 +72,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Hotkeys", &[
         ("", &[
-            item("key.clip", "Save clip", "Saves the whole replay buffer", Ctl::Key("Alt + F10"), 0),
+            item("key.clip", "Save clip", "How much it saves is set on the Replay page", Ctl::Key("Alt + F10"), 0),
             item("key.record", "Start or stop recording", "", Ctl::Key("Alt + F9"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
         ]),

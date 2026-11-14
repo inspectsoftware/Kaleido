@@ -71,7 +71,7 @@ wait until the engine is competitive.
 - [x] Start/stop recording
 - [ ] Pause/resume recording
 - [x] Instant Replay
-- [~] Configurable replay duration: 30 s to 5 min
+- [x] Configurable replay duration: 15 s to 60 min
 - [x] Save replay without stopping the buffer
 - [ ] Manual bookmarks during recording
 - [ ] Automatic recording when a game launches
@@ -105,17 +105,19 @@ wait until the engine is competitive.
 
 ## 2.2 Instant Replay
 
-- [~] 15 seconds to 60 minutes configurable replay duration: 30 s to 5 min, in memory
+- [x] 15 seconds to 60 minutes configurable replay duration: in memory up to about
+      1 GB, in temporary files beyond that
 - [~] Adjustable replay buffer quality: shares the recording quality
 - [x] Independent audio tracks: the same five tracks as recordings
 - [~] Replay buffer pause/resume: on and off only
-- [~] Save the previous 30 seconds, minute, 5 minutes, etc.: the handle under the
-      preview picks the length; the hotkey saves the whole buffer
+- [x] Save the previous 30 seconds, minute, 5 minutes, etc.: a setting says how much
+      the hotkey saves; the handle under the preview picks the length for the button
 - [x] Save multiple replays without restarting the buffer
 - [ ] Replay bookmarks
 - [ ] Automatic replay segmentation
 - [ ] Automatic game-specific replay folders
-- [~] Replay storage limits: fixed 2 GB memory cap
+- [~] Replay storage limits: automatic. 1 GB in memory; on disk it always leaves 4 GB
+      free. Not yet a setting
 - [x] Storage usage indicator
 - [~] Buffer health monitoring: encoded frame rate and dropped frames
 - [x] Automatic buffer recovery

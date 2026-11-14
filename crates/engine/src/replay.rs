@@ -1,9 +1,21 @@
-//! The replay buffer: the newest encoded packets, kept in memory so a clip can be
-//! cut from them without encoding anything again. Plain logic, no hardware.
-use std::{collections::VecDeque, sync::Arc, time::Duration};
+//! The replay buffer: the newest encoded packets, kept so a clip can be cut from
+//! them without encoding anything again. Short buffers live in memory; long ones
+//! spill to files in a temporary folder. Plain logic, no hardware.
+use std::{
+    collections::VecDeque,
+    fs::File,
+    io,
+    mem::ManuallyDrop,
+    os::windows::fs::{FileExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 /// Times are in 100 ns units, the unit Media Foundation uses.
 pub const SECOND: i64 = 10_000_000;
+/// A file of the on-disk buffer holds about this much time.
+const SEGMENT: i64 = 10 * SECOND;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Track {
@@ -24,18 +36,100 @@ pub struct Packet {
     pub data: Arc<[u8]>,
 }
 
+/// A packet held by the buffer. Its bytes are in memory or in a file; `load`
+/// fetches them. Cloning one is cheap, and a clone keeps its file alive, so a
+/// clip can be written while the buffer moves on.
+#[derive(Clone)]
+pub struct Stored {
+    pub track: Track,
+    pub pts: i64,
+    pub duration: i64,
+    pub key: bool,
+    data: Data,
+}
+
+#[derive(Clone)]
+enum Data {
+    Memory(Arc<[u8]>),
+    Disk { segment: Arc<Segment>, offset: u64, length: usize },
+}
+
+impl Stored {
+    pub fn load(&self) -> io::Result<Packet> {
+        let data = match &self.data {
+            Data::Memory(bytes) => bytes.clone(),
+            Data::Disk { segment, offset, length } => {
+                let (mut bytes, mut read) = (vec![0u8; *length], 0);
+                while read < *length {
+                    match segment.file.seek_read(&mut bytes[read..], offset + read as u64)? {
+                        0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                        n => read += n,
+                    }
+                }
+                bytes.into()
+            }
+        };
+        Ok(Packet { track: self.track, pts: self.pts, duration: self.duration, key: self.key, data })
+    }
+
+    fn len(&self) -> usize {
+        match &self.data {
+            Data::Memory(bytes) => bytes.len(),
+            Data::Disk { length, .. } => *length,
+        }
+    }
+}
+
+/// One file of the on-disk buffer. It deletes itself when the last packet that
+/// points into it is gone.
+struct Segment {
+    file: ManuallyDrop<File>,
+    path: PathBuf,
+}
+
+impl Drop for Segment {
+    fn drop(&mut self) {
+        // Windows will not delete a file that is still open.
+        unsafe { ManuallyDrop::drop(&mut self.file) };
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Where the on-disk buffer is writing now.
+struct Spill {
+    folder: PathBuf,
+    /// The open file, how much of it is written, and the time of its first packet.
+    current: Option<(Arc<Segment>, u64, i64)>,
+    made: u64,
+}
+
 pub struct ReplayBuffer {
     keep: i64,
     budget: usize,
-    packets: VecDeque<Packet>,
+    packets: VecDeque<Stored>,
     bytes: usize,
+    spill: Option<Spill>,
 }
 
 impl ReplayBuffer {
-    /// Keeps at least `keep` of the newest packets, unless that would take more
-    /// than `budget_bytes`: then it keeps less, and `kept` says how much.
+    /// Keeps at least `keep` of the newest packets in memory, unless that would
+    /// take more than `budget_bytes`: then it keeps less, and `kept` says how much.
     pub fn new(keep: Duration, budget_bytes: usize) -> Self {
-        Self { keep: to_ticks(keep), budget: budget_bytes, packets: VecDeque::new(), bytes: 0 }
+        Self { keep: to_ticks(keep), budget: budget_bytes, packets: VecDeque::new(), bytes: 0, spill: None }
+    }
+
+    /// The same, with the packets' bytes in files under `folder` instead of in
+    /// memory: for buffers too long to hold in RAM. The folder is created, and
+    /// the files delete themselves as the buffer moves on.
+    pub fn on_disk(keep: Duration, budget_bytes: usize, folder: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(folder)?;
+        let mut buffer = Self::new(keep, budget_bytes);
+        buffer.spill = Some(Spill { folder: folder.to_owned(), current: None, made: 0 });
+        Ok(buffer)
+    }
+
+    pub fn is_on_disk(&self) -> bool {
+        self.spill.is_some()
     }
 
     pub fn set_keep(&mut self, keep: Duration) {
@@ -43,20 +137,49 @@ impl ReplayBuffer {
         self.evict();
     }
 
-    pub fn push(&mut self, packet: Packet) {
+    /// Adds a packet. An error means the disk refused it (full, or gone): the
+    /// buffer is then unreliable and should be replaced.
+    pub fn push(&mut self, packet: Packet) -> io::Result<()> {
         // The buffer must start on a keyframe, or nothing in it can be decoded.
-        if self.packets.is_empty() && !(packet.track == Track::Video && packet.key) {
-            return;
+        let key = packet.track == Track::Video && packet.key;
+        if self.packets.is_empty() && !key {
+            return Ok(());
         }
-        self.bytes += packet.data.len();
-        self.packets.push_back(packet);
+        let data = match &mut self.spill {
+            None => Data::Memory(packet.data),
+            // shortcut: this write happens on the capture thread. Windows takes it
+            // into its file cache at once, so it does not wait for the disk; move
+            // it to a thread of its own if "Frame work" ever shows otherwise.
+            Some(spill) => {
+                // A new file starts on a keyframe, so a file can be dropped whole.
+                if key && spill.current.as_ref().is_none_or(|(_, _, first)| packet.pts - first >= SEGMENT) {
+                    spill.made += 1;
+                    let path = spill.folder.join(format!("{:06}.replay", spill.made));
+                    // Shared for reading only: nothing else may delete it under us.
+                    let file = File::options().read(true).write(true).create_new(true).share_mode(1).open(&path)?;
+                    spill.current = Some((Arc::new(Segment { file: ManuallyDrop::new(file), path }), 0, packet.pts));
+                }
+                let (segment, written, _) = spill.current.as_mut().expect("the first packet is a keyframe, which opens a file");
+                let offset = *written;
+                let mut done = 0;
+                while done < packet.data.len() {
+                    done += segment.file.seek_write(&packet.data[done..], offset + done as u64)?;
+                }
+                *written += packet.data.len() as u64;
+                Data::Disk { segment: segment.clone(), offset, length: packet.data.len() }
+            }
+        };
+        let stored = Stored { track: packet.track, pts: packet.pts, duration: packet.duration, key: packet.key, data };
+        self.bytes += stored.len();
+        self.packets.push_back(stored);
         self.evict();
+        Ok(())
     }
 
     /// The packets for a clip of the last `span`. It starts on the keyframe at or
     /// before that point, so it can be a little longer than asked, never shorter.
     /// Audio from before that keyframe is left out.
-    pub fn last(&self, span: Duration) -> Vec<Packet> {
+    pub fn last(&self, span: Duration) -> Vec<Stored> {
         let Some(end) = self.end() else { return Vec::new() };
         let cut = end - to_ticks(span);
         let keys = self.packets.iter().enumerate().filter(|(_, p)| p.track == Track::Video && p.key);
@@ -80,7 +203,7 @@ impl ReplayBuffer {
     }
 
     /// Drops whole groups of pictures from the front while what is left still
-    /// covers `keep`, or while the buffer is over its memory budget.
+    /// covers `keep`, or while the buffer is over its budget.
     fn evict(&mut self) {
         while let Some(end) = self.end() {
             let next_key = self.packets.iter().enumerate().skip(1).find(|(_, p)| p.track == Track::Video && p.key);
@@ -89,8 +212,21 @@ impl ReplayBuffer {
                 return;
             }
             for packet in self.packets.drain(..index) {
-                self.bytes -= packet.data.len();
+                self.bytes -= packet.len();
             }
+        }
+    }
+}
+
+impl Drop for ReplayBuffer {
+    fn drop(&mut self) {
+        if let Some(spill) = self.spill.take() {
+            // The files go with their packets. The folder goes if nothing else
+            // (a clip still being written) holds a file in it.
+            self.packets.clear();
+            let folder = spill.folder.clone();
+            drop(spill);
+            let _ = std::fs::remove_dir(folder);
         }
     }
 }
@@ -108,8 +244,9 @@ mod tests {
     fn fill(buffer: &mut ReplayBuffer, seconds: i64) {
         for frame in 0..seconds * 10 {
             let pts = frame * SECOND / 10;
-            buffer.push(Packet { track: Track::Video, pts, duration: SECOND / 10, key: frame % 10 == 0, data: vec![0; 100].into() });
-            buffer.push(Packet { track: Track::Audio(0), pts, duration: SECOND / 10, key: true, data: vec![0; 10].into() });
+            let picture = vec![frame as u8; 100];
+            buffer.push(Packet { track: Track::Video, pts, duration: SECOND / 10, key: frame % 10 == 0, data: picture.into() }).unwrap();
+            buffer.push(Packet { track: Track::Audio(0), pts, duration: SECOND / 10, key: true, data: vec![0; 10].into() }).unwrap();
         }
     }
 
@@ -143,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_budget_wins_over_the_length() {
+    fn the_budget_wins_over_the_length() {
         // 110 bytes per frame pair, 1100 per second: 3000 bytes holds under three seconds.
         let mut buffer = ReplayBuffer::new(Duration::from_secs(30), 3000);
         fill(&mut buffer, 20);
@@ -155,8 +292,31 @@ mod tests {
     #[test]
     fn nothing_is_kept_before_the_first_keyframe() {
         let mut buffer = ReplayBuffer::new(Duration::from_secs(5), usize::MAX);
-        buffer.push(Packet { track: Track::Audio(0), pts: 0, duration: 1, key: true, data: vec![0; 10].into() });
-        buffer.push(Packet { track: Track::Video, pts: 0, duration: 1, key: false, data: vec![0; 10].into() });
+        buffer.push(Packet { track: Track::Audio(0), pts: 0, duration: 1, key: true, data: vec![0; 10].into() }).unwrap();
+        buffer.push(Packet { track: Track::Video, pts: 0, duration: 1, key: false, data: vec![0; 10].into() }).unwrap();
         assert_eq!(buffer.bytes(), 0);
+    }
+
+    #[test]
+    fn a_buffer_on_disk_gives_back_what_went_in_and_cleans_up_after_itself() {
+        let folder = std::env::temp_dir().join(format!("glassview-replay-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let files = || std::fs::read_dir(&folder).map_or(0, |entries| entries.count());
+
+        let mut buffer = ReplayBuffer::on_disk(Duration::from_secs(25), usize::MAX, &folder).unwrap();
+        fill(&mut buffer, 60);
+        // 25 s kept in 10 s files: three or four files, not the six that were written.
+        assert!((3..=4).contains(&files()), "{} files on disk", files());
+        let clip = buffer.last(Duration::from_secs(5));
+        assert_eq!(clip[0].pts, 55 * SECOND);
+        // Frame 550 was filled with the byte 550 % 256.
+        assert_eq!(clip[0].load().unwrap().data.as_ref(), &[(550 % 256) as u8; 100][..]);
+
+        // A clip that is still being written keeps its files after the buffer is gone.
+        drop(buffer);
+        assert_eq!(clip.last().unwrap().load().unwrap().data.len(), 10);
+        drop(clip);
+        assert!(!folder.exists() || files() == 0, "files were left behind");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

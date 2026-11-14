@@ -267,18 +267,46 @@ pub fn segmented(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -
     hit
 }
 
-// shortcut: a click steps to the next option instead of opening a menu.
-// Enough to judge the layout; the app needs a real popup list.
+/// A well that shows the current option and opens a list of all of them.
+/// Returns the newly picked option, if any.
 pub fn dropdown(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Option<usize> {
-    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    let id = ui.scope_id().with(salt);
+    let resp = ui.interact(r, id, Sense::click());
     card(ui, r, if resp.hovered() { Color32::from_rgb(36, 36, 36) } else { SUNK });
     let label = elide(ui, opts[sel], f(13.5), r.width() - 44.0);
     let p = ui.painter();
     p.text(pos2(r.left() + 14.0, r.center().y - 1.0), Align2::LEFT_CENTER, label, f(13.5), TEXT);
     p.text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, ico::DOWN, icon(10.0), DIM);
-    resp.clicked().then(|| (sel + 1) % opts.len())
-}
 
+    let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false) ^ resp.clicked();
+    let mut picked = None;
+    if open {
+        // The list opens under the well, or above it when there is no room below.
+        let height = opts.len() as f32 * 30.0 + 8.0;
+        let below = r.bottom() + 3.0 + height <= ui.ctx().content_rect().bottom();
+        let at = if below { r.left_bottom() + vec2(0.0, 3.0) } else { r.left_top() - vec2(0.0, height + 3.0) };
+        let list = Area::new(id.with("list")).order(Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+            Frame::new().fill(SUNK).stroke(Stroke::new(1.0, LINE)).corner_radius(R).inner_margin(3.0).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, option) in opts.iter().enumerate() {
+                    let (row, over) = ui.allocate_exact_size(vec2(r.width() - 8.0, 30.0), Sense::click());
+                    if over.hovered() || i == sel {
+                        ui.painter().rect_filled(row, R - 2.0, if over.hovered() { RAISED } else { PANEL });
+                    }
+                    ui.painter().text(row.left_center() + vec2(11.0, -1.0), Align2::LEFT_CENTER, *option, f(13.5), TEXT);
+                    if over.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+        });
+        // A pick closes it, and so does a click anywhere else.
+        let elsewhere = ui.input(|i| i.pointer.any_click()) && !resp.clicked() && !list.response.contains_pointer();
+        open = picked.is_none() && !elsewhere && !ui.input(|i| i.key_pressed(Key::Escape));
+    }
+    ui.data_mut(|data| data.insert_temp(id, open));
+    picked
+}
 pub fn tabs(ui: &Ui, r: Rect, salt: impl Salt, names: &[&str], sel: usize) -> Option<usize> {
     let (w, mut hit) = (r.width() / names.len() as f32, None);
     for (i, n) in names.iter().enumerate() {

@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::Ordering::Relaxed,
+        atomic::{AtomicU32, Ordering::Relaxed},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread::JoinHandle,
@@ -27,19 +27,23 @@ use windows::{
             Dxgi::{Common::*, DXGI_ERROR_UNSUPPORTED},
         },
         Media::{MediaFoundation::*, timeBeginPeriod, timeEndPeriod},
+        Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Com::{COINIT_MULTITHREADED, CoInitializeEx},
             SystemInformation::GetLocalTime,
         },
     },
-    core::{Error, Result},
+    core::{Error, HSTRING, Result},
 };
 
 /// Textures the encoder may still be reading. With low-latency encoding it holds
 /// one or two at a time; sixteen leaves a wide margin.
 const RING: usize = 16;
-/// The most memory instant replay may use. Past this it keeps less time.
-const REPLAY_BUDGET: usize = 2 << 30;
+/// A replay buffer that would weigh more than this is kept in temporary files
+/// instead of in memory.
+const REPLAY_MEMORY: u64 = 1 << 30;
+/// The disk space a buffer in files must leave free.
+const DISK_RESERVE: u64 = 4 << 30;
 /// The preview is at most this large, whatever the display is.
 const PREVIEW: (u32, u32) = (1280, 720);
 
@@ -294,10 +298,19 @@ impl Pipeline {
 
     /// Takes over the settings that can change while running.
     fn apply(&mut self, settings: &Settings) {
-        match (settings.replay, &mut self.replay) {
-            (Some(keep), Some(buffer)) => buffer.set_keep(keep),
-            (Some(keep), None) => self.replay = Some(ReplayBuffer::new(keep, REPLAY_BUDGET)),
-            (None, _) => self.replay = None,
+        match settings.replay {
+            None => self.replay = None,
+            Some(keep) => {
+                // What the buffer will weigh: the video at its bit rate, plus every audio track.
+                let per_second = self.bitrate as u64 / 8 + layout(settings).tracks() as u64 * settings.audio_kilobits as u64 * 125;
+                let weight = per_second * keep.as_secs().max(1);
+                let on_disk = weight > REPLAY_MEMORY;
+                match &mut self.replay {
+                    Some(buffer) if buffer.is_on_disk() == on_disk => buffer.set_keep(keep),
+                    // A change between memory and files starts the buffer afresh.
+                    _ => self.replay = Some(new_replay(keep, weight)),
+                }
+            }
         }
         if let Some((_, audio)) = &self.encoder {
             for (which, on) in [settings.system_audio, settings.microphone].into_iter().enumerate() {
@@ -378,7 +391,10 @@ impl Pipeline {
                 }
             }
             if let Some(replay) = &mut self.replay {
-                replay.push(packet);
+                if let Err(e) = replay.push(packet) {
+                    shared.fail(format!("Instant replay could not write its temporary files ({e}). It now keeps what fits in memory"));
+                    self.replay = Some(ReplayBuffer::new(settings.replay.unwrap_or_default(), REPLAY_MEMORY as usize));
+                }
             }
         }
         self.window.ticks += 1;
@@ -417,6 +433,7 @@ impl Pipeline {
         self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
         self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed());
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
+        self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
 
@@ -435,7 +452,7 @@ impl Pipeline {
                     let lead = self.replay.as_ref().map_or(Vec::new(), |replay| replay.last(Duration::ZERO));
                     if let (Some(formats), false) = (formats, lead.is_empty()) {
                         recording.started = recording.to_file.send(ToFile::Formats(formats)).is_ok();
-                        for packet in lead {
+                        for packet in lead.iter().filter_map(|stored| stored.load().ok()) {
                             let _ = recording.to_file.send(ToFile::Packet(packet));
                         }
                     }
@@ -472,8 +489,10 @@ impl Pipeline {
             let written = (|| {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
                 let mut mux = Mux::create(&path, &formats.0, &formats.1, false)?;
-                for packet in &packets {
-                    mux.write(packet)?;
+                // One packet at a time: a long clip from a buffer on disk never
+                // sits in memory whole.
+                for stored in &packets {
+                    mux.write(&stored.load()?)?;
                 }
                 mux.finish()
             })();
@@ -508,6 +527,33 @@ impl Pipeline {
                 Err(e) => shared.fail(format!("The screenshot could not be saved: {e}")),
             }
         }));
+    }
+}
+
+/// A replay buffer for `keep` that is expected to weigh `weight` bytes: in memory
+/// if that is modest, else in temporary files, as far as the disk has room.
+fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
+    static MADE: AtomicU32 = AtomicU32::new(0);
+    if weight <= REPLAY_MEMORY {
+        return ReplayBuffer::new(keep, REPLAY_MEMORY as usize);
+    }
+    let home = std::env::temp_dir().join("Glassview");
+    let folder = home.join(format!("replay-{}-{}", std::process::id(), MADE.fetch_add(1, Relaxed)));
+    // What a crashed Glassview left behind. A running one keeps its files open,
+    // and those cannot be deleted from here.
+    for stale in std::fs::read_dir(&home).into_iter().flatten().flatten() {
+        let _ = std::fs::remove_dir_all(stale.path());
+    }
+    let _ = std::fs::create_dir_all(&home);
+    let mut free = 0u64;
+    unsafe {
+        let _ = GetDiskFreeSpaceExW(&HSTRING::from(home.as_os_str()), Some(&mut free), None, None);
+    }
+    // A quarter over the estimate, for busy scenes; never the disk's last gigabytes.
+    let budget = (weight + weight / 4).min(free.saturating_sub(DISK_RESERVE));
+    match ReplayBuffer::on_disk(keep, budget as usize, &folder) {
+        Ok(buffer) if budget > REPLAY_MEMORY => buffer,
+        _ => ReplayBuffer::new(keep, REPLAY_MEMORY as usize),
     }
 }
 

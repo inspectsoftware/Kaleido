@@ -4,7 +4,7 @@ use glassview_engine::{Command, Engine, Event};
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     },
     thread::JoinHandle,
     time::Duration,
@@ -46,6 +46,8 @@ pub struct Shared {
     pub events: Arc<Mutex<Vec<Event>>>,
     /// Play a sound when a clip is saved.
     pub sound: Arc<AtomicBool>,
+    /// How many seconds the clip hotkey saves.
+    pub clip: Arc<AtomicU64>,
     /// The user asked for the window, from the tray or by starting Glassview again.
     pub show: Arc<AtomicBool>,
     /// The user chose Quit in the tray menu, or Windows is closing us.
@@ -96,8 +98,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         }
 
         let act = |action: usize| match action {
-            // The engine gives what it has when asked for more than it holds.
-            1 => engine.send(Command::SaveClip { last: Duration::from_secs(3600) }),
+            1 => engine.send(Command::SaveClip { last: Duration::from_secs(shared.clip.load(Relaxed)) }),
             2 => engine.send(Command::Record(engine.snapshot().recording.is_none())),
             3 => engine.send(Command::Screenshot),
             _ => {}

@@ -114,6 +114,8 @@ pub struct Snapshot {
     pub recording: Option<Duration>,
     /// How much the replay buffer holds: time and bytes.
     pub replay: Option<(Duration, usize)>,
+    /// The replay buffer is in temporary files, not in memory: it is a long one.
+    pub replay_on_disk: bool,
     /// Milliseconds of the engine's own work per frame, averaged over half a second.
     pub work_ms: f32,
     /// Milliseconds from a frame going into the encoder to its packet coming out.

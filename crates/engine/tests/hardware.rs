@@ -238,3 +238,55 @@ fn a_program_gets_its_own_track() {
     assert!(mix > -60.0, "the tone is missing from the mix");
     assert!(others < own - 20.0, "the tone leaked into the track for other programs");
 }
+/// A long replay buffer is kept in temporary files, clips still come out of it,
+/// and the files are gone when the engine is.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_long_replay_buffer_lives_on_disk() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-long");
+    let _ = std::fs::remove_dir_all(&folder);
+    let temporary = std::env::temp_dir().join("Glassview");
+    let ours = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(&format!("replay-{}-", std::process::id()));
+    let files = || -> usize {
+        let folders = std::fs::read_dir(&temporary).into_iter().flatten().flatten().filter(|entry| ours(&entry.file_name()));
+        folders.map(|entry| std::fs::read_dir(entry.path()).map_or(0, |inside| inside.count())).sum()
+    };
+    let settings = Settings {
+        source: 0,
+        height: Some(720),
+        fps: 60,
+        quality: Quality::High,
+        cursor: true,
+        // An hour of 720p60 at this quality is several gigabytes: too much for memory.
+        replay: Some(Duration::from_secs(3600)),
+        folder: folder.clone(),
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(7));
+    let snapshot = engine.snapshot();
+    println!("replay: {:?}, on disk: {}, temporary files: {}", snapshot.replay, snapshot.replay_on_disk, files());
+    assert!(snapshot.replay_on_disk, "an hour-long buffer should be on disk");
+    assert!(files() >= 1, "no temporary file was written");
+    engine.send(Command::SaveClip { last: Duration::from_secs(4) });
+    let mut events = Vec::new();
+    for _ in 0..50 {
+        events.extend(engine.events());
+        if !events.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    println!("{events:?}");
+    drop(engine);
+    let Some(Event::ClipSaved(clip)) = events.first() else { panic!("no clip: {events:?}") };
+    let frames = readable_frames(clip).unwrap();
+    println!("the clip has {frames} readable frames");
+    assert!(frames >= 220, "the clip from the disk buffer is short: {frames} frames");
+    assert_eq!(files(), 0, "temporary files were left behind");
+}

@@ -80,7 +80,7 @@ holds up capture.
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264. Tries each hardware encoder until one accepts the capture device. |
 | Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
-| Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a memory budget. |
+| Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
 | File writer | `mux.rs` | Media Foundation sink writer, copying packets. Fragmented MP4 for recordings. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
 

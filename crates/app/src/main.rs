@@ -69,7 +69,7 @@ impl App {
         state.scan();
 
         let engine = Arc::new(Engine::start(state.settings()));
-        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), ..Default::default() };
+        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), ..Default::default() };
         let wake = ctx.clone();
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         Self { state, engine, shared, background: Some(background), settings_file, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
@@ -153,6 +153,7 @@ impl App {
         if std::mem::take(&mut state.changed) {
             self.engine.send(Command::Apply(state.settings()));
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
+            self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
             win::start_with_windows(state.get("app.startup") == 1);
             state.save(&self.settings_file);
         }
@@ -208,6 +209,42 @@ mod shots {
     use super::*;
     use glassview_engine::Snapshot;
 
+    /// The dropdown: a click opens its list, a click on an option picks it and
+    /// closes the list, and a click elsewhere closes it without a pick.
+    #[test]
+    fn a_dropdown_opens_picks_and_closes() {
+        let picked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (shown, mut fonts_ready) = (picked.clone(), false);
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 220.0)).build_ui(move |ui| {
+            if !std::mem::replace(&mut fonts_ready, true) {
+                return kit::install(ui.ctx());
+            }
+            let ui = &mut ui.new_child(UiBuilder::new().max_rect(ui.ctx().content_rect()));
+            if let Some(option) = kit::dropdown(ui, Rect::from_min_size(pos2(20.0, 20.0), vec2(200.0, 36.0)), "test", &["One", "Two", "Three"], shown.get()) {
+                shown.set(option);
+            }
+        });
+        let click = |harness: &mut egui_kittest::Harness<'_>, at: Pos2| {
+            harness.hover_at(at);
+            harness.drag_at(at);
+            harness.drop_at(at);
+            harness.run_steps(2);
+        };
+        harness.run_steps(2);
+        // The list opens 3 px under the well, with a 3 px edge and rows of 30.
+        let option = |row: f32| pos2(120.0, 20.0 + 36.0 + 6.0 + 30.0 * row + 15.0);
+        click(&mut harness, pos2(120.0, 38.0));
+        click(&mut harness, option(2.0));
+        assert_eq!(picked.get(), 2, "the third option was clicked");
+        // Closed now: a click where the list was does nothing.
+        click(&mut harness, option(0.0));
+        assert_eq!(picked.get(), 2, "the list should have closed after the pick");
+        // Open, click away, and the place where an option was is dead again.
+        click(&mut harness, pos2(120.0, 38.0));
+        click(&mut harness, pos2(280.0, 200.0));
+        click(&mut harness, option(0.0));
+        assert_eq!(picked.get(), 2, "a click elsewhere should close the list without a pick");
+    }
     /// Renders the window off screen to `target/shots/studio.png` from made-up
     /// engine state, so the look can be checked without a display or an encoder.
     #[test]
@@ -225,6 +262,7 @@ mod shots {
             encoder: "NVIDIA H.264 Encoder MFT".into(),
             recording: Some(Duration::from_secs(72)),
             replay: Some((Duration::from_secs(120), 310 << 20)),
+            replay_on_disk: false,
             work_ms: 4.1,
             encode_ms: 5.5,
             megabits: 21.4,

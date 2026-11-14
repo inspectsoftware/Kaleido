@@ -58,7 +58,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    fn tracks(&self) -> usize {
+    pub(crate) fn tracks(&self) -> usize {
         match self {
             Layout::Mixed => 1,
             Layout::Separate => 3,
