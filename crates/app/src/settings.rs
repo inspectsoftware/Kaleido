@@ -45,8 +45,9 @@ type Group = (&'static str, &'static [Item]);
 pub const PAGES: &[(&str, &[Group])] = &[
     ("Video", &[
         ("", &[
-            item("video.res", "Output resolution", "Scaled on the GPU before encoding. Never larger than the source", Ctl::Drop(&["Source", "1440p", "1080p", "720p"]), 0),
-            item("video.fps", "Frame rate", "", Ctl::Seg(&["30", "60", "120"]), 1),
+            item("video.size", "Output resolution", "Scaled on the GPU before encoding. Sizes above the display's are not offered", Ctl::Drop(&["Source", "2160p", "1440p", "1080p", "720p"]), 0),
+            item("video.rate", "Frame rate", "Up to what the display shows", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
+            item("video.codec", "Codec", "HEVC makes smaller files at the same quality. H.264 plays everywhere. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC"]), 0),
             item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60", Ctl::Seg(&["Low", "Medium", "High"]), 2),
             item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
         ]),
@@ -138,11 +139,20 @@ fn heard(ui: &mut Ui, s: &State) {
 }
 
 fn row(ui: &mut Ui, it: &Item, s: &mut State) {
-    let v = s.get(it.key);
+    // Only the choices this PC can do are shown. `offered` leads from what is
+    // shown back to the setting's own numbering.
+    let options: &[&str] = match it.ctl {
+        Ctl::Seg(options) | Ctl::Drop(options) => options,
+        _ => &[],
+    };
+    let offered = s.offered(it.key).unwrap_or_else(|| (0..options.len()).collect());
+    let shown: Vec<&str> = offered.iter().map(|&i| options[i]).collect();
+    let v = s.chosen(it.key);
+    let at = offered.iter().position(|&i| i == v).unwrap_or(0);
     let avail = ui.available_width();
     let (cw, ch) = match it.ctl {
         Ctl::Toggle => (42.0, 24.0),
-        Ctl::Seg(o) => (kit::seg_w(ui, o), 34.0),
+        Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
         Ctl::Key(k) => (kit::chip_w(ui, k), 26.0),
         Ctl::Folder => (avail, 36.0),
@@ -169,8 +179,8 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
     };
     let picked = match it.ctl {
         Ctl::Toggle => kit::toggle(ui, c, it.key, v == 1).then_some(1 - v),
-        Ctl::Seg(o) => kit::segmented(ui, c, it.key, o, v),
-        Ctl::Drop(o) => kit::dropdown(ui, c, it.key, o, v),
+        Ctl::Seg(_) => kit::segmented(ui, c, it.key, &shown, at).map(|i| offered[i]),
+        Ctl::Drop(_) => kit::dropdown(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Key(k) => {
             kit::chip(ui, c, k, kit::TEXT, kit::RAISED);
             None

@@ -7,11 +7,16 @@
 //!
 //! It leaves its files in `target/hardware-test/` so they can be checked with
 //! other tools (ffprobe, a player).
-use glassview_engine::{AppTrack, Command, Engine, Event, Quality, Settings, sources};
+use glassview_engine::{AppTrack, Codec, Command, Engine, Event, Quality, Settings, sources};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+
+/// The codec under test: H.264 unless `GLASSVIEW_CODEC` says `hevc`.
+fn codec() -> Codec {
+    if std::env::var("GLASSVIEW_CODEC").as_deref() == Ok("hevc") { Codec::Hevc } else { Codec::H264 }
+}
 
 /// Lets the engine run for `time` the way a window would: asking for the preview
 /// all along. Returns how many different pictures came.
@@ -29,16 +34,20 @@ fn watch(engine: &Engine, time: Duration) -> usize {
 #[test]
 #[ignore = "needs a display and a hardware H.264 encoder"]
 fn records_clips_and_takes_a_screenshot() {
+    println!("codecs with a hardware encoder here: {:?}", glassview_engine::codecs());
     for (i, source) in sources().iter().enumerate() {
         println!("source {i}: {} at {} Hz", source.name, source.refresh);
     }
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test");
     let _ = std::fs::remove_dir_all(&folder);
     let source = std::env::var("GLASSVIEW_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // 60 fps unless `GLASSVIEW_FPS` asks for another rate.
+    let fps = std::env::var("GLASSVIEW_FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
     let settings = Settings {
         source,
         height: Some(720),
-        fps: 60,
+        fps,
+        codec: codec(),
         quality: Quality::Medium,
         cursor: true,
         replay: Some(Duration::from_secs(30)),
@@ -84,7 +93,7 @@ fn records_clips_and_takes_a_screenshot() {
     assert!(snapshot.problem.is_none(), "{:?}", snapshot.problem);
     // The first second is the encoder starting up; after it, every frame counts.
     let steady = &snapshot.fps_history[2..];
-    assert!(steady.iter().all(|&fps| fps > 57.0), "frame rate dipped: {steady:?}");
+    assert!(steady.iter().all(|&rate| rate > fps as f32 * 0.95), "frame rate dipped: {steady:?}");
     let saved = |want: fn(&Event) -> bool| events.iter().any(want);
     assert!(saved(|e| matches!(e, Event::RecordingSaved(_))), "no recording");
     assert!(saved(|e| matches!(e, Event::ClipSaved(_))), "no clip");
@@ -137,6 +146,7 @@ fn child_records_until_killed() {
         source: 0,
         height: Some(720),
         fps: 60,
+        codec: codec(),
         quality: Quality::Medium,
         cursor: true,
         replay: None,
@@ -178,12 +188,14 @@ fn a_killed_recording_still_plays() {
     // About five seconds were recorded. Losing the last fragment is expected; losing more is not.
     assert!(frames >= 180, "only {frames} frames survived the kill");
 }
-/// How loud the 440 Hz band of one audio track of `file` is, in dB, by ffmpeg.
+/// How loud one audio track of `file` is in a 10 Hz band at the test tone, in dB,
+/// by ffmpeg. The band is that narrow, and that high, so that whatever else the PC
+/// is playing during the test adds next to nothing to it.
 fn tone_level(file: &std::path::Path, track: usize) -> f32 {
     let run = std::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(file)
-        .args(["-map", &format!("0:a:{track}"), "-af", "bandpass=f=440:width_type=h:w=30,volumedetect", "-f", "null", "-"])
+        .args(["-map", &format!("0:a:{track}"), "-af", "bandpass=f=9000:width_type=h:w=10,volumedetect", "-f", "null", "-"])
         .output()
         .expect("ffmpeg is needed for this test");
     let report = String::from_utf8_lossy(&run.stderr).into_owned();
@@ -199,13 +211,14 @@ fn a_program_gets_its_own_track() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-apps");
     let _ = std::fs::remove_dir_all(&folder);
     let mut tone = std::process::Command::new("ffplay")
-        .args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", "sine=frequency=440", "-volume", "15"])
+        .args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", "sine=frequency=9000", "-volume", "15"])
         .spawn()
         .expect("ffplay is needed for this test");
     let settings = Settings {
         source: 0,
         height: Some(720),
         fps: 60,
+        codec: codec(),
         quality: Quality::Medium,
         cursor: true,
         replay: None,
@@ -233,7 +246,7 @@ fn a_program_gets_its_own_track() {
     // Tracks: the mix, every other program, the microphone, then "Tone".
     assert_eq!(streams(&recording).unwrap(), 5);
     let (mix, others, own) = (tone_level(&recording, 0), tone_level(&recording, 1), tone_level(&recording, 3));
-    println!("440 Hz: mix {mix} dB, other programs {others} dB, its own track {own} dB");
+    println!("the tone: mix {mix} dB, other programs {others} dB, its own track {own} dB");
     assert!(own > -60.0, "the tone is missing from its own track");
     assert!(mix > -60.0, "the tone is missing from the mix");
     assert!(others < own - 20.0, "the tone leaked into the track for other programs");
@@ -255,6 +268,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         source: 0,
         height: Some(720),
         fps: 60,
+        codec: codec(),
         quality: Quality::High,
         cursor: true,
         // An hour of 720p60 at this quality is several gigabytes: too much for memory.
@@ -271,6 +285,7 @@ fn a_long_replay_buffer_lives_on_disk() {
     std::thread::sleep(Duration::from_secs(7));
     let snapshot = engine.snapshot();
     println!("replay: {:?}, on disk: {}, temporary files: {}", snapshot.replay, snapshot.replay_on_disk, files());
+    println!("fps history {:?}, dropped {}, work {} ms, encode {} ms", snapshot.fps_history, snapshot.dropped, snapshot.work_ms, snapshot.encode_ms);
     assert!(snapshot.replay_on_disk, "an hour-long buffer should be on disk");
     assert!(files() >= 1, "no temporary file was written");
     engine.send(Command::SaveClip { last: Duration::from_secs(4) });

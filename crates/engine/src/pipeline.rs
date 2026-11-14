@@ -5,7 +5,8 @@ use crate::{
     audio::{Audio, Layout},
     capture::{self, Capture},
     convert::Converter,
-    encode::Encoder,
+    encode::{Codec, Encoder},
+    fmp4::{Fmp4, VideoFormat},
     mux::Mux,
     replay::{Packet, ReplayBuffer, SECOND, Track},
 };
@@ -83,10 +84,10 @@ fn layout(settings: &Settings) -> Layout {
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (usize, Option<u32>, u32, Quality, u32, Layout);
+type Fixed = (usize, Option<u32>, u32, Codec, Quality, u32, Layout);
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.quality, settings.audio_kilobits, layout(settings))
+    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings))
 }
 
 pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: Settings) {
@@ -171,13 +172,18 @@ enum ToFile {
 
 /// The format of the video and of each audio track. Media types are thread-safe,
 /// but the bindings cannot know that.
-struct Formats(IMFMediaType, Vec<IMFMediaType>);
+struct Formats {
+    /// For Windows' writer, which makes clips: the video, then each audio track.
+    sink: (IMFMediaType, Vec<IMFMediaType>),
+    /// For our own writer, which makes recordings.
+    video: VideoFormat,
+}
 unsafe impl Send for Formats {}
 
 impl Formats {
-    /// None until the encoder has put out its first keyframe.
+    /// `None` until the encoder has put out its first keyframe.
     fn of(running: &(Encoder, Audio)) -> Option<Self> {
-        Some(Self(running.0.stream_type()?, running.1.stream_types()))
+        Some(Self { sink: (running.0.stream_type()?, running.1.stream_types()), video: running.0.format()? })
     }
 }
 
@@ -325,15 +331,9 @@ impl Pipeline {
         let period = Duration::from_secs_f64(1.0 / self.fps as f64);
         let deadline = self.epoch + period.mul_f64(self.tick as f64);
         // Waiting on the display paces the loop and keeps the newest image at hand.
-        // The waits are short so the encoder is looked at every couple of
-        // milliseconds: it only says "next frame, please" after its last output
-        // was collected.
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            self.capture.poll(left.min(Duration::from_millis(2)))?;
-            if let Some((encoder, _)) = &mut self.encoder {
-                encoder.poll(&mut self.packets)?;
-            }
+            self.capture.poll(left)?;
             if left < Duration::from_millis(1) {
                 break;
             }
@@ -357,16 +357,29 @@ impl Pipeline {
             self.encoder = None;
         } else {
             if self.encoder.is_none() {
-                let encoder = Encoder::new(&self.manager, self.output, self.fps, self.bitrate)?;
+                // The bit rate was worked out for H.264; a thriftier codec needs less.
+                let rate = |codec: Codec| (self.bitrate as f64 * codec.thrift()) as u32;
+                let encoder = match Encoder::new(&self.manager, settings.codec, self.output, self.fps, rate(settings.codec)) {
+                    Ok(encoder) => encoder,
+                    // Every GPU that encodes at all has H.264.
+                    Err(_) if settings.codec != Codec::H264 => {
+                        shared.fail(format!("This display's graphics card cannot encode {:?}. Using H.264", settings.codec));
+                        Encoder::new(&self.manager, Codec::H264, self.output, self.fps, self.bitrate)?
+                    }
+                    Err(e) => return Err(e),
+                };
                 self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, layout(settings))?));
                 self.apply(settings);
             }
             let (encoder, audio) = self.encoder.as_mut().unwrap();
             let (texture, view) = &self.ring[self.tick as usize % RING];
             self.to_encoder.convert(view)?;
+            // Send the conversion to the GPU now. Left in Direct3D's queue it would
+            // only start when something else flushed, and the encoder would wait.
+            unsafe { self.capture.context.Flush() };
             let pts = self.tick as i64 * SECOND / self.fps as i64;
             // While the encoder warms up it refuses frames; that is not a drop.
-            if !encoder.push(texture, pts, SECOND / self.fps as i64)? && encoder.produced > 0 {
+            if !encoder.push(texture, pts, SECOND / self.fps as i64)? && encoder.produced() > 0 {
                 self.shown.dropped += 1;
             }
             encoder.poll(&mut self.packets)?;
@@ -402,7 +415,7 @@ impl Pipeline {
 
         // If the loop fell behind, skip the missed frames instead of chasing them.
         let now = (self.epoch.elapsed().as_secs_f64() * self.fps as f64) as u64;
-        if now > self.tick + 1 && self.encoder.as_ref().is_some_and(|(encoder, _)| encoder.produced > 0) {
+        if now > self.tick + 1 && self.encoder.as_ref().is_some_and(|(encoder, _)| encoder.produced() > 0) {
             self.shown.dropped += now - self.tick - 1;
         }
         self.tick = (self.tick + 1).max(now);
@@ -428,7 +441,7 @@ impl Pipeline {
         self.shown.fps = self.fps;
         let running = self.encoder.as_ref();
         self.shown.encoder = running.map_or(String::new(), |(encoder, _)| encoder.name.clone());
-        self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency * 1000.0);
+        self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency() * 1000.0);
         self.shown.levels = running.map_or([0.0; 2], |(_, audio)| [0, 1].map(|i| f32::from_bits(audio.mixer.level[i].load(Relaxed))));
         self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
         self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed());
@@ -488,7 +501,7 @@ impl Pipeline {
             let formats = formats;
             let written = (|| {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-                let mut mux = Mux::create(&path, &formats.0, &formats.1, false)?;
+                let mut mux = Mux::create(&path, &formats.sink.0, &formats.sink.1)?;
                 // One packet at a time: a long clip from a buffer on disk never
                 // sits in memory whole.
                 for stored in &packets {
@@ -560,25 +573,24 @@ fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
 /// The thread that owns one recording's file. It ends, and completes the file,
 /// when the engine drops its end of the channel.
 fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>) {
-    let written = (|| {
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-        let mut mux = None;
+    let written = (|| -> std::io::Result<bool> {
+        let mut file = None;
         for message in inbox {
-            match (message, &mut mux) {
-                (ToFile::Formats(formats), _) => mux = Some(Mux::create(&path, &formats.0, &formats.1, true)?),
-                (ToFile::Packet(packet), Some(mux)) => mux.write(&packet)?,
+            match (message, &mut file) {
+                (ToFile::Formats(formats), _) => file = Some(Fmp4::create(&path, &formats.video, formats.sink.1.len())?),
+                (ToFile::Packet(packet), Some(file)) => file.write(&packet)?,
                 (ToFile::Packet(_), None) => {}
             }
         }
-        match mux {
-            Some(mux) => mux.finish().map(|()| true),
+        match file {
+            Some(file) => file.finish().map(|()| true),
             None => Ok(false),
         }
     })();
     match written {
         Ok(true) => shared.emit(Event::RecordingSaved(path)),
         Ok(false) => shared.fail("The recording was too short to save"),
-        Err(e) => shared.fail(format!("Recording stopped: {}", e.message())),
+        Err(e) => shared.fail(format!("Recording stopped: {e}")),
     }
 }
 

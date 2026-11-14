@@ -116,14 +116,13 @@ fn kv_list(ui: &Ui, r: Rect, rows: &[(&str, String)]) {
 }
 
 /// The driver's name for the encoder, cut down to what fits a tile.
-fn encoder(name: &str) -> &str {
-    match name {
-        "" => "Idle",
-        n if n.contains("NVIDIA") => "NVENC H.264",
-        n if n.contains("AMD") => "AMD H.264",
-        n if n.contains("Intel") => "Quick Sync",
-        _ => "H.264",
+fn encoder(name: &str) -> String {
+    if name.is_empty() {
+        return "Idle".to_owned();
     }
+    let maker = [("NVIDIA", "NVENC"), ("AMD", "AMD"), ("Intel", "Quick Sync")].into_iter().find(|(word, _)| name.contains(word)).map_or("", |(_, short)| short);
+    let codec = if name.contains("HEVC") || name.contains("265") { "HEVC" } else { "H.264" };
+    format!("{maker} {codec}").trim().to_owned()
 }
 
 /// The strip under the preview: read-outs, two gain knobs and a chart, each in

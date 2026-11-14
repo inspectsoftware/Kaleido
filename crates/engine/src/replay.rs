@@ -8,8 +8,13 @@ use std::{
     mem::ManuallyDrop,
     os::windows::fs::{FileExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        mpsc::{Sender, channel},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 /// Times are in 100 ns units, the unit Media Foundation uses.
@@ -59,6 +64,14 @@ impl Stored {
         let data = match &self.data {
             Data::Memory(bytes) => bytes.clone(),
             Data::Disk { segment, offset, length } => {
+                // Another thread writes the file. Give it a moment to get this far.
+                let patience = Instant::now() + Duration::from_secs(5);
+                while segment.written.load(Relaxed) < offset + *length as u64 {
+                    if segment.failed.load(Relaxed) || Instant::now() > patience {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 let (mut bytes, mut read) = (vec![0u8; *length], 0);
                 while read < *length {
                     match segment.file.seek_read(&mut bytes[read..], offset + read as u64)? {
@@ -85,6 +98,10 @@ impl Stored {
 struct Segment {
     file: ManuallyDrop<File>,
     path: PathBuf,
+    /// How many of its bytes have reached the file.
+    written: AtomicU64,
+    /// A write to it went wrong.
+    failed: AtomicBool,
 }
 
 impl Drop for Segment {
@@ -95,12 +112,32 @@ impl Drop for Segment {
     }
 }
 
+/// One write for the thread that owns the disk: these bytes, at this place in this file.
+type Job = (Arc<Segment>, u64, Arc<[u8]>);
+
 /// Where the on-disk buffer is writing now.
 struct Spill {
     folder: PathBuf,
-    /// The open file, how much of it is written, and the time of its first packet.
+    /// The open file, how much of it is spoken for, and the time of its first packet.
     current: Option<(Arc<Segment>, u64, i64)>,
     made: u64,
+    /// The writes go to a thread of their own, so a slow disk never holds up capture.
+    jobs: Option<Sender<Job>>,
+    writer: Option<JoinHandle<()>>,
+}
+
+/// The thread that writes the buffer's files, in order.
+fn write_files(jobs: std::sync::mpsc::Receiver<Job>) {
+    for (segment, offset, data) in jobs {
+        let mut done = 0;
+        while done < data.len() && !segment.failed.load(Relaxed) {
+            match segment.file.seek_write(&data[done..], offset + done as u64) {
+                Ok(wrote) if wrote > 0 => done += wrote,
+                _ => segment.failed.store(true, Relaxed),
+            }
+        }
+        segment.written.store(offset + done as u64, Relaxed);
+    }
 }
 
 pub struct ReplayBuffer {
@@ -124,7 +161,9 @@ impl ReplayBuffer {
     pub fn on_disk(keep: Duration, budget_bytes: usize, folder: &Path) -> io::Result<Self> {
         std::fs::create_dir_all(folder)?;
         let mut buffer = Self::new(keep, budget_bytes);
-        buffer.spill = Some(Spill { folder: folder.to_owned(), current: None, made: 0 });
+        let (jobs, inbox) = channel();
+        let writer = std::thread::Builder::new().name("glassview-replay-files".into()).spawn(move || write_files(inbox))?;
+        buffer.spill = Some(Spill { folder: folder.to_owned(), current: None, made: 0, jobs: Some(jobs), writer: Some(writer) });
         Ok(buffer)
     }
 
@@ -147,25 +186,25 @@ impl ReplayBuffer {
         }
         let data = match &mut self.spill {
             None => Data::Memory(packet.data),
-            // shortcut: this write happens on the capture thread. Windows takes it
-            // into its file cache at once, so it does not wait for the disk; move
-            // it to a thread of its own if "Frame work" ever shows otherwise.
             Some(spill) => {
+                if spill.current.as_ref().is_some_and(|(segment, ..)| segment.failed.load(Relaxed)) {
+                    return Err(io::Error::other("a temporary file could not be written"));
+                }
                 // A new file starts on a keyframe, so a file can be dropped whole.
                 if key && spill.current.as_ref().is_none_or(|(_, _, first)| packet.pts - first >= SEGMENT) {
                     spill.made += 1;
                     let path = spill.folder.join(format!("{:06}.replay", spill.made));
                     // Shared for reading only: nothing else may delete it under us.
                     let file = File::options().read(true).write(true).create_new(true).share_mode(1).open(&path)?;
-                    spill.current = Some((Arc::new(Segment { file: ManuallyDrop::new(file), path }), 0, packet.pts));
+                    let segment = Segment { file: ManuallyDrop::new(file), path, written: AtomicU64::new(0), failed: AtomicBool::new(false) };
+                    spill.current = Some((Arc::new(segment), 0, packet.pts));
                 }
                 let (segment, written, _) = spill.current.as_mut().expect("the first packet is a keyframe, which opens a file");
                 let offset = *written;
-                let mut done = 0;
-                while done < packet.data.len() {
-                    done += segment.file.seek_write(&packet.data[done..], offset + done as u64)?;
-                }
                 *written += packet.data.len() as u64;
+                if let Some(jobs) = &spill.jobs {
+                    let _ = jobs.send((segment.clone(), offset, packet.data.clone()));
+                }
                 Data::Disk { segment: segment.clone(), offset, length: packet.data.len() }
             }
         };
@@ -220,13 +259,17 @@ impl ReplayBuffer {
 
 impl Drop for ReplayBuffer {
     fn drop(&mut self) {
-        if let Some(spill) = self.spill.take() {
-            // The files go with their packets. The folder goes if nothing else
-            // (a clip still being written) holds a file in it.
+        if let Some(mut spill) = self.spill.take() {
+            // Let the writing thread finish what it was sent, then let go of the
+            // files: each goes with its last packet. The folder goes too, unless a
+            // clip still being written holds a file in it.
+            spill.jobs = None;
+            if let Some(writer) = spill.writer.take() {
+                let _ = writer.join();
+            }
+            spill.current = None;
             self.packets.clear();
-            let folder = spill.folder.clone();
-            drop(spill);
-            let _ = std::fs::remove_dir(folder);
+            let _ = std::fs::remove_dir(&spill.folder);
         }
     }
 }
@@ -306,6 +349,11 @@ mod tests {
         let mut buffer = ReplayBuffer::on_disk(Duration::from_secs(25), usize::MAX, &folder).unwrap();
         fill(&mut buffer, 60);
         // 25 s kept in 10 s files: three or four files, not the six that were written.
+        // The writing thread lets go of a dropped file once it has caught up.
+        let patience = Instant::now() + Duration::from_secs(2);
+        while files() > 4 && Instant::now() < patience {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!((3..=4).contains(&files()), "{} files on disk", files());
         let clip = buffer.last(Duration::from_secs(5));
         assert_eq!(clip[0].pts, 55 * SECOND);

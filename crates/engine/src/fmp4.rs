@@ -1,0 +1,423 @@
+//! Glassview's own writer for recordings: fragmented MP4. The file starts with a
+//! header, then grows by self-contained pieces of about a second. If the process
+//! dies, everything up to the last piece still plays, for any codec. (Windows'
+//! own fragmented writer takes H.264 only.)
+//!
+//! Box layouts follow ISO/IEC 14496-12 (the container) and 14496-15 (how H.264
+//! and HEVC sit in it).
+use crate::{
+    encode::Codec,
+    replay::{Packet, SECOND, Track},
+};
+use std::{
+    fs::File,
+    io::{self, Write},
+    path::Path,
+};
+
+/// A piece is closed once it holds this much video.
+const PIECE: i64 = SECOND;
+/// Video time is counted in 1/90000 s, audio in samples.
+const VIDEO_SCALE: u64 = 90_000;
+const AUDIO_SCALE: u64 = 48_000;
+
+/// What the writer must know about the video before the first packet.
+#[derive(Clone)]
+pub struct VideoFormat {
+    pub codec: Codec,
+    pub size: (u32, u32),
+    /// The parameter sets in Annex B form, as `Encoder` finds them.
+    pub header: Vec<u8>,
+}
+
+struct Sample {
+    pts: i64,
+    duration: i64,
+    key: bool,
+    data: Vec<u8>,
+}
+
+pub struct Fmp4 {
+    file: File,
+    /// Samples waiting for the current piece: video first, then each audio track.
+    waiting: Vec<Vec<Sample>>,
+    /// The time of the first packet: the file starts at zero.
+    start: Option<i64>,
+    /// When the current piece began.
+    piece_start: i64,
+    pieces: u32,
+    written: u64,
+    /// Where each piece's video starts in time and in the file, for seeking.
+    index: Vec<(u64, u64)>,
+}
+
+impl Fmp4 {
+    /// Creates the file and writes its header. Audio is AAC, 48 kHz stereo.
+    pub fn create(path: &Path, video: &VideoFormat, audio_tracks: usize) -> io::Result<Self> {
+        let mut head = Vec::new();
+        boxed(&mut head, b"ftyp", |b| b.extend_from_slice(b"iso5\0\0\0\x01iso5iso6mp41"));
+        boxed(&mut head, b"moov", |b| {
+            full(b, b"mvhd", 0, 0, |b| {
+                put(b, &[0u32, 0, 1000, 0, 0x0001_0000]);
+                b.extend_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                put(b, &MATRIX);
+                put(b, &[0u32; 6]);
+                put(b, &[audio_tracks as u32 + 2]);
+            });
+            track(b, 1, VIDEO_SCALE as u32, Some(video));
+            for audio in 0..audio_tracks {
+                track(b, audio as u32 + 2, AUDIO_SCALE as u32, None);
+            }
+            boxed(b, b"mvex", |b| {
+                for id in 1..=audio_tracks as u32 + 1 {
+                    full(b, b"trex", 0, 0, |b| put(b, &[id, 1, 0, 0, 0]));
+                }
+            });
+        });
+        let mut file = File::create(path)?;
+        file.write_all(&head)?;
+        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new() })
+    }
+
+    /// Adds a packet. Packets before the first video keyframe are skipped: a file
+    /// cannot start with anything else.
+    pub fn write(&mut self, packet: &Packet) -> io::Result<()> {
+        let video = packet.track == Track::Video;
+        if self.start.is_none() && video && packet.key {
+            self.start = Some(packet.pts);
+        }
+        let Some(start) = self.start.filter(|start| packet.pts >= *start) else { return Ok(()) };
+        let pts = packet.pts - start;
+        if video && pts - self.piece_start >= PIECE {
+            self.close_piece()?;
+            self.piece_start = pts;
+        }
+        let (slot, data) = match packet.track {
+            Track::Video => {
+                // In MP4 each unit carries its length instead of a start code.
+                let lengths: Vec<u8> = units(&packet.data).flat_map(|unit| (unit.len() as u32).to_be_bytes().into_iter().chain(unit.iter().copied())).collect();
+                // An encoder that already writes lengths has no start codes to find.
+                (0, if lengths.is_empty() { packet.data.to_vec() } else { lengths })
+            }
+            Track::Audio(track) => (track as usize + 1, packet.data.to_vec()),
+        };
+        if let Some(waiting) = self.waiting.get_mut(slot) {
+            waiting.push(Sample { pts, duration: packet.duration, key: packet.key, data });
+        }
+        Ok(())
+    }
+
+    /// Writes what is waiting as one self-contained piece.
+    fn close_piece(&mut self) -> io::Result<()> {
+        if self.waiting.iter().all(|track| track.is_empty()) {
+            return Ok(());
+        }
+        self.pieces += 1;
+        let mut moof = Vec::new();
+        // Where in `moof` each track's "my data starts at" number must go.
+        let mut offsets = Vec::new();
+        boxed(&mut moof, b"moof", |b| {
+            full(b, b"mfhd", 0, 0, |b| put(b, &[self.pieces]));
+            for (slot, samples) in self.waiting.iter().enumerate().filter(|(_, samples)| !samples.is_empty()) {
+                let scale = if slot == 0 { VIDEO_SCALE } else { AUDIO_SCALE };
+                let ticks = |time: i64| (time.max(0) as u64 * scale + SECOND as u64 / 2) / SECOND as u64;
+                boxed(b, b"traf", |b| {
+                    // 0x020000: offsets are counted from the start of this moof.
+                    full(b, b"tfhd", 0, 0x02_0000, |b| put(b, &[slot as u32 + 1]));
+                    full(b, b"tfdt", 1, 0, |b| b.extend_from_slice(&ticks(samples[0].pts).to_be_bytes()));
+                    // Flags: data offset, and for each sample its duration, size and flags.
+                    full(b, b"trun", 0, 0x0701, |b| {
+                        put(b, &[samples.len() as u32]);
+                        offsets.push((b.len(), slot));
+                        put(b, &[0u32]);
+                        for (n, sample) in samples.iter().enumerate() {
+                            // A sample lasts until the next one starts; the last, as long as it says.
+                            let ends = samples.get(n + 1).map_or(sample.pts + sample.duration, |next| next.pts);
+                            let depends = if sample.key { 0x0200_0000u32 } else { 0x0101_0000 };
+                            put(b, &[(ticks(ends) - ticks(sample.pts)) as u32, sample.data.len() as u32, depends]);
+                        }
+                    });
+                });
+            }
+        });
+        let mut data_at = moof.len() + 8;
+        for (position, slot) in offsets {
+            moof[position..position + 4].copy_from_slice(&(data_at as u32).to_be_bytes());
+            data_at += self.waiting[slot].iter().map(|sample| sample.data.len()).sum::<usize>();
+        }
+        let payload = data_at - moof.len() - 8;
+        if let Some(first) = self.waiting[0].first() {
+            self.index.push(((first.pts.max(0) as u64 * VIDEO_SCALE) / SECOND as u64, self.written));
+        }
+        // One write for the whole piece: either all of it reaches the file or none.
+        let mut piece = moof;
+        piece.extend_from_slice(&(payload as u32 + 8).to_be_bytes());
+        piece.extend_from_slice(b"mdat");
+        for samples in &mut self.waiting {
+            for sample in samples.drain(..) {
+                piece.extend_from_slice(&sample.data);
+            }
+        }
+        self.file.write_all(&piece)?;
+        self.written += piece.len() as u64;
+        Ok(())
+    }
+
+    /// Writes the last piece and an index that lets players seek quickly. The
+    /// file plays without it; that is the point of the format.
+    pub fn finish(mut self) -> io::Result<()> {
+        self.close_piece()?;
+        let mut tail = Vec::new();
+        boxed(&mut tail, b"mfra", |b| {
+            full(b, b"tfra", 1, 0, |b| {
+                put(b, &[1u32, 0, self.index.len() as u32]);
+                for (time, offset) in &self.index {
+                    b.extend_from_slice(&time.to_be_bytes());
+                    b.extend_from_slice(&offset.to_be_bytes());
+                    b.extend_from_slice(&[1, 1, 1]);
+                }
+            });
+            // The last number in the file is the size of this whole index, which
+            // is how a player finds it from the end: what is written so far plus
+            // the 16 bytes of this last box.
+            let size = b.len() as u32 + 16;
+            full(b, b"mfro", 0, 0, |b| put(b, &[size]));
+        });
+        self.file.write_all(&tail)?;
+        self.file.sync_all()
+    }
+}
+
+/// The identity transform every track uses.
+const MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+
+/// Appends big-endian 32-bit numbers.
+fn put(b: &mut Vec<u8>, numbers: &[u32]) {
+    for number in numbers {
+        b.extend_from_slice(&number.to_be_bytes());
+    }
+}
+
+/// Appends a box: its size, its four-letter name, and whatever `body` writes.
+fn boxed(b: &mut Vec<u8>, name: &[u8; 4], body: impl FnOnce(&mut Vec<u8>)) {
+    let start = b.len();
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(name);
+    body(b);
+    let size = (b.len() - start) as u32;
+    b[start..start + 4].copy_from_slice(&size.to_be_bytes());
+}
+
+/// A box that begins with a version and flags.
+fn full(b: &mut Vec<u8>, name: &[u8; 4], version: u8, flags: u32, body: impl FnOnce(&mut Vec<u8>)) {
+    boxed(b, name, |b| {
+        put(b, &[(version as u32) << 24 | flags]);
+        body(b);
+    });
+}
+
+/// One track's description. `video` is `None` for an audio track.
+fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>) {
+    boxed(b, b"trak", |b| {
+        // Flags 7: enabled, in the movie, in the preview.
+        full(b, b"tkhd", 0, 7, |b| {
+            put(b, &[0, 0, id, 0, 0, 0, 0]);
+            // Audio tracks share an "alternate group", so a player plays one of
+            // them, the first, instead of all at once.
+            let (group, volume): (u16, u16) = if video.is_some() { (0, 0) } else { (1, 0x0100) };
+            b.extend_from_slice(&[0, 0, (group >> 8) as u8, group as u8, (volume >> 8) as u8, volume as u8, 0, 0]);
+            put(b, &MATRIX);
+            let (width, height) = video.map_or((0, 0), |v| v.size);
+            put(b, &[width << 16, height << 16]);
+        });
+        boxed(b, b"mdia", |b| {
+            // 0x55C4 is the language "undetermined".
+            full(b, b"mdhd", 0, 0, |b| put(b, &[0, 0, scale, 0, 0x55C4_0000]));
+            full(b, b"hdlr", 0, 0, |b| {
+                put(b, &[0]);
+                b.extend_from_slice(if video.is_some() { b"vide" } else { b"soun" });
+                put(b, &[0, 0, 0]);
+                b.extend_from_slice(b"Glassview\0");
+            });
+            boxed(b, b"minf", |b| {
+                match video {
+                    Some(_) => full(b, b"vmhd", 0, 1, |b| b.extend_from_slice(&[0; 8])),
+                    None => full(b, b"smhd", 0, 0, |b| b.extend_from_slice(&[0; 4])),
+                }
+                boxed(b, b"dinf", |b| {
+                    full(b, b"dref", 0, 0, |b| {
+                        put(b, &[1]);
+                        // Flag 1: the media is in this file.
+                        full(b, b"url ", 0, 1, |_| {});
+                    });
+                });
+                boxed(b, b"stbl", |b| {
+                    full(b, b"stsd", 0, 0, |b| {
+                        put(b, &[1]);
+                        match video {
+                            Some(video) => picture_entry(b, video),
+                            None => sound_entry(b),
+                        }
+                    });
+                    // The sample tables stay empty: the samples are in the pieces.
+                    full(b, b"stts", 0, 0, |b| put(b, &[0]));
+                    full(b, b"stsc", 0, 0, |b| put(b, &[0]));
+                    full(b, b"stsz", 0, 0, |b| put(b, &[0, 0]));
+                    full(b, b"stco", 0, 0, |b| put(b, &[0]));
+                });
+            });
+        });
+    });
+}
+
+fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
+    let name = if video.codec == Codec::Hevc { b"hvc1" } else { b"avc1" };
+    boxed(b, name, |b| {
+        b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+        b.extend_from_slice(&[0; 16]);
+        b.extend_from_slice(&(video.size.0 as u16).to_be_bytes());
+        b.extend_from_slice(&(video.size.1 as u16).to_be_bytes());
+        // 72 dpi twice, one frame per sample, no compressor name, 24-bit colour.
+        put(b, &[0x0048_0000, 0x0048_0000, 0]);
+        b.extend_from_slice(&[0, 1]);
+        b.extend_from_slice(&[0; 32]);
+        b.extend_from_slice(&[0, 0x18, 0xFF, 0xFF]);
+        let sets = |kind: u8| units(&video.header).filter(move |unit| unit_kind(unit, video.codec) == kind).collect::<Vec<_>>();
+        match video.codec {
+            Codec::H264 => boxed(b, b"avcC", |b| {
+                let (sps, pps) = (sets(7), sets(8));
+                // Version 1, then profile, compatibility and level copied from the
+                // SPS, then "lengths are 4 bytes".
+                let profile = sps.first().map_or([0x64, 0, 0x28], |s| [s[1], s[2], s[3]]);
+                b.extend_from_slice(&[1, profile[0], profile[1], profile[2], 0xFF, 0xE0 | sps.len() as u8]);
+                for unit in &sps {
+                    b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
+                    b.extend_from_slice(unit);
+                }
+                b.push(pps.len() as u8);
+                for unit in &pps {
+                    b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
+                    b.extend_from_slice(unit);
+                }
+            }),
+            Codec::Hevc => boxed(b, b"hvcC", |b| {
+                // Profile, tier and level: twelve bytes that sit right after the
+                // SPS's two-byte unit header and its first byte.
+                let level = sets(33).first().map(|sps| unescaped(&sps[2..])).filter(|sps| sps.len() >= 13).map_or(vec![1; 12], |sps| sps[1..13].to_vec());
+                b.push(1);
+                b.extend_from_slice(&level);
+                // No tiles to speak of, 4:2:0, 8 bits, one layer, lengths are 4 bytes.
+                b.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F, 3]);
+                for kind in [32, 33, 34] {
+                    let units = sets(kind);
+                    b.push(0x80 | kind);
+                    b.extend_from_slice(&(units.len() as u16).to_be_bytes());
+                    for unit in units {
+                        b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
+                        b.extend_from_slice(unit);
+                    }
+                }
+            }),
+        }
+    });
+}
+
+fn sound_entry(b: &mut Vec<u8>) {
+    boxed(b, b"mp4a", |b| {
+        b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+        // Two channels, 16 bits, 48 kHz.
+        put(b, &[0, 0]);
+        b.extend_from_slice(&[0, 2, 0, 16, 0, 0, 0, 0]);
+        put(b, &[(AUDIO_SCALE as u32) << 16]);
+        full(b, b"esds", 0, 0, |b| {
+            // An MPEG-4 "elementary stream descriptor": this is AAC (0x40), audio
+            // (0x15), and the two setup bytes mean AAC-LC, 48 kHz, stereo.
+            b.extend_from_slice(&[0x03, 25, 0, 0, 0]);
+            b.extend_from_slice(&[0x04, 17, 0x40, 0x15, 0, 0, 0]);
+            put(b, &[192_000, 192_000]);
+            b.extend_from_slice(&[0x05, 2, 0x11, 0x90]);
+            b.extend_from_slice(&[0x06, 1, 2]);
+        });
+    });
+}
+
+/// The units of an Annex B stream, without their start codes.
+fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let starts: Vec<usize> = stream.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
+    (0..starts.len()).filter_map(move |n| {
+        let end = starts.get(n + 1).map_or(stream.len(), |&next| if next > 0 && stream[next - 1] == 0 { next - 1 } else { next });
+        let unit = &stream[starts[n] + 3..end];
+        (!unit.is_empty()).then_some(unit)
+    })
+}
+
+/// What kind of unit this is: the type number of its codec.
+fn unit_kind(unit: &[u8], codec: Codec) -> u8 {
+    if codec == Codec::Hevc { unit[0] >> 1 & 0x3F } else { unit[0] & 0x1F }
+}
+
+/// A unit's bytes with the escape bytes taken out. Inside a unit, 00 00 03
+/// stands for 00 00, so that a start code can never appear by accident.
+fn unescaped(unit: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::with_capacity(unit.len());
+    for (i, &byte) in unit.iter().enumerate() {
+        if !(byte == 3 && i >= 2 && unit[i - 1] == 0 && unit[i - 2] == 0) {
+            plain.push(byte);
+        }
+    }
+    plain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The names and sizes of the top-level boxes of a file.
+    fn boxes(file: &[u8]) -> Vec<(String, usize)> {
+        let (mut at, mut found) = (0, Vec::new());
+        while at + 8 <= file.len() {
+            let size = u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+            found.push((String::from_utf8_lossy(&file[at + 4..at + 8]).into_owned(), size));
+            at += size.max(8);
+        }
+        assert_eq!(at, file.len(), "the boxes do not add up to the file");
+        found
+    }
+
+    #[test]
+    fn a_recording_is_a_header_then_pieces_then_an_index() {
+        let path = std::env::temp_dir().join(format!("glassview-fmp4-test-{}.mp4", std::process::id()));
+        // A made-up H.264 header: one SPS (type 7), one PPS (type 8).
+        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE] };
+        let mut file = Fmp4::create(&path, &video, 2).unwrap();
+        // Three and a half seconds at 10 fps, a keyframe each second, with sound on both tracks.
+        for frame in 0..35i64 {
+            let pts = 5 * SECOND + frame * SECOND / 10;
+            let picture: Vec<u8> = [0, 0, 0, 1, if frame % 10 == 0 { 0x65 } else { 0x41 }, frame as u8].to_vec();
+            file.write(&Packet { track: Track::Video, pts, duration: SECOND / 10, key: frame % 10 == 0, data: picture.into() }).unwrap();
+            for track in 0..2 {
+                file.write(&Packet { track: Track::Audio(track), pts, duration: SECOND / 10, key: true, data: vec![track; 20].into() }).unwrap();
+            }
+        }
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        let names: Vec<String> = boxes(&bytes).into_iter().map(|(name, _)| name).collect();
+        // Pieces close after a second of video: 0-1 s, 1-2 s, 2-3 s, and the rest.
+        assert_eq!(names, ["ftyp", "moov", "moof", "mdat", "moof", "mdat", "moof", "mdat", "moof", "mdat", "mfra"]);
+        // A picture went in as "start code, 2 bytes" and is stored as "length 2, 2 bytes".
+        let first_mdat = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+        assert_eq!(&bytes[first_mdat + 4..first_mdat + 10], &[0, 0, 0, 2, 0x65, 0]);
+        // The file's time starts at zero even though the packets started at 5 s.
+        let tfdt = bytes.windows(4).position(|w| w == b"tfdt").unwrap();
+        assert_eq!(&bytes[tfdt + 8..tfdt + 16], &[0; 8]);
+    }
+
+    #[test]
+    fn units_are_found_behind_both_kinds_of_start_code() {
+        let stream = [0, 0, 0, 1, 9, 0xF0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x65];
+        assert_eq!(units(&stream).collect::<Vec<_>>(), [&[9, 0xF0][..], &[0x67, 1, 2], &[0x65]]);
+        assert_eq!(unescaped(&[1, 0, 0, 3, 0, 0, 3, 1]), [1, 0, 0, 0, 0, 1]);
+    }
+}

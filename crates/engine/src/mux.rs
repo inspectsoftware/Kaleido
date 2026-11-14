@@ -1,4 +1,5 @@
-//! Writes already-encoded packets into an MP4 file. Nothing is encoded here.
+//! Writes already-encoded packets into a plain MP4 file with Windows' own writer.
+//! Used for clips, which are written in one go. Recordings use `fmp4`.
 use crate::replay::{Packet, Track};
 use std::path::Path;
 use windows::{
@@ -19,18 +20,13 @@ pub struct Mux {
 unsafe impl Send for Mux {}
 
 impl Mux {
-    /// `fragmented` writes the file in self-contained pieces, so a crash or power
-    /// cut leaves everything up to the last piece playable. Use it for recordings.
-    pub fn create(path: &Path, video: &IMFMediaType, audio: &[IMFMediaType], fragmented: bool) -> Result<Self> {
+    pub fn create(path: &Path, video: &IMFMediaType, audio: &[IMFMediaType]) -> Result<Self> {
         unsafe {
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 2)?;
+            MFCreateAttributes(&mut attributes, 1)?;
             let attributes = attributes.unwrap();
             // Never make the capture loop wait for the disk.
             attributes.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
-            if fragmented {
-                attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
-            }
             let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attributes)?;
             // Input type equal to stream type means "copy the packets as they are".
             let video_stream = writer.AddStream(video)?;

@@ -13,11 +13,13 @@ mod audio;
 mod capture;
 mod convert;
 mod encode;
+mod fmp4;
 mod mux;
 mod pipeline;
 pub mod replay;
 
 pub use audio::{AppTrack, MICROPHONE, SYSTEM};
+pub use encode::{Codec, codecs};
 
 use std::{
     path::PathBuf,
@@ -57,6 +59,9 @@ pub struct Settings {
     /// keeps the source size. The width follows the source's shape.
     pub height: Option<u32>,
     pub fps: u32,
+    /// The video format. If this display's graphics card has no encoder for it,
+    /// the engine says so in an event and uses H.264.
+    pub codec: Codec,
     pub quality: Quality,
     /// Draw the mouse pointer into the video.
     pub cursor: bool,

@@ -78,10 +78,11 @@ holds up capture.
 |---|---|---|
 | Display capture | `capture.rs` | Desktop Duplication. The device is created on the GPU that drives the display. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. |
-| Video encoder | `encode.rs` | Media Foundation hardware H.264. Tries each hardware encoder until one accepts the capture device. |
+| Video encoder | `encode.rs` | Media Foundation hardware H.264 or HEVC. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
 | Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
-| File writer | `mux.rs` | Media Foundation sink writer, copying packets. Fragmented MP4 for recordings. |
+| Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. |
+| Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
 
 Not built: the `Devices` seam with fake capture and a fake encoder. There is one real
@@ -132,8 +133,9 @@ player. There is no database: the folder is the truth.
 4. **Media Foundation hardware encoders.** Proven on this PC with both the NVIDIA and
    the AMD encoder: one code path, nothing to bundle or license. It exposes fewer
    tuning options than the vendor SDKs; a direct NVENC adapter can come later.
-5. **Fragmented MP4 for recordings**, so a crash or power cut leaves a playable file.
-   Clips are plain MP4, written in one go.
+5. **Fragmented MP4 for recordings**, so a crash leaves a playable file. Glassview
+   writes it itself, so this holds for every codec. Clips are plain MP4, written in
+   one go by Windows' writer.
 6. **One clock.** Video frames are numbered from the pipeline's start, and sound is
    stamped against the same moment.
 7. **The engine runs in the app's process**, on its own threads. Its interface is
@@ -154,6 +156,10 @@ player. There is no database: the folder is the truth.
 - If a program and one it started both play sound, the second is heard twice on
   its track.
 - Rotated (portrait) displays and HDR are not handled.
+- AV1: the hardware encoder is there on some GPUs, but neither file writer can hold
+  AV1 yet, so it is not offered.
+- A recording's pieces reach the file through Windows' cache. A crash of Glassview
+  loses at most the last second; a power cut can lose the few seconds not yet on disk.
 - Started with `--hidden` (Start with Windows), the window shows for one frame
   before it hides: eframe shows it after its first paint whatever it is told.
 

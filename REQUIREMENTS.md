@@ -92,9 +92,9 @@ wait until the engine is competitive.
 
 | Feature | Required options | State |
 |---|---|---|
-| Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 1440p, 1080p, 720p |
-| Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[~]` 30, 60, 120 |
-| Video codec | H.264, HEVC, AV1 | `[~]` H.264 |
+| Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 2160p, 1440p, 1080p, 720p; only sizes below the display's are offered |
+| Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, offered up to the display's refresh rate. 144 fps holds on the NVIDIA GPU; the AMD integrated GPU reaches about 138 |
+| Video codec | H.264, HEVC, AV1 | `[~]` H.264 and HEVC, each offered only if a hardware encoder exists. AV1: the NVIDIA GPU has an encoder, but the file writers cannot hold AV1 yet |
 | Container | MP4, MKV, MOV | `[~]` MP4 |
 | Bitrate | Custom and automatic | `[~]` automatic, three quality levels |
 | Color | SDR, HDR10 where supported | `[~]` SDR |

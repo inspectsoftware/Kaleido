@@ -1,7 +1,7 @@
 //! What the window shows and what the user has set: plain data. The window draws
 //! it and queues `Action`s; `main` carries those out on the engine.
 use crate::settings;
-use glassview_engine::{AppTrack, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
+use glassview_engine::{AppTrack, Codec, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -32,6 +32,8 @@ pub struct State {
     /// The engine's state, refreshed every frame.
     pub snap: Snapshot,
     pub sources: Vec<Source>,
+    /// The codecs this PC has a hardware encoder for.
+    pub codecs: Vec<Codec>,
     /// Every setting on the settings pages, keyed by `settings::Item::key`.
     pub values: HashMap<&'static str, usize>,
     pub source: usize,
@@ -62,6 +64,7 @@ impl State {
         Self {
             snap: Snapshot::default(),
             sources: Vec::new(),
+            codecs: vec![Codec::H264],
             values: settings::items().map(|i| (i.key, i.default)).collect(),
             source: 0,
             folder,
@@ -87,6 +90,31 @@ impl State {
         self.values.insert(key, value);
         self.changed = true;
     }
+    /// The choices of a setting that this PC can really do, by number; the rest
+    /// are not offered. `None` for a setting that does not depend on the PC.
+    pub fn offered(&self, key: &str) -> Option<Vec<usize>> {
+        let source = self.sources.get(self.source);
+        let fits = |test: &dyn Fn(usize, &Source) -> bool, count: usize| (0..count).filter(|&i| source.is_none_or(|source| test(i, source))).collect();
+        match key {
+            // Never faster than the display, though 60 is always there.
+            "video.rate" => Some(fits(&|i, source| RATES[i] <= source.refresh.max(60), RATES.len())),
+            // Never larger than the display.
+            "video.size" => Some(fits(&|i, source| SIZES[i].is_none_or(|height| height < source.height), SIZES.len())),
+            "video.codec" => Some((0..CODECS.len()).filter(|&i| self.codecs.contains(&CODECS[i])).collect()),
+            _ => None,
+        }
+    }
+
+    /// A setting's value, moved to the nearest offered choice at or below it when
+    /// the saved one is not offered on this PC (another display, another GPU).
+    pub fn chosen(&self, key: &str) -> usize {
+        let value = self.get(key);
+        match self.offered(key) {
+            Some(offered) if !offered.contains(&value) => offered.iter().copied().filter(|&i| i <= value).next_back().or(offered.first().copied()).unwrap_or(0),
+            _ => value,
+        }
+    }
+
     pub fn say(&mut self, text: impl Into<String>, bad: bool) {
         self.toast = Some((text.into(), self.t, bad));
     }
@@ -113,8 +141,9 @@ impl State {
     pub fn settings(&self) -> Settings {
         Settings {
             source: self.source,
-            height: [None, Some(1440), Some(1080), Some(720)][self.get("video.res")],
-            fps: [30, 60, 120][self.get("video.fps")],
+            height: SIZES[self.chosen("video.size")],
+            fps: RATES[self.chosen("video.rate")],
+            codec: CODECS[self.chosen("video.codec")],
             quality: [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")],
             cursor: self.get("video.cursor") == 1,
             replay: (self.get("replay.on") == 1).then(|| self.replay_length()),
@@ -187,6 +216,11 @@ impl State {
     }
 }
 
+/// What the video settings' choices stand for, in the order the window lists them.
+const RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
+const SIZES: [Option<u32>; 5] = [None, Some(2160), Some(1440), Some(1080), Some(720)];
+const CODECS: [Codec; 2] = [Codec::H264, Codec::Hevc];
+
 /// Programs whose sound is voice chat, unless the settings file says otherwise.
 const VOICE: [&str; 11] = ["discord", "discordptb", "discordcanary", "teamspeak", "ts3client_win64", "mumble", "skype", "ms-teams", "zoom", "slack", "telegram"];
 /// Programs whose sound is music.
@@ -216,7 +250,7 @@ mod tests {
     fn settings_survive_a_save_and_a_load() {
         let file = std::env::temp_dir().join(format!("glassview-settings-test-{}.txt", std::process::id()));
         let mut state = State::new(PathBuf::from("C:\\Clips"));
-        state.set("video.fps", 0);
+        state.set("video.rate", 1);
         state.set("replay.on", 0);
         state.knob = [0.25, 0.5];
         state.source = 1;
@@ -234,12 +268,31 @@ mod tests {
     #[test]
     fn a_damaged_settings_file_is_ignored() {
         let file = std::env::temp_dir().join(format!("glassview-settings-bad-{}.txt", std::process::id()));
-        std::fs::write(&file, "video.fps=99\nnonsense\nunknown.key=1\nknob.system=abc\nvideo.quality=0").unwrap();
+        std::fs::write(&file, "video.rate=99\nnonsense\nunknown.key=1\nknob.system=abc\nvideo.quality=0").unwrap();
         let mut state = State::new(PathBuf::from("C:\\Clips"));
         state.load(&file);
         let _ = std::fs::remove_file(&file);
         assert_eq!(state.settings().fps, 60, "an out-of-range value must not be taken");
         assert_eq!(state.settings().quality, Quality::Low, "a good line after bad ones is still read");
+    }
+
+    #[test]
+    fn only_what_the_display_and_gpu_can_do_is_offered() {
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.sources = vec![Source { name: "A 1080p display".into(), width: 1920, height: 1080, refresh: 144 }];
+        // 24 to 144 fps, not 165 or 240.
+        assert_eq!(state.offered("video.rate").unwrap(), [0, 1, 2, 3, 4, 5]);
+        // The display's own size and 720p; nothing as large as the display or larger.
+        assert_eq!(state.offered("video.size").unwrap(), [0, 4]);
+        // This PC, in the test, only has H.264.
+        assert_eq!(state.offered("video.codec").unwrap(), [0]);
+
+        // Settings saved on a faster, larger PC with HEVC fall back to what works here.
+        state.set("video.rate", 7);
+        state.set("video.size", 2);
+        state.set("video.codec", 1);
+        let settings = state.settings();
+        assert_eq!((settings.fps, settings.height, settings.codec), (144, None, Codec::H264));
     }
 
     #[test]
