@@ -641,6 +641,14 @@ impl Pipeline {
             let formats = formats;
             let written = (|| {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+                // Windows' writer cannot hold AV1: our own writes the clip, in pieces like a recording.
+                if formats.video.codec == Codec::Av1 {
+                    let mut file = Fmp4::create(&path, &formats.video, formats.sink.1.len())?;
+                    for stored in &packets {
+                        file.write(&stored.load()?)?;
+                    }
+                    return Ok(file.finish()?);
+                }
                 let mut mux = Mux::create(&path, &formats.sink.0, &formats.sink.1)?;
                 // One packet at a time: a long clip from a buffer on disk never
                 // sits in memory whole.

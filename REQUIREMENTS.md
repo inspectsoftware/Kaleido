@@ -119,7 +119,7 @@ wait until the engine is competitive.
 |---|---|---|
 | Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 2160p, 1440p, 1080p, 720p; only sizes below the display's are offered |
 | Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, offered up to the display's refresh rate. 144 fps holds on the NVIDIA GPU; the AMD integrated GPU reaches about 138 |
-| Video codec | H.264, HEVC, AV1 | `[~]` H.264 and HEVC, each offered only if a hardware encoder exists. AV1: the NVIDIA GPU has an encoder, but the file writers cannot hold AV1 yet |
+| Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU here; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Glassview's own thumbnails and trimming work without |
 | Container | MP4, MKV, MOV | `[~]` MP4 |
 | Bitrate | Custom and automatic | `[x]` automatic from quality, size and frame rate, or a set rate from 6 to 100 Mb/s, which the encoder treats as a ceiling |
 | Color | SDR, HDR10 where supported | `[~]` SDR |

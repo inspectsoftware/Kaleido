@@ -587,7 +587,7 @@ impl State {
 /// What the video settings' choices stand for, in the order the window lists them.
 const RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
 const SIZES: [Option<u32>; 5] = [None, Some(2160), Some(1440), Some(1080), Some(720)];
-const CODECS: [Codec; 2] = [Codec::H264, Codec::Hevc];
+const CODECS: [Codec; 3] = [Codec::H264, Codec::Hevc, Codec::Av1];
 
 /// The keys offered for push to talk, as Windows numbers them: the two side
 /// buttons of a mouse, right Ctrl, right Alt, Caps Lock, V, and the key left of 1.

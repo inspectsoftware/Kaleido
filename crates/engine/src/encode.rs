@@ -1,4 +1,4 @@
-//! H.264 and HEVC on the GPU, through the hardware encoders Media Foundation exposes
+//! H.264, HEVC and AV1 on the GPU, through the hardware encoders Media Foundation exposes
 //! (NVIDIA NVENC, AMD VCN, Intel Quick Sync all come as "transforms" from the driver).
 use crate::replay::{Packet, Track};
 use std::{
@@ -28,6 +28,9 @@ use windows::{
 pub enum Codec {
     H264,
     Hevc,
+    /// The thriftiest of the three. Only recent graphics cards encode it, and
+    /// Windows itself cannot play it without an extra codec.
+    Av1,
 }
 
 impl Codec {
@@ -35,6 +38,7 @@ impl Codec {
         match self {
             Codec::H264 => MFVideoFormat_H264,
             Codec::Hevc => MFVideoFormat_HEVC,
+            Codec::Av1 => MFVideoFormat_AV1,
         }
     }
 
@@ -43,6 +47,7 @@ impl Codec {
         match self {
             Codec::H264 => 1.0,
             Codec::Hevc => 0.65,
+            Codec::Av1 => 0.55,
         }
     }
 }
@@ -68,7 +73,7 @@ pub fn codecs() -> Vec<Codec> {
         if MFStartup(MF_VERSION, MFSTARTUP_FULL).is_err() {
             return vec![Codec::H264];
         }
-        let found = [Codec::H264, Codec::Hevc].into_iter().filter(|codec| candidates(*codec).is_ok_and(|list| !list.is_empty())).collect();
+        let found = [Codec::H264, Codec::Hevc, Codec::Av1].into_iter().filter(|codec| candidates(*codec).is_ok_and(|list| !list.is_empty())).collect();
         let _ = MFShutdown();
         found
     }
@@ -177,6 +182,8 @@ impl Encoder {
             match codec {
                 Codec::H264 => output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?,
                 Codec::Hevc => output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?,
+                // Its one 8-bit profile is what an encoder gives unasked.
+                Codec::Av1 => {}
             }
             transform.SetOutputType(0, &output, 0)?;
             transform.SetInputType(0, &video_type(MFVideoFormat_NV12, size, fps)?, 0)?;
@@ -344,6 +351,10 @@ impl Core {
 
     /// The parameter sets, from the encoder if it says, else cut out of a keyframe.
     fn find_header(&self, keyframe: &[u8]) -> Vec<u8> {
+        // For AV1 the keyframe itself is the one place every encoder puts it.
+        if self.codec == Codec::Av1 {
+            return parameter_sets(keyframe, self.codec);
+        }
         unsafe {
             if let Ok(kind) = self.transform.GetOutputCurrentType(0) {
                 if let Ok(size) = kind.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
@@ -386,12 +397,47 @@ fn listen(core: Arc<Core>, events: Events, packets: Sender<Packet>) {
         }
     }
 }
+/// The pieces (OBUs) of an AV1 picture, each with its type: 1 is the sequence
+/// header, 2 the "temporal delimiter" that starts every picture, 6 a frame.
+pub fn obus(mut data: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let first = *data.first()?;
+        let (kind, extended, sized) = (first >> 3 & 0xF, first >> 2 & 1, first >> 1 & 1);
+        let mut at = 1 + extended as usize;
+        // Without a size of its own, an OBU runs to the end.
+        let mut length = data.len().saturating_sub(at);
+        if sized == 1 {
+            // The size is written seven bits to a byte, lowest first.
+            let (mut value, mut shift) = (0usize, 0);
+            loop {
+                let byte = *data.get(at)?;
+                at += 1;
+                value |= ((byte & 0x7F) as usize) << shift;
+                shift += 7;
+                if byte & 0x80 == 0 || shift > 28 {
+                    break;
+                }
+            }
+            length = value;
+        }
+        let (whole, rest) = data.split_at((at + length).min(data.len()));
+        data = rest;
+        Some((kind, whole))
+    })
+}
 /// The parameter sets of an Annex B stream, start codes kept: SPS and PPS (types
 /// 7 and 8) for H.264; VPS, SPS and PPS (32 to 34) for HEVC.
+///
+/// AV1 has no start codes: its one parameter set is the "sequence header", an
+/// OBU of type 1, returned whole.
 pub fn parameter_sets(stream: &[u8], codec: Codec) -> Vec<u8> {
+    if codec == Codec::Av1 {
+        return obus(stream).find(|(kind, _)| *kind == 1).map_or(Vec::new(), |(_, header)| header.to_vec());
+    }
     let wanted = |first: u8| match codec {
         Codec::H264 => matches!(first & 0x1F, 7 | 8),
         Codec::Hevc => matches!(first >> 1 & 0x3F, 32..=34),
+        Codec::Av1 => false,
     };
     let starts: Vec<usize> = stream.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
     let mut found = Vec::new();

@@ -18,7 +18,7 @@ pub struct Info {
     pub size: (u32, u32),
     /// Zero for a picture.
     pub fps: f32,
-    /// "H.264", "HEVC", "PNG", "JPEG", or empty when unknown.
+    /// "H.264", "HEVC", "AV1", "PNG", "JPEG", or empty when unknown.
     pub codec: String,
     pub audio_tracks: u32,
 }
@@ -81,7 +81,7 @@ unsafe fn video(file: &Path) -> Option<Info> {
                     info.size = shown_size(&kind);
                     info.fps = (rate >> 32) as f32 / (rate as u32).max(1) as f32;
                     let format = kind.GetGUID(&MF_MT_SUBTYPE).ok()?;
-                    info.codec = if format == MFVideoFormat_HEVC { "HEVC" } else if format == MFVideoFormat_H264 { "H.264" } else { "" }.to_owned();
+                    info.codec = if format == MFVideoFormat_HEVC { "HEVC" } else if format == MFVideoFormat_H264 { "H.264" } else if format == MFVideoFormat_AV1 { "AV1" } else { "" }.to_owned();
                 }
             }
             Some(info)

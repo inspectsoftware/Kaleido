@@ -54,6 +54,7 @@ pub struct Fmp4 {
     /// the video has got.
     length_at: u64,
     end: i64,
+    codec: Codec,
 }
 
 impl Fmp4 {
@@ -89,7 +90,7 @@ impl Fmp4 {
         });
         let mut file = File::create(path)?;
         file.write_all(&head)?;
-        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, end: 0 })
+        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, end: 0, codec: video.codec })
     }
 
     /// Adds a packet. Packets before the first video keyframe are skipped: a file
@@ -109,6 +110,8 @@ impl Fmp4 {
             self.piece_start = pts;
         }
         let (slot, data) = match packet.track {
+            // An AV1 picture goes in as it is, less the delimiter that only a bare stream needs.
+            Track::Video if self.codec == Codec::Av1 => (0, crate::encode::obus(&packet.data).filter(|(kind, _)| *kind != 2).flat_map(|(_, obu)| obu.iter().copied()).collect()),
             Track::Video => {
                 // In MP4 each unit carries its length instead of a start code.
                 let lengths: Vec<u8> = units(&packet.data).flat_map(|unit| (unit.len() as u32).to_be_bytes().into_iter().chain(unit.iter().copied())).collect();
@@ -289,7 +292,11 @@ fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>) {
 }
 
 fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
-    let name = if video.codec == Codec::Hevc { b"hvc1" } else { b"avc1" };
+    let name = match video.codec {
+        Codec::H264 => b"avc1",
+        Codec::Hevc => b"hvc1",
+        Codec::Av1 => b"av01",
+    };
     boxed(b, name, |b| {
         b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
         b.extend_from_slice(&[0; 16]);
@@ -317,6 +324,10 @@ fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
                     b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
                     b.extend_from_slice(unit);
                 }
+            }),
+            Codec::Av1 => boxed(b, b"av1C", |b| {
+                b.extend_from_slice(&av1_summary(&video.header));
+                b.extend_from_slice(&video.header);
             }),
             Codec::Hevc => boxed(b, b"hvcC", |b| {
                 // Profile, tier and level: twelve bytes that sit right after the
@@ -359,6 +370,56 @@ fn sound_entry(b: &mut Vec<u8>) {
     });
 }
 
+/// The four bytes that open an `av1C` box, read from the sequence header: a
+/// marker and version, the profile and level, then tier, bit depth and chroma
+/// layout. What Glassview encodes is always 8 bits and 4:2:0.
+fn av1_summary(sequence_header: &[u8]) -> [u8; 4] {
+    // The header's own first byte or two, then its size, come before its bits.
+    let skip = sequence_header.first().map_or(0, |first| 1 + (first >> 2 & 1) as usize + if first >> 1 & 1 == 1 { sequence_header.iter().skip(1 + (first >> 2 & 1) as usize).take_while(|byte| *byte & 0x80 != 0).count() + 1 } else { 0 });
+    let bits = sequence_header.get(skip..).unwrap_or_default();
+    let mut at = 0;
+    let mut take = |count: usize| {
+        let mut value = 0u32;
+        for _ in 0..count {
+            let bit = bits.get(at / 8).map_or(0, |byte| byte >> (7 - at % 8) & 1);
+            value = value << 1 | bit as u32;
+            at += 1;
+        }
+        value
+    };
+    let profile = take(3);
+    let (_still, reduced) = (take(1), take(1));
+    let (level, tier) = if reduced == 1 {
+        (take(5), 0)
+    } else {
+        // Timing, if the encoder wrote any, sits before the level and has to be stepped over.
+        if take(1) == 1 {
+            take(32);
+            take(32);
+            if take(1) == 1 {
+                // A number written as that many zeros, a one, then that many bits.
+                let mut zeros = 0;
+                while zeros < 32 && take(1) == 0 {
+                    zeros += 1;
+                }
+                take(zeros);
+            }
+            if take(1) == 1 {
+                take(5);
+                take(32);
+                take(10);
+            }
+        }
+        // "Display delay given", how many operating points, the first one's layers.
+        take(1);
+        take(5);
+        take(12);
+        let level = take(5);
+        (level, if level > 7 { take(1) } else { 0 })
+    };
+    [0x81, (profile << 5 | level) as u8, (tier << 7) as u8 | 0x0C, 0]
+}
+
 /// The units of an Annex B stream, without their start codes.
 fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     let starts: Vec<usize> = stream.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
@@ -371,7 +432,7 @@ fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
 
 /// What kind of unit this is: the type number of its codec.
 fn unit_kind(unit: &[u8], codec: Codec) -> u8 {
-    if codec == Codec::Hevc { unit[0] >> 1 & 0x3F } else { unit[0] & 0x1F }
+    if codec == Codec::H264 { unit[0] & 0x1F } else { unit[0] >> 1 & 0x3F }
 }
 
 /// A unit's bytes with the escape bytes taken out. Inside a unit, 00 00 03
@@ -433,6 +494,33 @@ mod tests {
         // The header says how long the film is: 35 frames of a tenth of a second.
         let mehd = bytes.windows(4).position(|w| w == b"mehd").unwrap();
         assert_eq!(u64::from_be_bytes(bytes[mehd + 8..mehd + 16].try_into().unwrap()), 3500);
+    }
+
+    #[test]
+    fn an_av1_picture_is_stored_without_its_delimiter_and_described_from_its_header() {
+        // A delimiter (type 2, no content), a sequence header (type 1, 4 bytes:
+        // profile 0, one operating point, level 8) and a frame (type 6, 3 bytes).
+        let header = [0x0A, 4, 0, 0, 0, 0x40];
+        let picture: Vec<u8> = [&[0x12, 0][..], &header, &[0x32, 3, 7, 8, 9]].concat();
+        let kinds: Vec<(u8, usize)> = crate::encode::obus(&picture).map(|(kind, whole)| (kind, whole.len())).collect();
+        assert_eq!(kinds, [(2, 2), (1, 6), (6, 5)]);
+        assert_eq!(crate::encode::parameter_sets(&picture, Codec::Av1), header);
+        assert_eq!(av1_summary(&header), [0x81, 0x08, 0x0C, 0]);
+
+        let path = std::env::temp_dir().join(format!("glassview-av1-test-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::Av1, size: (1280, 720), header: header.to_vec() };
+        let mut file = Fmp4::create(&path, &video, 0).unwrap();
+        file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: picture.into() }).unwrap();
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        // The description: "av01", then "av1C" with the summary and the header itself.
+        let config = bytes.windows(4).position(|w| w == b"av1C").unwrap();
+        assert!(bytes.windows(4).any(|w| w == b"av01"));
+        assert_eq!(&bytes[config + 4..config + 14], &[0x81, 0x08, 0x0C, 0, 0x0A, 4, 0, 0, 0, 0x40]);
+        // The sample: the header and the frame, and no delimiter.
+        let data = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+        assert_eq!(&bytes[data + 4..data + 15], &[0x0A, 4, 0, 0, 0, 0x40, 0x32, 3, 7, 8, 9]);
     }
 
     #[test]

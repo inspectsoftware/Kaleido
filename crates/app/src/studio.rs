@@ -245,7 +245,7 @@ fn encoder(name: &str) -> String {
         return "Idle".to_owned();
     }
     let maker = [("NVIDIA", "NVENC"), ("AMD", "AMD"), ("Intel", "Quick Sync")].into_iter().find(|(word, _)| name.contains(word)).map_or("", |(_, short)| short);
-    let codec = if name.contains("HEVC") || name.contains("265") { "HEVC" } else { "H.264" };
+    let codec = if name.contains("AV1") { "AV1" } else if name.contains("HEVC") || name.contains("265") { "HEVC" } else { "H.264" };
     format!("{maker} {codec}").trim().to_owned()
 }
 

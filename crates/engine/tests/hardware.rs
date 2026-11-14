@@ -15,7 +15,11 @@ use std::{
 
 /// The codec under test: H.264 unless `GLASSVIEW_CODEC` says `hevc`.
 fn codec() -> Codec {
-    if std::env::var("GLASSVIEW_CODEC").as_deref() == Ok("hevc") { Codec::Hevc } else { Codec::H264 }
+    match std::env::var("GLASSVIEW_CODEC").as_deref() {
+        Ok("hevc") => Codec::Hevc,
+        Ok("av1") => Codec::Av1,
+        _ => Codec::H264,
+    }
 }
 
 /// Lets the engine run for `time` the way a window would: asking for the preview
@@ -484,8 +488,9 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
 
     // Trim both kinds of file: the recording is fragmented, the clip is not.
     let whole = glassview_engine::probe(&recording).unwrap();
-    for (source, from, to) in [(&recording, 2.5, 5.0), (&clip, 1.0, 3.0f32)] {
-        let cut = source.with_file_name(format!("{} trim.mp4", source.file_stem().unwrap().to_string_lossy()));
+    // And parts that start inside the first two seconds, before the second keyframe.
+    for (n, (source, from, to)) in [(&recording, 2.5, 5.0), (&recording, 0.5, 1.5), (&clip, 1.0, 3.0f32)].into_iter().enumerate() {
+        let cut = source.with_file_name(format!("{} trim {n}.mp4", source.file_stem().unwrap().to_string_lossy()));
         glassview_engine::trim(source, Duration::from_secs_f32(from), Duration::from_secs_f32(to), &cut).expect("the copy failed");
         let part = glassview_engine::probe(&cut).expect("the copy cannot be read back");
         println!("trimmed {from} to {to} s: {part:?}");
@@ -505,7 +510,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
                 }
                 assert!(viewer.frame(part.length).is_some(), "at the very end, the last picture should stand");
             }
-            None => assert_eq!(codec(), Codec::Hevc, "an H.264 file could not be opened for viewing"),
+            None => assert_ne!(codec(), Codec::H264, "an H.264 file could not be opened for viewing"),
         }
     }
     // A whole file reads through to its end. One cut off in the middle of its data is told apart.

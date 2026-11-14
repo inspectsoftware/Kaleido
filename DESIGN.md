@@ -78,11 +78,11 @@ holds up capture.
 |---|---|---|
 | Capture | `capture.rs` | A display, with Desktop Duplication: the device is created on the GPU that drives the display. Or one window, with Windows Graphics Capture. Both end in the same texture, so nothing after capture knows which it is. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. It can take just a part of the source, which is how a part of a display is captured: capture itself still takes the whole display. |
-| Video encoder | `encode.rs` | Media Foundation hardware H.264 or HEVC. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
+| Video encoder | `encode.rs` | Media Foundation hardware H.264, HEVC or AV1. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
 | Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
 | Microphone treatment | `voice.rs` | Talk key, delay, noise gate, compressor, limiter: plain arithmetic on samples, unit tested. Runs in the sound thread on the microphone alone, before the mix. |
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
-| Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. |
+| Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. It also writes AV1 clips and the trimmed copies of HEVC and AV1 files. |
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
 | Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. |
@@ -108,7 +108,7 @@ brings the first one's window up. `GLASSVIEW_DATA=<folder>` moves its settings a
 default output there, which is how test runs stay out of the user's own files.
 
 **Every control in the window works.** A setting that is not implemented yet is not
-shown. Waiting for their feature: AV1, HDR, presets.
+shown. Waiting for their feature: HDR, presets.
 
 The mark on screen (`mark.rs`) is a small window of the background thread's: above
 everything, let through for clicks, and kept out of capture by Windows
@@ -230,8 +230,11 @@ Not built: playing with sound inside the window, batch export.
 - A part of a display is a fixed rectangle of that display: it does not follow a
   window that moves.
 - Rotated (portrait) displays and HDR are not handled.
-- AV1: the hardware encoder is there on some GPUs, but neither file writer can hold
-  AV1 yet, so it is not offered.
+- AV1 clips are written by our own writer, in pieces like a recording, because
+  Windows' writer cannot hold AV1. Trimmed copies of HEVC and AV1 files are too:
+  given HEVC as a reader hands it out, Windows' writer makes a file with no picture.
+- The hardware tests run with H.264 unless `GLASSVIEW_CODEC` says `hevc` or `av1`;
+  a release runs them with H.264 only.
 - A recording's pieces reach the file through Windows' cache. A crash of Glassview
   loses at most the last second; a power cut can lose the few seconds not yet on disk.
 - A trimmed copy does not carry the original's bookmarks, and its thumbnail is the

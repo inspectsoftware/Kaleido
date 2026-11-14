@@ -1,7 +1,8 @@
 //! Reads saved videos back: a picture at a time for the trim view, and the
 //! packets themselves for a trimmed copy.
 use crate::{
-    encode::bytes,
+    encode::{Codec, bytes, parameter_sets},
+    fmp4::{Fmp4, VideoFormat},
     mux::Mux,
     probe::shown_size,
     replay::{Packet, SECOND, Track},
@@ -187,11 +188,45 @@ unsafe fn copy(source: &Path, from: i64, to: i64, into: &Path) -> Result<()> {
         if first.is_none() || start >= to {
             return Err(Error::from(MF_E_END_OF_STREAM));
         }
-        // A millisecond past it: asked for the keyframe's own time, a reader may
-        // round down to the keyframe before. What still comes too early is skipped.
-        seek(&reader, start + SECOND / 1000)?;
+        // Go back to that keyframe. Asked for its own time, a reader may round down
+        // to the keyframe before, so a millisecond past it is tried first (what
+        // comes too early is skipped below). But in a file written in pieces, a
+        // millisecond past the very first picture is answered with "the end": then
+        // the keyframe's own time, and last the beginning of the file.
+        let mut found = false;
+        for target in [start + SECOND / 1000, start, 0] {
+            seek(&reader, target)?;
+            let (mut flags, mut time, mut sample) = (0, 0, None);
+            reader.ReadSample(picture, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample))?;
+            if sample.is_some() && time <= start {
+                seek(&reader, target)?;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(Error::from(MF_E_END_OF_STREAM));
+        }
 
-        let mut mux = Mux::create(into, &video, &audio)?;
+        // H.264 goes through Windows' writer. It cannot hold AV1 at all, and given
+        // HEVC as a reader hands it out it writes a file without the picture: those
+        // two are written by our own writer. It needs the video's header, which is
+        // in the format's description or, failing that, in the keyframe just read.
+        let kind = video.GetGUID(&MF_MT_SUBTYPE)?;
+        let codec = if kind == MFVideoFormat_AV1 { Some(Codec::Av1) } else if kind == MFVideoFormat_HEVC { Some(Codec::Hevc) } else { None };
+        let (mut windows, mut own) = (None, None);
+        match codec {
+            Some(codec) => {
+                let mut described = vec![0u8; video.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).unwrap_or(0) as usize];
+                let described = (codec == Codec::Hevc && !described.is_empty() && video.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut described, None).is_ok()).then_some(described);
+                let header = described.map(|described| parameter_sets(&described, codec)).filter(|sets| !sets.is_empty()).map_or_else(|| bytes(first.as_ref().unwrap()).map(|keyframe| parameter_sets(&keyframe, codec)), Ok)?;
+                if header.is_empty() {
+                    return Err(Error::from(MF_E_INVALIDMEDIATYPE));
+                }
+                own = Some(Fmp4::create(into, &VideoFormat { codec, size: shown_size(&video), header }, audio.len())?);
+            }
+            None => windows = Some(Mux::create(into, &video, &audio)?),
+        }
         // Always read on in the track that is furthest behind, so the tracks
         // reach the new file side by side. `None`: that track is done.
         let mut reached: Vec<Option<i64>> = vec![Some(i64::MIN); streams.len()];
@@ -202,7 +237,12 @@ unsafe fn copy(source: &Path, from: i64, to: i64, into: &Path) -> Result<()> {
                 Some(_) if time < start => reached[next] = Some(time),
                 Some(sample) if time < to => {
                     let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-                    mux.write(&Packet { track: streams[next].1, pts: time, duration: sample.GetSampleDuration().unwrap_or(0), key, data: bytes(&sample)?.into() })?;
+                    let packet = Packet { track: streams[next].1, pts: time, duration: sample.GetSampleDuration().unwrap_or(0), key, data: bytes(&sample)?.into() };
+                    match (&mut windows, &mut own) {
+                        (Some(mux), _) => mux.write(&packet)?,
+                        (None, Some(file)) => file.write(&packet)?,
+                        (None, None) => {}
+                    }
                     reached[next] = Some(time);
                 }
                 // A gap in the stream, not its end.
@@ -210,7 +250,11 @@ unsafe fn copy(source: &Path, from: i64, to: i64, into: &Path) -> Result<()> {
                 _ => reached[next] = None,
             }
         }
-        mux.finish()
+        match (windows, own) {
+            (Some(mux), _) => mux.finish(),
+            (None, Some(file)) => Ok(file.finish()?),
+            (None, None) => Ok(()),
+        }
     }
 }
 
@@ -240,7 +284,12 @@ pub fn verify(file: &Path) -> std::result::Result<(u64, Duration), Duration> {
                     (pictures, reached) = (pictures + 1, at);
                 }
             } else if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                return if pictures > 0 { Ok((pictures, time(reached))) } else { Err(Duration::ZERO) };
+                // A file written in pieces reads cleanly up to wherever it was cut
+                // off. If it says how long it is, the last picture must be near
+                // that; one that never got to say (a recording a crash ended) is
+                // whole as far as it goes.
+                let says = reader.GetPresentationAttribute(MF_SOURCE_READER_MEDIASOURCE.0 as u32, &MF_PD_DURATION).map_or(0, |length| length.Anonymous.Anonymous.Anonymous.uhVal as i64);
+                return if pictures > 0 && reached + 15 * SECOND / 10 >= says { Ok((pictures, time(reached))) } else { Err(time(reached)) };
             }
         }
     }
