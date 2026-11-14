@@ -63,6 +63,10 @@ pub struct Shared {
     /// Recording by itself: off, for games, or for the listed programs.
     pub auto: Arc<AtomicUsize>,
     pub auto_list: Arc<Mutex<Vec<String>>>,
+    /// The mark on screen: when it shows (0 never, 1 while recording, 2 also
+    /// while instant replay is armed), and in which corner.
+    pub mark: Arc<AtomicUsize>,
+    pub mark_corner: Arc<AtomicUsize>,
 }
 
 /// If Glassview is already running, asks it to show its window and returns true.
@@ -104,6 +108,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         let mut registered: Vec<(String, Option<(u32, u32)>)> = Vec::new();
         let mut auto = crate::auto::Auto::default();
         let mut looked = Instant::now();
+        let mut mark = crate::mark::Mark::new();
 
         let act = |action: usize| match action {
             1 => engine.send(Command::SaveClip { last: Duration::from_secs(shared.clip.load(Relaxed)) }),
@@ -129,6 +134,16 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     }
                 }
                 registered = wanted;
+            }
+            // The mark on screen follows the engine: the time is the recording's own.
+            if let Some(mark) = &mut mark {
+                let state = engine.snapshot();
+                let words = match (shared.mark.load(Relaxed), state.recording, state.replay) {
+                    (1 | 2, Some(time), _) => Some((format!("{} {}:{:02}", if state.paused { "PAUSED" } else { "REC" }, time.as_secs() / 60, time.as_secs() % 60), !state.paused)),
+                    (2, None, Some(_)) => Some(("REPLAY".to_owned(), false)),
+                    _ => None,
+                };
+                mark.set(words.as_ref().map(|(text, red)| (text.as_str(), *red)), shared.mark_corner.load(Relaxed));
             }
             // Once a second: should a recording start or stop by itself?
             if looked.elapsed() >= Duration::from_secs(1) {

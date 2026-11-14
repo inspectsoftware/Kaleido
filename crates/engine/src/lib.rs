@@ -34,7 +34,7 @@ pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, codecs};
 pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
-pub use reader::{Viewer, trim};
+pub use reader::{Viewer, trim, verify};
 pub use voice::Voice;
 
 use std::{

@@ -39,6 +39,8 @@ pub enum Ask {
     Frame(PathBuf, Duration),
     /// Save the part of a video between two moments as a new file beside it.
     Trim(PathBuf, Duration, Duration),
+    /// Read a video through, to see that it is whole.
+    Verify(PathBuf),
     /// The trim view has closed: let go of its file.
     Close,
 }
@@ -102,8 +104,9 @@ impl Item {
     }
 
     /// Everything the search box looks through, in small letters: the name, the
-    /// program, the day, the kind, and what the file holds ("1080p", "60 fps", "hevc").
-    fn words(&self, info: Option<&Info>) -> String {
+    /// program, the day, the kind, what the file holds ("1080p", "60 fps", "hevc")
+    /// and the tags the user gave it.
+    fn words(&self, info: Option<&Info>, tags: &str) -> String {
         let (year, month, day, ..) = win::local(self.modified);
         let kind = match self.kind {
             FileKind::Clip => "clip",
@@ -114,7 +117,7 @@ impl Item {
             let rate = if info.fps > 0.0 { format!("{0:.0} fps {0:.0}fps", info.fps) } else { String::new() };
             format!("{}p {}x{} {rate} {} {}", info.size.1, info.size.0, info.size.1, info.codec, info.codec.replace('.', ""))
         });
-        format!("{} {} {year:04}-{month:02}-{day:02} {kind} {held}", self.name, self.app).to_lowercase()
+        format!("{} {} {year:04}-{month:02}-{day:02} {kind} {held} {tags}", self.name, self.app).to_lowercase()
     }
 }
 
@@ -175,6 +178,9 @@ pub struct State {
     /// The file whose details the library shows.
     pub selected: Option<PathBuf>,
     pub favorites: BTreeSet<PathBuf>,
+    /// The user's own words for a file, as typed. Searching finds them, so a tag
+    /// shared by several files is a collection.
+    pub tags: HashMap<PathBuf, String>,
     pub details: HashMap<PathBuf, Detail>,
     pub trim: Option<Trim>,
     /// Where the engine keeps each file's thumbnail and bookmarks. `None`, as in tests: it keeps none.
@@ -213,6 +219,7 @@ impl State {
             length: 0,
             selected: None,
             favorites: BTreeSet::new(),
+            tags: HashMap::new(),
             details: HashMap::new(),
             trim: None,
             thumbs: None,
@@ -407,7 +414,7 @@ impl State {
     /// Drops what Glassview keeps about a file that has been deleted: its
     /// favorite mark and its thumbnail.
     pub fn forget(&mut self, path: &Path) {
-        self.changed |= self.favorites.remove(path);
+        self.changed |= self.favorites.remove(path) | self.tags.remove(path).is_some();
         if let Some(thumbs) = &self.thumbs {
             glassview_engine::forget(thumbs, path);
         }
@@ -470,7 +477,7 @@ impl State {
                 _ => seconds.is_some_and(|s| s >= 300.0),
             };
             kind && length && (words.is_empty() || {
-                let text = item.words(info);
+                let text = item.words(info, self.tags.get(&item.path).map_or("", String::as_str));
                 words.iter().all(|word| text.contains(word))
             })
         };
@@ -523,6 +530,8 @@ impl State {
         // After the numbers, so that these are the lines that count for their keys.
         lines.extend(self.words.iter().chain(&self.keys).map(|(key, text)| format!("{key}={text}")));
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
+        // A path cannot hold a "|", so it parts the path from its tags.
+        lines.extend(self.tags.iter().filter(|(_, tags)| !tags.trim().is_empty()).map(|(path, tags)| format!("tags={}|{}", path.display(), tags.trim())));
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -548,6 +557,11 @@ impl State {
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
 
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
+                "tags" => {
+                    if let Some((path, tags)) = value.split_once('|') {
+                        self.tags.insert(PathBuf::from(path), tags.to_owned());
+                    }
+                }
                 _ => {
                     // Only known settings, and only values the control can show.
                     let known = settings::items().find(|item| item.key == key);
@@ -625,6 +639,8 @@ mod tests {
         state.words.insert("apps.music", "Spotify.exe, VLC ".into());
         state.keys.insert("key.clip", "Ctrl + Shift + F10".into());
         state.favor(Path::new("C:\\Clips\\Best = ever.mp4"));
+        state.tags.insert(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".into());
+        state.tags.insert(PathBuf::from("C:\\Clips\\Untagged.mp4"), "  ".into());
         state.save(&file);
 
         let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
@@ -641,6 +657,7 @@ mod tests {
         assert_eq!(loaded.settings().voice.key, Some((0x14, true)), "Caps Lock mutes while held");
         assert_eq!(loaded.settings().bitrate, Some(16_000_000));
         assert_eq!(loaded.favorites, state.favorites);
+        assert_eq!(loaded.tags, HashMap::from([(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".to_owned())]), "empty tags are not kept");
         assert_eq!(loaded.settings().app_tracks[1].apps, ["spotify", "vlc"]);
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
         assert_eq!(loaded.hotkeys()[1].0, "Alt + F9", "a hotkey that was not changed keeps its default");
@@ -724,6 +741,11 @@ mod tests {
         state.details.insert(clip.path.clone(), Detail { stamp: (clip.modified, clip.bytes), info: Some(read), marks: vec![4.0], thumb: None, thumb_asked: false, seen: 0.0 });
         assert_eq!(titles(&state), ["Starfall Clip"]);
         state.search = "60 fps".into();
+        assert_eq!(titles(&state), ["Starfall Clip"]);
+
+        // The user's own tags are searched too: files that share one are a collection.
+        state.tags.insert(clip.path.clone(), "Ace, tournament".into());
+        state.search = "tournament".into();
         assert_eq!(titles(&state), ["Starfall Clip"]);
 
         // The filters.

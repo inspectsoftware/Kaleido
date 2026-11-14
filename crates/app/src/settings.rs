@@ -109,6 +109,8 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ]),
         ("Glassview itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),
+            item("app.mark", "A mark on screen", "A small sign in a corner that Glassview is recording. It is seen but never recorded, and clicks go through it. Not shown over games that take the whole screen for themselves", Ctl::Seg(&["Never", "While recording", "Also for replay"]), 1),
+            item("app.mark.at", "Its corner", "", Ctl::Drop(&["Top left", "Top right", "Bottom left", "Bottom right"]), 1),
             item("app.startup", "Start with Windows", "Starts in the tray, so replay is armed before you think of it", Ctl::Toggle, 0),
         ]),
     ]),

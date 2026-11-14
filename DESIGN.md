@@ -110,6 +110,11 @@ default output there, which is how test runs stay out of the user's own files.
 **Every control in the window works.** A setting that is not implemented yet is not
 shown. Waiting for their feature: AV1, HDR, presets.
 
+The mark on screen (`mark.rs`) is a small window of the background thread's: above
+everything, let through for clicks, and kept out of capture by Windows
+(`WDA_EXCLUDEFROMCAPTURE`, Windows 10 version 2004 and later; on an older Windows
+no mark is shown, because it would be recorded).
+
 Hotkeys are the user's: a click on one, then the new keys (`hotkey.rs` turns them
 into text and into what Windows registers). While one waits for its keys, none is
 registered, so the keys reach the window. A recording can start by itself
@@ -142,7 +147,10 @@ are lines in the settings file.
   as times in the file: with the running recording, and with each clip that
   reaches back to them.
 
-Not built: tags, playing with sound inside the window, batch export.
+- Tags are the user's own words for a file, kept in the settings file and searched
+  with everything else. `verify` reads a video through without decoding it.
+
+Not built: playing with sound inside the window, batch export.
 
 ## Testing
 

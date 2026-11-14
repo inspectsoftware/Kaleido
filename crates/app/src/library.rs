@@ -27,6 +27,8 @@ pub enum Found {
     Frame(Option<Picture>),
     /// The trimmed copy, or why there is none, in words for the user.
     Trimmed(Result<PathBuf, String>),
+    /// The file read through: its pictures and the time of the last. Or the time at which reading stopped.
+    Verified(Result<(u64, Duration), Duration>),
 }
 
 /// Asks go in; what was found comes out, with the file it is about.
@@ -82,6 +84,7 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                     }
                     (path, Found::Trimmed(done.map(|()| copy)))
                 }
+                Ask::Verify(path) => (path.clone(), Found::Verified(glassview_engine::verify(&path))),
                 Ask::Close => {
                     viewer = None;
                     continue;
@@ -133,6 +136,8 @@ pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
                 s.scan();
                 s.selected = Some(copy);
             }
+            Found::Verified(Ok((pictures, last))) => s.say(format!("The file is whole: {pictures} pictures, {} long", mmss(last.as_secs() as u32)), false),
+            Found::Verified(Err(at)) => s.say(format!("The file is damaged: it cannot be read past {}", mmss(at.as_secs() as u32)), true),
             Found::Trimmed(Err(why)) => {
                 s.say(why, true);
                 if let Some(trim) = &mut s.trim {
@@ -427,6 +432,17 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
         y += 22.0;
     }
 
+    // The user's own words for the file. Searching finds them.
+    let well = Rect::from_min_size(pos2(inner.left(), y + 8.0), vec2(inner.width(), 34.0));
+    card(ui, well, SUNK);
+    let field = well.shrink2(vec2(12.0, 0.0));
+    let mut line = ui.new_child(UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
+    line.visuals_mut().selection.bg_fill = RAISED;
+    let typed = line.add(TextEdit::singleline(s.tags.entry(item.path.clone()).or_default()).hint_text("Tags: your own words, to search for").frame(Frame::NONE).desired_width(field.width()).font(f(13.5)).text_color(TEXT));
+    if typed.lost_focus() {
+        s.changed = true;
+    }
+    y = well.bottom();
     let mut row = Row(Rect::from_min_size(pos2(inner.left(), y + 10.0), vec2(inner.width(), 34.0)));
     let play = if item.kind == FileKind::Screenshot { "Open" } else { "Play" };
     if button(ui, row.left(button_w(ui, ico::PLAY, play, false)), "play", ico::PLAY, play, false, Kind::Plain).clicked() {
@@ -438,6 +454,10 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     if trimmable && button(ui, row.left(button_w(ui, ico::CUT, "Trim", false)), "trim", ico::CUT, "Trim", false, Kind::Plain).clicked() {
         s.end_trim();
         s.start_trim(&item.path);
+    }
+    if item.kind != FileKind::Screenshot && icon_button(ui, row.right(34.0), "verify", ico::CHECK).on_hover_text("Check that the file is whole").clicked() {
+        s.say("Reading the file through", false);
+        s.actions.push(Action::Ask(Ask::Verify(item.path.clone())));
     }
     if icon_button(ui, row.right(34.0), "reveal", ico::FOLDER).on_hover_text("Show in folder").clicked() {
         s.actions.push(Action::Reveal(item.path.clone()));

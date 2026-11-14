@@ -49,6 +49,7 @@ pub mod ico {
     pub const DELETE: &str = "\u{E74D}";
     pub const CUT: &str = "\u{E8C6}";
     pub const FLAG: &str = "\u{E7C1}";
+    pub const CHECK: &str = "\u{E73E}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }

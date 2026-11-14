@@ -213,3 +213,35 @@ unsafe fn copy(source: &Path, from: i64, to: i64, into: &Path) -> Result<()> {
         mux.finish()
     }
 }
+
+/// Reads a video from its first packet to its last, every track, without
+/// decoding. `Ok` with the number of pictures and the time of the last one if it
+/// reads through; `Err` with the time reached if it stops being readable.
+pub fn verify(file: &Path) -> std::result::Result<(u64, Duration), Duration> {
+    media_foundation();
+    let time = |ticks: i64| Duration::from_nanos(ticks.max(0) as u64 * 100);
+    unsafe {
+        let Ok(reader) = MFCreateSourceReaderFromURL(&HSTRING::from(file.as_os_str()), None) else { return Err(Duration::ZERO) };
+        // Every track, not only the first of each kind.
+        let _ = reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, true);
+        let (mut pictures, mut reached) = (0, 0);
+        loop {
+            let (mut stream, mut flags, mut at, mut sample) = (0, 0, 0, None);
+            if reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut stream), Some(&mut flags), Some(&mut at), Some(&mut sample)).is_err() || flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+                return Err(time(reached));
+            }
+            if let Some(sample) = sample {
+                // A packet with nothing in it is damage too.
+                if sample.GetTotalLength().unwrap_or(0) == 0 {
+                    return Err(time(reached));
+                }
+                let video = reader.GetNativeMediaType(stream, 0).and_then(|kind| kind.GetGUID(&MF_MT_MAJOR_TYPE)).is_ok_and(|major| major == MFMediaType_Video);
+                if video {
+                    (pictures, reached) = (pictures + 1, at);
+                }
+            } else if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return if pictures > 0 { Ok((pictures, time(reached))) } else { Err(Duration::ZERO) };
+            }
+        }
+    }
+}

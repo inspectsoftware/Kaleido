@@ -95,7 +95,10 @@ wait until the engine is competitive.
 - [~] Automatic recording when a specific application launches: for programs the
       user lists, from the moment one comes to the front (not while it runs unseen)
 - [x] Recording countdown: off, 3 s or 5 s, for the Record button
-- [~] Recording status overlay: badges in the window only
+- [x] Recording status overlay: a mark in a corner of the screen with the recording's
+      time (or, if wanted, that replay is armed). It is seen but not recorded
+      (checked on a real display), clicks pass through it, and its corner is a
+      setting. A game that takes the whole screen for itself covers it
 - [x] Background recording: closing the window keeps Glassview in the tray with replay
       and hotkeys running; it can start with Windows, straight to the tray
 - [~] Automatic recovery after application crashes: Windows is asked to start
@@ -253,8 +256,9 @@ Users should not have to dig through Windows folders to find their clips.
 - [~] Filter by FPS: by typing `60 fps` in the search box
 - [~] Filter by codec: by typing `hevc` or `h264` in the search box
 - [x] Favorite clips
-- [ ] Tags
-- [ ] Collections
+- [x] Tags: the user's own words for a file, typed in its details and found by search
+- [~] Collections: a tag shared by several files, found by searching for it. No
+      list of collections
 - [x] Clip metadata: kind, program, date, size, length, picture size, frame rate,
       codec, audio tracks
 - [~] Video playback: picture by picture in the trim view; playing with sound opens
@@ -264,7 +268,8 @@ Users should not have to dig through Windows folders to find their clips.
       up to 2 s earlier
 - [x] Clip deletion: to the Recycle Bin
 - [ ] Batch export
-- [ ] File integrity verification
+- [x] File integrity verification: "check" reads a video through, every track, and
+      says whether it is whole or where it stops
 - [ ] Duplicate detection
 - [x] Disk space tracking: the library's total size and the drive's free space
 

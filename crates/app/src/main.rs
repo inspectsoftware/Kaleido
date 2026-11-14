@@ -15,6 +15,7 @@ mod background;
 mod hotkey;
 mod kit;
 mod library;
+mod mark;
 mod settings;
 mod state;
 mod studio;
@@ -82,6 +83,8 @@ impl App {
         *shared.keys.lock().unwrap() = state.hotkeys();
         shared.auto.store(state.get("rec.auto"), Relaxed);
         *shared.auto_list.lock().unwrap() = state.programs("apps.record");
+        shared.mark.store(state.get("app.mark"), Relaxed);
+        shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -205,6 +208,8 @@ impl App {
             *self.shared.keys.lock().unwrap() = state.hotkeys();
             self.shared.auto.store(state.get("rec.auto"), Relaxed);
             *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
+            self.shared.mark.store(state.get("app.mark"), Relaxed);
+            self.shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
             win::start_with_windows(state.get("app.startup") == 1);
             state.save(&self.settings_file);
         }

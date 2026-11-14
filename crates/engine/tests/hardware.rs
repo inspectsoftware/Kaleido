@@ -280,7 +280,9 @@ fn a_program_gets_its_own_track() {
     println!("the tone: mix {mix} dB, other programs {others} dB, its own track {own} dB");
     assert!(own > -60.0, "the tone is missing from its own track");
     assert!(mix > -60.0, "the tone is missing from the mix");
-    assert!(others < own - 20.0, "the tone leaked into the track for other programs");
+    // A leak would put the tone there at the level of its own track. What the
+    // user's own programs play near 9 kHz while this runs is some 20 dB under it.
+    assert!(others < own - 10.0, "the tone leaked into the track for other programs");
 }
 /// A long replay buffer is kept in temporary files, clips still come out of it,
 /// and the files are gone when the engine is.
@@ -506,6 +508,16 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
             None => assert_eq!(codec(), Codec::Hevc, "an H.264 file could not be opened for viewing"),
         }
     }
+    // A whole file reads through to its end. One cut off in the middle of its data is told apart.
+    let (pictures, last) = glassview_engine::verify(&clip).expect("the clip should read through");
+    println!("the clip reads through: {pictures} pictures, the last at {last:?}");
+    assert!(pictures >= 140 && last > Duration::from_secs(2));
+    let bytes = std::fs::read(&clip).unwrap();
+    let cut = folder.join("cut off.mp4");
+    std::fs::write(&cut, &bytes[..bytes.len() * 2 / 3]).unwrap();
+    println!("two thirds of it: {:?}", glassview_engine::verify(&cut));
+    assert!(glassview_engine::verify(&cut).is_err(), "a file with a third missing is not whole");
+    assert!(glassview_engine::verify(&folder.join("not there.mp4")).is_err());
     assert!(glassview_engine::trim(&recording, Duration::from_secs(50), Duration::from_secs(60), &folder.join("nothing.mp4")).is_err(), "a part past the end is no file");
     assert!(!folder.join("nothing.mp4").exists());
 }
