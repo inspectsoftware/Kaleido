@@ -15,6 +15,14 @@ The owner uses Glassview on this PC, installed, with real clips in `Videos\Glass
   `Videos\Glassview` is theirs.
 - Leave the installed copy alone: a test install or uninstall shares its AppId and
   would replace or remove it.
+- The owner is often at this PC while tests run: playing, moving the mouse, with
+  other builds going. Nothing a test does may show on their displays or touch their
+  mouse and keyboard. The hardware tests have their own ways round this: a stand-in
+  window nobody can see, `lose_desktop` and `pretend_click` in the engine.
+- A hardware test that fails once may only have met a busy PC. Look at the CPU
+  (another `rustc`?) and run it again before reading anything into it. The release
+  script runs the suite with H.264; run it with `GLASSVIEW_CODEC=hevc` and `av1` too
+  when a change touches encoding, the file writers or trimming.
 
 ## Every feature or bugfix ends with a new installer
 
