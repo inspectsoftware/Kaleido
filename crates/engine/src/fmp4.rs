@@ -313,22 +313,7 @@ fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
         b.extend_from_slice(&[0, 0x18, 0xFF, 0xFF]);
         let sets = |kind: u8| units(&video.header).filter(move |unit| unit_kind(unit, video.codec) == kind).collect::<Vec<_>>();
         match video.codec {
-            Codec::H264 => boxed(b, b"avcC", |b| {
-                let (sps, pps) = (sets(7), sets(8));
-                // Version 1, then profile, compatibility and level copied from the
-                // SPS, then "lengths are 4 bytes".
-                let profile = sps.first().map_or([0x64, 0, 0x28], |s| [s[1], s[2], s[3]]);
-                b.extend_from_slice(&[1, profile[0], profile[1], profile[2], 0xFF, 0xE0 | sps.len() as u8]);
-                for unit in &sps {
-                    b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
-                    b.extend_from_slice(unit);
-                }
-                b.push(pps.len() as u8);
-                for unit in &pps {
-                    b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
-                    b.extend_from_slice(unit);
-                }
-            }),
+            Codec::H264 => boxed(b, b"avcC", |b| b.extend_from_slice(&avc_config(&video.header))),
             Codec::Av1 => boxed(b, b"av1C", |b| {
                 b.extend_from_slice(&av1_summary(&video.header));
                 b.extend_from_slice(&video.header);
@@ -372,6 +357,27 @@ fn sound_entry(b: &mut Vec<u8>) {
             b.extend_from_slice(&[0x06, 1, 2]);
         });
     });
+}
+
+/// How to decode an H.264 stream, from its parameter sets: what MP4 keeps in its
+/// "avcC" box, and what a live stream sends before its first picture.
+pub(crate) fn avc_config(header: &[u8]) -> Vec<u8> {
+    let sets = |kind: u8| units(header).filter(move |unit| unit_kind(unit, Codec::H264) == kind).collect::<Vec<_>>();
+    let (sps, pps) = (sets(7), sets(8));
+    // Version 1, then profile, compatibility and level copied from the SPS, then
+    // "lengths are 4 bytes".
+    let profile = sps.first().map_or([0x64, 0, 0x28], |s| [s[1], s[2], s[3]]);
+    let mut b = vec![1, profile[0], profile[1], profile[2], 0xFF, 0xE0 | sps.len() as u8];
+    for unit in &sps {
+        b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
+        b.extend_from_slice(unit);
+    }
+    b.push(pps.len() as u8);
+    for unit in &pps {
+        b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
+        b.extend_from_slice(unit);
+    }
+    b
 }
 
 /// The four bytes that open an `av1C` box, read from the sequence header: a
@@ -425,7 +431,7 @@ fn av1_summary(sequence_header: &[u8]) -> [u8; 4] {
 }
 
 /// The units of an Annex B stream, without their start codes.
-fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     let starts: Vec<usize> = stream.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
     (0..starts.len()).filter_map(move |n| {
         let end = starts.get(n + 1).map_or(stream.len(), |&next| if next > 0 && stream[next - 1] == 0 { next - 1 } else { next });

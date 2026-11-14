@@ -14,6 +14,9 @@ pub enum Ctl {
     Key(&'static str),
     /// A list of program names typed with commas between, with its default.
     Words(&'static str),
+    /// A line of text, with what an empty field says; and one that shows as dots.
+    Text(&'static str),
+    Secret(&'static str),
     /// The output folder: shows the path, a click picks another.
     Folder,
 }
@@ -32,7 +35,7 @@ impl Item {
         match self.ctl {
             Ctl::Toggle => 2,
             Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
-            Ctl::Key(_) | Ctl::Words(_) | Ctl::Folder => 1,
+            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder => 1,
         }
     }
 }
@@ -106,6 +109,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
         ]),
     ]),
+    ("Stream", &[
+        ("", &[
+            item("stream.to", "Stream to", "What is sent is what is being recorded. Before going live, set the codec to H.264 and the bit rate to what the service takes (Twitch: 6 Mb/s) on the Video page", Ctl::Seg(&["Twitch", "YouTube", "Custom"]), 0),
+            item("stream.url", "Server", "For Custom only", Ctl::Text("rtmp://server/app"), 0),
+            item("stream.key", "Stream key", "From the service's dashboard. Whoever has it can stream as you. It is kept in Glassview's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
+        ]),
+    ]),
     ("Output", &[
         ("", &[
             item("out.folder", "Save to", "Recordings, clips and screenshots", Ctl::Folder, 0),
@@ -131,6 +141,7 @@ pub fn reset(s: &mut State, page: usize) {
         match it.ctl {
             Ctl::Key(default) => drop(s.keys.insert(it.key, default.to_owned())),
             Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
+            Ctl::Text(_) | Ctl::Secret(_) => drop(s.words.insert(it.key, String::new())),
             _ => {}
         }
         s.set(it.key, it.default);
@@ -195,7 +206,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
         Ctl::Key(_) => (kit::chip_w(ui, &keys), 26.0),
-        Ctl::Words(_) | Ctl::Folder => (avail, 36.0),
+        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder => (avail, 36.0),
     };
     // A control too wide to share the line goes under its title, as in the reference.
     let stacked = cw > avail * 0.5;
@@ -244,12 +255,17 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
             }
             None
         }
-        Ctl::Words(_) => {
+        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) => {
+            // What an empty field says; it also names the field for screen readers.
+            let hint = match it.ctl {
+                Ctl::Text(hint) | Ctl::Secret(hint) => hint.to_owned(),
+                _ => format!("{}: names with commas between", it.title),
+            };
             kit::card(ui, c, kit::SUNK);
             let field = c.shrink2(vec2(12.0, 0.0));
             let mut line = ui.new_child(UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
             line.visuals_mut().selection.bg_fill = kit::RAISED;
-            let typed = line.add(TextEdit::singleline(s.words.entry(it.key).or_default()).hint_text(format!("{}: names with commas between", it.title)).frame(Frame::NONE).desired_width(field.width()).font(kit::f(13.5)).text_color(kit::TEXT));
+            let typed = line.add(TextEdit::singleline(s.words.entry(it.key).or_default()).password(matches!(it.ctl, Ctl::Secret(_))).hint_text(hint).frame(Frame::NONE).desired_width(field.width()).font(kit::f(13.5)).text_color(kit::TEXT));
             // Taken over when the user leaves the field, not at every letter: a
             // change of tracks starts capture again.
             if typed.lost_focus() {

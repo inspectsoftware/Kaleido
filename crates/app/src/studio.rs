@@ -35,6 +35,17 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     if button(ui, row.right(button_w(ui, ico::DOT, &rec, false)), "record", ico::DOT, &rec, false, Kind::Plain).clicked() {
         s.actions.push(Action::Record);
     }
+    // Going live is offered once there is a stream key (the Stream page).
+    if s.snap.streaming.is_some() || s.stream_to().is_some() {
+        let live = match s.snap.streaming {
+            Some(time) => format!("End stream {}", mmss(time.as_secs() as u32)),
+            None => "Go live".to_owned(),
+        };
+        let glyph = if s.snap.streaming.is_some() { ico::DOT } else { "" };
+        if button(ui, row.right(button_w(ui, glyph, &live, false)), "live", glyph, &live, false, Kind::Plain).clicked() {
+            s.actions.push(Action::Stream);
+        }
+    }
     if s.snap.recording.is_some() {
         let glyph = if s.snap.paused { ico::PLAY } else { ico::PAUSE };
         let hint = if s.snap.paused { "Go on recording" } else { "Pause the recording" };
@@ -153,7 +164,13 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
     }
     if let Some(time) = s.snap.recording {
         let word = if s.snap.paused { "PAUSED" } else { "REC" };
-        badge(ui, pos2(x, view.top() + 10.0), if s.snap.paused { DIM } else { ACCENT }, &format!("{word} {}", mmss(time.as_secs() as u32)));
+        x += badge(ui, pos2(x, view.top() + 10.0), if s.snap.paused { DIM } else { ACCENT }, &format!("{word} {}", mmss(time.as_secs() as u32))) + GAP;
+    }
+    // Live only once the service is taking the stream; until then, and while a
+    // lost connection is being made again, it says so.
+    if let Some(time) = s.snap.streaming {
+        let words = if s.snap.stream_live { format!("LIVE {}", mmss(time.as_secs() as u32)) } else { "CONNECTING TO THE STREAM".to_owned() };
+        badge(ui, pos2(x, view.top() + 10.0), if s.snap.stream_live { ACCENT } else { DIM }, &words);
     }
     if s.snap.frozen {
         badge(ui, pos2(view.left() + 10.0, view.top() + 40.0), ACCENT, "WINDOWS IS HIDING THE SCREEN");
@@ -291,7 +308,11 @@ fn instruments(ui: &Ui, r: Rect, s: &mut State) {
         ("Dropped", snap.dropped.to_string()),
         (if snap.replay_on_disk { "Replay, disk" } else { "Replay, RAM" }, snap.replay.map_or("Off".into(), |(_, bytes)| format!("{} MB", bytes >> 20))),
         ("Kept", snap.replay.map_or("-".into(), |(kept, _)| mmss(kept.as_secs() as u32))),
-        ("Disk", if snap.recording.is_some() { "Writing".into() } else { "Idle".to_owned() }),
+        // While live, what the stream sends and has had to skip matters more than the disk.
+        match snap.streaming {
+            Some(_) => ("Stream", format!("{:.1} Mb/s · {} skipped", snap.stream_megabits, snap.stream_skipped)),
+            None => ("Disk", if snap.recording.is_some() { "Writing".into() } else { "Idle".to_owned() }),
+        },
     ]);
 
     for (name, which, key) in [("System", SYSTEM, "audio.system"), ("Mic", MICROPHONE, "audio.mic")] {

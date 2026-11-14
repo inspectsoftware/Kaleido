@@ -2,7 +2,7 @@
 //! it and queues `Action`s; `main` carries those out on the engine.
 use crate::{settings, win};
 use eframe::egui::TextureHandle;
-use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, Target, Voice};
+use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, StreamTo, Target, Voice};
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
@@ -29,6 +29,8 @@ pub enum Action {
     CopyOut(Vec<PathBuf>),
     /// Mark this moment in the recording and in instant replay.
     Bookmark,
+    /// Go live, or end the stream.
+    Stream,
     /// Work for the thread that reads saved files.
     Ask(Ask),
 }
@@ -211,7 +213,13 @@ impl State {
             pick: None,
             folder,
             knob: [0.0; 2].map(|_| knob_for(1.0)),
-            words: settings::items().filter_map(|item| if let settings::Ctl::Words(default) = item.ctl { Some((item.key, default.to_owned())) } else { None }).collect(),
+            words: settings::items()
+                .filter_map(|item| match item.ctl {
+                    settings::Ctl::Words(default) => Some((item.key, default.to_owned())),
+                    settings::Ctl::Text(_) | settings::Ctl::Secret(_) => Some((item.key, String::new())),
+                    _ => None,
+                })
+                .collect(),
             keys: settings::items().filter_map(|item| if let settings::Ctl::Key(default) = item.ctl { Some((item.key, default.to_owned())) } else { None }).collect(),
             binding: None,
             tab: 0,
@@ -303,6 +311,18 @@ impl State {
     /// One of the lists of programs, tidied: names in small letters, without ".exe".
     pub fn programs(&self, list: &str) -> Vec<String> {
         programs(self.words.get(list).map_or("", String::as_str))
+    }
+
+    /// Where a live stream would go: the service's own address, or the user's
+    /// for a custom one, and the stream key. `None` while there is no key.
+    pub fn stream_to(&self) -> Option<StreamTo> {
+        let typed = |key: &str| self.words.get(key).map_or("", |text| text.trim()).to_owned();
+        let url = match self.get("stream.to") {
+            0 => "rtmp://live.twitch.tv/app".to_owned(),
+            1 => "rtmp://a.rtmp.youtube.com/live2".to_owned(),
+            _ => typed("stream.url"),
+        };
+        Some(StreamTo { url, key: typed("stream.key") }).filter(|to| !to.key.is_empty())
     }
 
     /// The hotkeys in the order of what they set off (clip, record, screenshot,
@@ -614,7 +634,7 @@ impl State {
                     match (known.map(|item| (item.key, &item.ctl)), value.parse::<usize>()) {
                         // The list Glassview itself wrote before 0.15 gives way to today's, which knows more programs.
                         (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
-                        (Some((key, settings::Ctl::Words(_))), _) => drop(self.words.insert(key, value.to_owned())),
+                        (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_))), _) => drop(self.words.insert(key, value.to_owned())),
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
                         (Some((key, settings::Ctl::Key(_))), _) => {
                             if crate::hotkey::parse(value).is_some() {
@@ -710,6 +730,13 @@ mod tests {
         assert_eq!(loaded.settings().app_tracks[1].apps, ["spotify", "vlc"]);
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
         assert_eq!(loaded.hotkeys()[1].0, "Alt + F9", "a hotkey that was not changed keeps its default");
+        // No stream key, no stream. With one: the service's own address, or the user's.
+        assert_eq!(loaded.stream_to(), None);
+        loaded.words.insert("stream.key", " live_123 ".into());
+        assert_eq!(loaded.stream_to(), Some(StreamTo { url: "rtmp://live.twitch.tv/app".into(), key: "live_123".into() }));
+        loaded.set("stream.to", 2);
+        loaded.words.insert("stream.url", "rtmp://10.0.0.2/live".into());
+        assert_eq!(loaded.stream_to().unwrap().url, "rtmp://10.0.0.2/live");
     }
 
     #[test]

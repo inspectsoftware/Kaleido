@@ -138,9 +138,11 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             // The mark on screen follows the engine: the time is the recording's own.
             if let Some(mark) = &mut mark {
                 let state = engine.snapshot();
-                let words = match (shared.mark.load(Relaxed), state.recording, state.replay) {
-                    (1 | 2, Some(time), _) => Some((format!("{} {}:{:02}", if state.paused { "PAUSED" } else { "REC" }, time.as_secs() / 60, time.as_secs() % 60), !state.paused)),
-                    (2, None, Some(_)) => Some(("REPLAY".to_owned(), false)),
+                let live = state.streaming.filter(|_| state.stream_live);
+                let words = match (shared.mark.load(Relaxed), state.recording, live, state.replay) {
+                    (1 | 2, Some(time), ..) => Some((format!("{} {}:{:02}", if state.paused { "PAUSED" } else { "REC" }, time.as_secs() / 60, time.as_secs() % 60), !state.paused)),
+                    (1 | 2, None, Some(time), _) => Some((format!("LIVE {}:{:02}", time.as_secs() / 60, time.as_secs() % 60), true)),
+                    (2, None, None, Some(_)) => Some(("REPLAY".to_owned(), false)),
                     _ => None,
                 };
                 mark.set(words.as_ref().map(|(text, red)| (text.as_str(), *red)), shared.mark_corner.load(Relaxed));

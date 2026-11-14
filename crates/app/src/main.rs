@@ -205,6 +205,7 @@ impl App {
                     }
                 }
                 Action::Bookmark => self.engine.send(Command::Bookmark),
+                Action::Stream => self.engine.send(Command::Stream(if state.snap.streaming.is_some() { None } else { state.stream_to() })),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
             }
         }

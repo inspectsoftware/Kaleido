@@ -28,6 +28,7 @@ mod pointer;
 mod probe;
 mod reader;
 pub mod replay;
+mod rtmp;
 mod voice;
 
 pub use audio::{AppTrack, MICROPHONE, SYSTEM};
@@ -157,6 +158,26 @@ pub enum Command {
     /// Mark this moment. The mark is kept with the recording that is running,
     /// and with every clip saved later that reaches back to it.
     Bookmark,
+    /// Go live to a streaming service, or with `None` end the stream. What is
+    /// sent is what is being encoded anyway: the same picture, size and bit rate
+    /// as a recording, and the first sound track. It has to be H.264.
+    Stream(Option<StreamTo>),
+}
+
+/// Where a live stream goes.
+#[derive(Clone, PartialEq)]
+pub struct StreamTo {
+    /// The service's address for taking in streams: `rtmp://live.twitch.tv/app`.
+    pub url: String,
+    /// The key the service gave the user. It is a secret.
+    pub key: String,
+}
+
+/// Never prints the key.
+impl std::fmt::Debug for StreamTo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "StreamTo({})", self.url)
+    }
 }
 
 /// What just happened. Read with [`Engine::events`].
@@ -184,6 +205,15 @@ pub struct Snapshot {
     /// How much the current recording holds so far. It stands still while paused.
     pub recording: Option<Duration>,
     pub paused: bool,
+    /// How long the live stream has been going, if one is.
+    pub streaming: Option<Duration>,
+    /// The streaming service is taking the stream right now. False while the
+    /// connection is being made, or made again.
+    pub stream_live: bool,
+    /// What the stream sent over the last half second, and how many pictures it
+    /// has had to skip because the network could not keep up.
+    pub stream_megabits: f32,
+    pub stream_skipped: u64,
     /// How much the replay buffer holds: time and bytes.
     pub replay: Option<(Duration, usize)>,
     /// The replay buffer is in temporary files, not in memory: it is a long one.

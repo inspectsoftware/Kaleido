@@ -955,3 +955,108 @@ fn a_picture_of_the_pointer() {
     glassview_engine::pretend_click(false);
     println!("{:?}", engine.events());
 }
+/// A live stream reaches an RTMP server whole. ffmpeg plays the server, on this
+/// PC only, and writes down what it is sent; nothing leaves the machine.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_stream_reaches_a_server() {
+    use glassview_engine::StreamTo;
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-stream");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let taken = folder.join("taken.flv");
+    let mut server = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "flv", "-listen", "1", "-timeout", "20", "-i", "rtmp://127.0.0.1:19350/live/secret-key", "-c", "copy", "-f", "flv"])
+        .arg(&taken)
+        .spawn()
+        .expect("ffmpeg is needed for this test");
+    std::thread::sleep(Duration::from_millis(1500));
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: Codec::H264,
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: None,
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: true,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: Some(6_000_000),
+    };
+    let engine = Engine::start(settings.clone());
+    std::thread::sleep(Duration::from_secs(1));
+    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "secret-key".into() })));
+    std::thread::sleep(Duration::from_secs(6));
+    let state = engine.snapshot();
+    println!("streaming {:?}, live {}, {:.2} Mb/s, {} skipped, encoder {:?}", state.streaming, state.stream_live, state.stream_megabits, state.stream_skipped, state.encoder);
+    assert!(state.stream_live && state.streaming.is_some_and(|time| time > Duration::from_secs(5)), "the stream is not being taken");
+    assert!(state.stream_megabits > 0.05 && state.stream_skipped == 0);
+    // The server goes away in the middle. Another takes its place: the stream
+    // finds it by itself and goes on. A recording made meanwhile is whole.
+    engine.send(Command::Record(true));
+    server.kill().unwrap();
+    let _ = server.wait();
+    let again = folder.join("taken again.flv");
+    let mut server = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "flv", "-listen", "1", "-timeout", "20", "-i", "rtmp://127.0.0.1:19350/live/secret-key", "-c", "copy", "-f", "flv"])
+        .arg(&again)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(8));
+    let state = engine.snapshot();
+    println!("after the server was replaced: live {}, {:.2} Mb/s, {} skipped, recording {:?}", state.stream_live, state.stream_megabits, state.stream_skipped, state.recording);
+    assert!(state.stream_live && state.stream_megabits > 0.05, "the stream did not find the new server");
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_secs(1));
+    let recorded: Vec<PathBuf> = engine.events().into_iter().filter_map(|event| if let Event::RecordingSaved(path) = event { Some(path) } else { None }).collect();
+    assert_eq!(recorded.len(), 1, "one recording was made while live");
+    assert!(readable_frames(&recorded[0]).unwrap() > 400, "the recording made while the stream was being mended has holes");
+    let taken = again;
+    engine.send(Command::Stream(None));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(engine.snapshot().streaming.is_none(), "the stream should have ended");
+    let events = engine.events();
+    assert!(events.is_empty(), "{events:?}");
+
+    // What cannot work is refused in words, at once.
+    engine.send(Command::Stream(Some(StreamTo { url: "rtmps://live.example/app".into(), key: "k".into() })));
+    engine.send(Command::Apply(Settings { codec: Codec::Hevc, ..settings }));
+    std::thread::sleep(Duration::from_millis(500));
+    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "k".into() })));
+    std::thread::sleep(Duration::from_millis(500));
+    let refused: Vec<String> = engine.events().into_iter().filter_map(|event| if let Event::Failed(why) = event { Some(why) } else { None }).collect();
+    println!("{refused:?}");
+    assert!(refused.len() == 2 && refused[0].contains("rtmp://") && refused[1].contains("H.264"), "{refused:?}");
+    drop(engine);
+
+    // The server ends when its sender has gone.
+    let ended = (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(100));
+        server.try_wait().is_ok_and(|status| status.is_some())
+    });
+    if !ended {
+        let _ = server.kill();
+    }
+    assert!(ended, "the server was still waiting: the stream never closed");
+    let read = std::process::Command::new("ffprobe").args(["-v", "error", "-count_packets", "-show_entries", "stream=codec_name,width,height,nb_read_packets", "-of", "csv=p=0"]).arg(&taken).output().unwrap();
+    let seen = String::from_utf8_lossy(&read.stdout).replace("\r\n", "\n");
+    println!("what the server took:\n{seen}");
+    let lines: Vec<Vec<&str>> = seen.lines().map(|line| line.split(',').collect()).collect();
+    let video = lines.iter().find(|line| line[0] == "h264").expect("no picture arrived");
+    let sound = lines.iter().find(|line| line[0] == "aac").expect("no sound arrived");
+    assert_eq!(&video[1..3], ["1280", "720"]);
+    assert!(video[3].parse::<u32>().unwrap() > 200, "several seconds at 60 fps were sent to the second server");
+    assert!(sound.last().unwrap().parse::<u32>().unwrap() > 200);
+    let decoded = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&taken).args(["-f", "null", "-"]).output().unwrap();
+    assert!(decoded.stderr.is_empty(), "what arrived does not decode: {}", String::from_utf8_lossy(&decoded.stderr));
+}

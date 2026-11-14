@@ -200,12 +200,15 @@ edited without every source mixed together for good.
 ## 2.4 Streaming
 
 Not needed at launch. Do not rebuild all of OBS before the recording engine is
-competitive.
+competitive. Begun in 0.23.0, once the engine's own list was nearly done: one stream
+over RTMP, sent from the same encoder as the recording. Checked against a server on
+this PC (ffmpeg), not yet against Twitch or YouTube themselves.
 
-- [ ] Twitch integration
-- [ ] YouTube Live integration
-- [ ] Kick integration
-- [ ] Custom RTMP/RTMPS
+- [~] Twitch integration: its address is built in; the user pastes the stream key.
+      No sign-in, title or chat
+- [~] YouTube Live integration: the same
+- [ ] Kick integration: Kick takes secure streams (RTMPS) only
+- [~] Custom RTMP/RTMPS: any `rtmp://` server. Secure ones (`rtmps://`) not yet
 - [ ] SRT support
 - [ ] Multiple simultaneous streaming destinations
 - [ ] Scene management
@@ -216,16 +219,19 @@ competitive.
 - [ ] Image and video sources
 - [ ] Text overlays
 - [ ] Chroma key
-- [ ] Audio mixer
-- [ ] Stream health monitoring
-- [ ] Dropped frame monitoring
-- [ ] Automatic reconnection
-- [ ] Stream recording while broadcasting
+- [~] Audio mixer: the stream carries the mix of system sound and microphone, with
+      their two gain knobs
+- [~] Stream health monitoring: live or connecting, and what is being sent, in Mb/s
+- [x] Dropped frame monitoring: pictures skipped because the network fell behind
+- [x] Automatic reconnection: a lost connection is made again, up to five times in
+      a row, and the stream goes on from the next keyframe
+- [x] Stream recording while broadcasting: one encoder feeds both
 - [ ] Stream delay
 - [ ] Stream bitrate adaptation
 - [ ] Stream profiles
 - [ ] Virtual camera
-- [ ] Replay integration
+- [~] Replay integration: instant replay keeps running while live and clips can be
+      saved; a replay cannot be played into the stream
 
 ## 2.5 Screenshots and visual capture
 

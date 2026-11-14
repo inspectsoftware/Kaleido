@@ -89,6 +89,7 @@ holds up capture.
 | Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. |
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
+| Live stream | `rtmp.rs` | One more taker of the encoder's packets: RTMP to a streaming service, on a thread of its own. It skips to the next keyframe when the network falls two seconds behind and makes a lost connection again. H.264 and the first sound track only. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
 
 Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
@@ -164,6 +165,9 @@ Not built: playing with sound inside the window.
   state, off screen, to `target/shots/studio.png` and `library.png`. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
   `cargo test -p glassview -- --ignored --test-threads=1`.
+- **Streaming** is tested against ffmpeg playing the RTMP server on this PC: it
+  writes down what it is sent, which is then read back. The test also takes the
+  server away mid-stream and puts another in its place.
 - **Window capture** is tested on a stand-in window the test makes itself: behind
   every other window, let through for clicks and one part in 255 opaque, so the
   user sees neither it nor the yellow border.
@@ -243,6 +247,10 @@ Not built: playing with sound inside the window.
   browser or a film player", which also catches other full-screen programs.
 - A part of a display is a fixed rectangle of that display: it does not follow a
   window that moves.
+- The stream is what is being recorded: one encoder, so one size, frame rate and bit
+  rate for both. A recording at 35 Mb/s cannot go to a service that takes 6.
+- Streaming is RTMP without encryption. Services that take only RTMPS (Kick) cannot
+  be streamed to; the stream key is kept as plain text in the settings file.
 - Rotated (portrait) displays and HDR are not handled.
 - AV1 clips are written by our own writer, in pieces like a recording, because
   Windows' writer cannot hold AV1. Trimmed copies of HEVC and AV1 files are too:
@@ -298,7 +306,6 @@ accent `#ED3A0C`.
 
 - **Several sources in one picture** (OBS scenes): a compositing stage between capture
   and encoder, inside the engine.
-- **Streaming**: one more consumer of packets, beside recording and replay.
 - **Overlay drawn inside a fullscreen game**, webcam.
 
 ## Layout

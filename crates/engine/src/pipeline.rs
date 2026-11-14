@@ -1,7 +1,7 @@
 //! The engine thread: one loop that captures, converts, encodes and hands the
 //! packets to the replay buffer and the recording.
 use crate::{
-    Command, Event, Preview, Quality, Settings, Snapshot, Target,
+    Command, Event, Preview, Quality, Settings, Snapshot, StreamTo, Target,
     audio::{Audio, Layout},
     capture::{self, Capture},
     desktop,
@@ -10,6 +10,7 @@ use crate::{
     fmp4::{Fmp4, VideoFormat},
     mux::Mux,
     replay::{Packet, ReplayBuffer, SECOND, Track},
+    rtmp::Stream,
 };
 use std::{
     path::PathBuf,
@@ -61,7 +62,7 @@ impl Shared {
     fn emit(&self, event: Event) {
         self.events.lock().unwrap().push(event);
     }
-    fn fail(&self, text: impl Into<String>) {
+    pub(crate) fn fail(&self, text: impl Into<String>) {
         self.emit(Event::Failed(text.into()));
     }
     fn problem(&self, text: Option<String>) {
@@ -108,7 +109,9 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     let mut writers: Vec<JoinHandle<()>> = Vec::new();
     let mut retry = Instant::now();
     // A recording that capture's restart cut short: it goes on when capture is back.
+    // So does a live stream.
     let mut resume = false;
+    let mut resume_stream: Option<StreamTo> = None;
     'engine: loop {
         loop {
             match inbox.try_recv() {
@@ -133,7 +136,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
 
         // A change of source, size, rate or quality needs a new pipeline. It waits
         // for the recording to end, so one file never mixes two formats.
-        if pipeline.as_ref().is_some_and(|p| p.fixed != wanted && p.recording.is_none()) {
+        if pipeline.as_ref().is_some_and(|p| p.fixed != wanted && p.recording.is_none() && p.stream.is_none()) {
             pipeline = None;
         }
         let Some(running) = &mut pipeline else {
@@ -145,6 +148,9 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 Ok(mut opened) => {
                     if std::mem::take(&mut resume) {
                         opened.command(Command::Record(true), &settings, &shared, &mut writers);
+                    }
+                    if let Some(to) = resume_stream.take() {
+                        opened.command(Command::Stream(Some(to)), &settings, &shared, &mut writers);
                     }
                     pipeline = Some(opened);
                 }
@@ -159,6 +165,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             // The display changed size, the GPU reset, or the encoder gave up.
             // Dropping the pipeline completes the recording; say why, start again,
             // and go on recording in a new file.
+            resume_stream = running.stream.as_ref().map(|(_, _, to)| to.clone());
             if running.recording.is_some() {
                 resume = true;
                 shared.fail("Capture had to start again, so the recording goes on in a new file");
@@ -297,6 +304,11 @@ struct Pipeline {
     warming: bool,
     replay: Option<ReplayBuffer>,
     recording: Option<Recording>,
+    /// The live stream, whether it has been told the video's format yet, and
+    /// where it goes (to go there again if capture has to start afresh).
+    stream: Option<(Stream, bool, StreamTo)>,
+    /// What the stream had sent when the snapshot's numbers were last worked out.
+    stream_sent: u64,
     /// The stream times of the bookmarks of the last hour.
     marks: Vec<i64>,
     epoch: Instant,
@@ -385,6 +397,8 @@ impl Pipeline {
             warming: false,
             replay: None,
             recording: None,
+            stream: None,
+            stream_sent: 0,
             marks: Vec::new(),
             epoch: Instant::now(),
             tick: 0,
@@ -450,7 +464,11 @@ impl Pipeline {
             self.preview_reader.request(&self.capture.context, &self.preview.0);
         }
 
-        if self.replay.is_none() && self.recording.is_none() {
+        // A stream that could not reach its server, time after time, is over.
+        if self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.gave_up.load(Relaxed)) {
+            self.stream = None;
+        }
+        if self.replay.is_none() && self.recording.is_none() && self.stream.is_none() {
             self.encoder = None;
         } else {
             if self.encoder.is_none() {
@@ -512,6 +530,18 @@ impl Pipeline {
                     self.recording = None;
                 }
             }
+            if let (Some((stream, told, _)), Some((encoder, _))) = (&mut self.stream, &self.encoder) {
+                // The stream needs to know the video before it can take a packet.
+                if !*told {
+                    if let Some(video) = encoder.format() {
+                        stream.format(&video, self.fps, self.bitrate);
+                        *told = true;
+                    }
+                }
+                if *told {
+                    stream.send(&packet);
+                }
+            }
             if let Some(replay) = &mut self.replay {
                 if let Err(e) = replay.push(packet) {
                     shared.fail(format!("Instant replay could not write its temporary files ({e}). It now keeps what fits in memory"));
@@ -541,6 +571,9 @@ impl Pipeline {
             self.shown.fps_history.push(self.shown.encoded_fps);
             let extra = self.shown.fps_history.len().saturating_sub(120);
             self.shown.fps_history.drain(..extra);
+            let sent = self.stream.as_ref().map_or(0, |(stream, ..)| stream.health.bytes.load(Relaxed));
+            self.shown.stream_megabits = sent.saturating_sub(self.stream_sent) as f32 * 8.0 / 1e6 / elapsed.as_secs_f32();
+            self.stream_sent = sent;
             self.window_start = Instant::now();
         }
         self.shown.source = self.name.clone();
@@ -555,6 +588,9 @@ impl Pipeline {
         self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
         self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed().saturating_sub(r.paused_total + r.paused.map_or(Duration::ZERO, |since| since.elapsed())));
         self.shown.paused = self.recording.as_ref().is_some_and(|r| r.paused.is_some());
+        self.shown.streaming = self.stream.as_ref().map(|(stream, ..)| stream.since.elapsed());
+        self.shown.stream_live = self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.live.load(Relaxed));
+        self.shown.stream_skipped = self.stream.as_ref().map_or(0, |(stream, ..)| stream.health.skipped.load(Relaxed));
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
         (self.shown.frozen, self.shown.recovered, self.shown.bordered) = (self.capture.lost(), self.capture.recovered, self.capture.bordered());
@@ -614,6 +650,23 @@ impl Pipeline {
                 }
                 shared.emit(Event::Bookmarked);
             }
+            Command::Stream(Some(to)) => {
+                // Every streaming service takes H.264 over RTMP; the newer codecs need a newer protocol.
+                if settings.codec != Codec::H264 {
+                    return shared.fail("Streaming needs H.264: pick it as the codec on the Video page");
+                }
+                match Stream::start(&to.url, &to.key, shared.clone()) {
+                    Ok(stream) => {
+                        // Viewers can only join at a keyframe: make one now rather than in two seconds.
+                        if let Some((encoder, _)) = &self.encoder {
+                            encoder.force_keyframe();
+                        }
+                        (self.stream, self.stream_sent) = (Some((stream, false, to)), 0);
+                    }
+                    Err(why) => shared.fail(why),
+                }
+            }
+            Command::Stream(None) => self.stream = None,
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             Command::Record(true) | Command::Apply(_) => {}
