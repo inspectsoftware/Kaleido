@@ -1,13 +1,12 @@
-//! The main window: live preview and a strip of instrument tiles on the left,
-//! settings or recent files on the right, actions along the top.
+//! The main window: actions along the top; under them the studio (live preview,
+//! a strip of instrument tiles, settings on the right) or the library.
 use crate::{
     kit::*,
-    settings,
+    library, settings,
     state::{Action, State, decibels},
 };
 use eframe::egui::*;
 use glassview_engine::{MICROPHONE, SYSTEM};
-use std::time::SystemTime;
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     let full = ui.max_rect().shrink(12.0);
@@ -18,6 +17,9 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     let strip = Rect::from_min_max(pos2(left.left(), left.bottom() - 188.0), left.max);
     let view = Rect::from_min_max(left.min, pos2(left.right(), strip.top() - GAP));
     top_bar(ui, top, s);
+    if s.side == 1 {
+        return library::show(ui, left, side, s);
+    }
     preview(ui, view, s);
     instruments(ui, strip, s);
     side_panel(ui, side, s);
@@ -49,7 +51,7 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     if button(ui, row.right(button_w(ui, ico::CAMERA, "Screenshot", false)), "shot", ico::CAMERA, "Screenshot", false, Kind::Plain).clicked() {
         s.actions.push(Action::Screenshot { window: false });
     }
-    let views = ["Settings", "Files"];
+    let views = ["Studio", "Library"];
     if let Some(i) = segmented(ui, row.right(seg_w(ui, &views)), "side", &views, s.side) {
         s.side = i;
     }
@@ -200,9 +202,6 @@ fn instruments(ui: &Ui, r: Rect, s: &mut State) {
 fn side_panel(ui: &mut Ui, r: Rect, s: &mut State) {
     card(ui, r, PANEL);
     let inner = r.shrink(10.0);
-    if s.side == 1 {
-        return files(ui, inner, s);
-    }
     let names: Vec<&str> = settings::PAGES.iter().map(|p| p.0).collect();
     let tab_row = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
     card(ui, tab_row, SUNK);
@@ -236,54 +235,4 @@ fn side_panel(ui: &mut Ui, r: Rect, s: &mut State) {
     p.circle_filled(pos2(foot.left() + 8.0, foot.top() + 19.0), 4.0, if s.snap.problem.is_some() || s.snap.recording.is_some() { ACCENT } else { TEXT });
     let summary = p.layout(summary, f(12.0), DIM, reset.left() - foot.left() - 30.0);
     p.galley(pos2(foot.left() + 22.0, foot.top() + 10.0), summary, DIM);
-}
-
-/// "3 min ago", from a file's time.
-fn ago(time: SystemTime) -> String {
-    match time.elapsed().map_or(0, |d| d.as_secs()) {
-        s if s < 60 => "Just now".to_owned(),
-        s if s < 3600 => format!("{} min ago", s / 60),
-        s if s < 86_400 => format!("{} h ago", s / 3600),
-        s => format!("{} d ago", s / 86_400),
-    }
-}
-
-/// The output folder's files, newest first. A click plays or shows one.
-fn files(ui: &mut Ui, r: Rect, s: &mut State) {
-    let head = Rect::from_min_size(r.min, vec2(r.width(), 30.0));
-    ui.painter().text(head.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, "Recent", sb(12.5), TEXT);
-    let open_w = button_w(ui, "", "Open folder", false);
-    if button(ui, Rect::from_min_max(pos2(head.right() - open_w, head.top()), head.max), "open-folder", "", "Open folder", false, Kind::Ghost).clicked() {
-        s.actions.push(Action::Open(s.folder.clone()));
-    }
-    let list = Rect::from_min_max(pos2(r.left(), head.bottom() + GAP), r.max);
-    if s.items.is_empty() {
-        ui.painter().text(list.center(), Align2::CENTER_CENTER, "Nothing saved yet", f(13.5), FAINT);
-        return;
-    }
-    let mut asked = None;
-    let mut child = ui.new_child(UiBuilder::new().max_rect(list));
-    ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
-        ui.spacing_mut().item_spacing.y = GAP;
-        for (i, item) in s.items.iter().enumerate() {
-            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
-            card(ui, row, if resp.hovered() { RAISED } else { INSET });
-            let picture = item.path.extension().is_some_and(|e| e == "png");
-            let badge = Rect::from_min_size(row.min + vec2(8.0, 8.0), vec2(40.0, 40.0));
-            card(ui, badge, SUNK);
-            let p = ui.painter();
-            p.text(badge.center(), Align2::CENTER_CENTER, if picture { ico::CAMERA } else { ico::VIDEO }, icon(16.0), DIM);
-            let size = if item.bytes < 10 << 20 { format!("{:.1} MB", item.bytes as f64 / (1 << 20) as f64) } else { format!("{} MB", item.bytes >> 20) };
-            let name = elide(ui, &item.name, sb(13.0), row.width() - 100.0);
-            p.text(pos2(badge.right() + 10.0, row.center().y - 9.0), Align2::LEFT_CENTER, name, sb(13.0), TEXT);
-            p.text(pos2(badge.right() + 10.0, row.center().y + 10.0), Align2::LEFT_CENTER, format!("{} · {size}", ago(item.modified)), f(12.0), DIM);
-            let reveal = Rect::from_center_size(pos2(row.right() - 22.0, row.center().y), vec2(30.0, 30.0));
-            if icon_button(ui, reveal, ("reveal", i), ico::FOLDER).on_hover_text("Show in folder").clicked() {
-                asked = Some(Action::Reveal(item.path.clone()));
-            } else if resp.clicked() {
-                asked = Some(Action::Open(item.path.clone()));
-            }
-        }
-    });
-    s.actions.extend(asked);
 }

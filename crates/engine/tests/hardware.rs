@@ -54,6 +54,7 @@ fn records_clips_and_takes_a_screenshot() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: false,
+        thumbnails: Some(folder.with_file_name("hardware-test-thumbnails")),
         system_audio: true,
         microphone: true,
         separate_audio: true,
@@ -66,7 +67,8 @@ fn records_clips_and_takes_a_screenshot() {
     watch(&engine, Duration::from_secs(2));
     let pictures = watch(&engine, Duration::from_secs(2));
     println!("{pictures} preview pictures in 2 s");
-    assert!(pictures >= 40, "the preview is slow: {pictures} pictures in 2 s");
+    let state = engine.snapshot();
+    assert!(pictures >= 40, "the preview is slow: {pictures} pictures in 2 s. Engine: problem {:?}, input {:?}, {} fps encoded, {} dropped", state.problem, state.input, state.encoded_fps, state.dropped);
     let preview = engine.preview().expect("no preview picture");
     println!("preview {}x{}", preview.width, preview.height);
     assert!(preview.rgba.iter().any(|&b| b != 0 && b != 255), "the preview is blank");
@@ -105,8 +107,20 @@ fn records_clips_and_takes_a_screenshot() {
         let entry = entry.unwrap();
         println!("{} ({} bytes)", entry.path().display(), entry.metadata().unwrap().len());
         assert!(entry.metadata().unwrap().len() > 10_000);
+        // Glassview's own thumbnail of each video, for PCs where Windows has none.
+        if entry.path().extension().is_some_and(|e| e == "mp4") {
+            let thumbnail = glassview_engine::thumbnail_file(&folder.with_file_name("hardware-test-thumbnails"), &entry.path());
+            let read = glassview_engine::probe(&thumbnail).expect("no thumbnail was kept");
+            println!("  thumbnail {:?}", read.size);
+            assert!(read.size.0 >= 320 && read.size.0 <= 480, "{read:?}");
+        }
+        // What the library will show for it: its length, its size, its tracks.
+        let info = glassview_engine::probe(&entry.path()).expect("the file cannot be read back");
+        println!("  {info:?}");
+        assert_eq!(info.size.1, if entry.path().extension().is_some_and(|e| e == "mp4") { 720 } else { 1080 });
         // Video, then the mix, system sound alone and the microphone alone.
         if entry.path().extension().is_some_and(|e| e == "mp4") {
+            assert!(info.length > Duration::from_secs(3) && info.audio_tracks == 3, "{info:?}");
             assert_eq!(streams(&entry.path()).unwrap(), 4, "{} should have one video and three audio tracks", entry.path().display());
         }
     }
@@ -155,6 +169,7 @@ fn child_records_until_killed() {
         folder: folder.into(),
         per_app_folders: false,
         jpeg_screenshots: false,
+        thumbnails: None,
         system_audio: true,
         microphone: false,
         separate_audio: false,
@@ -229,6 +244,7 @@ fn a_program_gets_its_own_track() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: false,
+        thumbnails: None,
         system_audio: true,
         microphone: false,
         separate_audio: true,
@@ -282,6 +298,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: false,
+        thumbnails: None,
         system_audio: true,
         microphone: false,
         separate_audio: false,
@@ -330,6 +347,7 @@ fn a_pause_is_left_out_of_the_recording() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: true,
+        thumbnails: None,
         system_audio: true,
         microphone: false,
         separate_audio: false,

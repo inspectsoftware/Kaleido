@@ -10,7 +10,7 @@ use windows::{
         },
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
         System::{
-            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
             Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         },
         UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId},
@@ -91,6 +91,24 @@ pub fn file_name(name: &str) -> String {
     let short: String = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
     let trimmed = short.trim_end_matches(['.', ' ']).to_owned();
     if trimmed.is_empty() { "Unnamed".to_owned() } else { trimmed }
+}
+
+/// Where Glassview's own thumbnail of a file is kept: in `folder`, under the
+/// file's name with ".jpg" added.
+pub fn thumbnail_file(folder: &Path, of: &Path) -> PathBuf {
+    let mut name = of.file_name().unwrap_or_default().to_owned();
+    name.push(".jpg");
+    folder.join(name)
+}
+
+/// Keeps a small picture as the thumbnail of the file `of`. Best effort: a
+/// file without one still shows in the library, with Windows' thumbnail or none.
+pub fn keep_thumbnail(folder: &Path, of: &Path, (width, height, rgba): &(u32, u32, Vec<u8>)) {
+    let _ = std::fs::create_dir_all(folder);
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let _ = save_picture(&thumbnail_file(folder, of), *width, *height, rgba, true);
 }
 
 /// Writes tightly packed RGBA pixels as a PNG or a JPEG, with Windows' own codecs.

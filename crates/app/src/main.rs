@@ -12,6 +12,7 @@ use std::{
 
 mod background;
 mod kit;
+mod library;
 mod settings;
 mod state;
 mod studio;
@@ -46,6 +47,8 @@ struct App {
     shared: background::Shared,
     background: Option<JoinHandle<()>>,
     settings_file: PathBuf,
+    /// Reads the library's files off this thread.
+    reader: library::Reader,
     /// The preview picture now on screen.
     shown: u64,
     /// When the display list and the output folder were last looked at.
@@ -64,15 +67,18 @@ impl App {
         let settings_file = win::settings_file();
         let mut state = State::new(win::videos().join("Glassview"));
         state.load(&settings_file);
+        state.thumbs = Some(win::thumbnails());
         state.sources = glassview_engine::sources();
         state.source = state.source.min(state.sources.len().saturating_sub(1));
         state.scan();
+        state.prune_thumbnails();
 
         let engine = Arc::new(Engine::start(state.settings()));
         let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), ..Default::default() };
-        let wake = ctx.clone();
+        let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
+        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -115,7 +121,9 @@ impl App {
             self.looked = state.t;
             state.sources = glassview_engine::sources();
             state.scan();
+            state.free = win::free_space(&state.folder);
         }
+        library::take(&self.reader, state, ui.ctx());
 
         for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
             match event {
@@ -163,6 +171,16 @@ impl App {
                 }
                 Action::Open(path) => win::open(&path),
                 Action::Reveal(path) => win::reveal(&path),
+                Action::Delete(path) => {
+                    if win::recycle(&path) {
+                        state.forget(&path);
+                        state.say("Moved to the Recycle Bin", false);
+                        state.scan();
+                    } else {
+                        state.say("Windows could not delete that file. Is it still being recorded?", true);
+                    }
+                }
+                Action::Look { path, thumbnail } => drop(self.reader.0.send((path, thumbnail))),
             }
         }
         if std::mem::take(&mut state.changed) {
@@ -224,6 +242,10 @@ mod shots {
     use super::*;
     use glassview_engine::Snapshot;
 
+    /// Two off-screen renders at once crash in the graphics driver (an access
+    /// violation, on this PC's pair of GPUs): each render test holds this.
+    static GPU: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The dropdown: a click opens its list, a click on an option picks it and
     /// closes the list, and a click elsewhere closes it without a pick.
     #[test]
@@ -264,6 +286,7 @@ mod shots {
     /// engine state, so the look can be checked without a display or an encoder.
     #[test]
     fn render_window() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
         let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
@@ -310,5 +333,102 @@ mod shots {
         });
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("studio.png")).unwrap();
+    }
+    /// The library, off screen, to `target/shots/library.png`, from made-up files.
+    #[test]
+    fn render_library() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        use state::{Detail, FileKind, Item};
+        use std::time::SystemTime;
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
+        state.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144 }];
+        state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
+        state.side = 1;
+        state.free = Some(212 << 30);
+        let made = [
+            ("Starfall Clip 2026-11-14 20-15-02", "Starfall", FileKind::Clip, 20, 3),
+            ("Starfall 2026-11-14 19-40-11", "Starfall", FileKind::Recording, 1840, 40),
+            ("Screenshot 2026-11-14 18-02-45", "", FileKind::Screenshot, 0, 70),
+            ("Counter-Strike 2 Clip 2026-11-13 23-10-00", "Counter-Strike 2", FileKind::Clip, 45, 1300),
+            ("My holiday film", "", FileKind::Recording, 612, 9000),
+            ("Clip 2026-11-12 08-00-00", "", FileKind::Clip, 30, 3600),
+            ("Blender 2026-11-11 12-00-00", "Blender", FileKind::Recording, 95, 5000),
+        ];
+        for (n, (name, app, kind, seconds, minutes_old)) in made.into_iter().enumerate() {
+            let path = state.folder.join(app).join(format!("{name}.mp4"));
+            let modified = SystemTime::now() - Duration::from_secs(minutes_old * 60);
+            let video = kind != FileKind::Screenshot;
+            let info = glassview_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: 5 };
+            state.details.insert(path.clone(), Detail { stamp: (modified, 0), info: Some(info), thumb: None, thumb_asked: n == 4, seen: 0.0 });
+            state.items.push(Item { path, name: name.into(), app: app.into(), kind, bytes: (seconds + 1) * (3 << 20), modified });
+        }
+        state.selected = Some(state.items[0].path.clone());
+        state.favorites.insert(state.items[0].path.clone());
+        state.favorites.insert(state.items[3].path.clone());
+        let mut step = 0;
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            // Stand-ins for thumbnails: a gradient each, and one file without.
+            for (n, item) in state.items.iter().enumerate() {
+                let detail = state.details.get_mut(&item.path).unwrap();
+                if detail.thumb.is_none() && !detail.thumb_asked {
+                    let pixels = (0..108usize).flat_map(|y| (0..192usize).map(move |x| Color32::from_rgb((30 + n * 20 + x / 2).min(255) as u8, (40 + y) as u8, (150 - n * 15) as u8)));
+                    detail.thumb = Some(ui.ctx().load_texture("thumbnail", ColorImage::new([192, 108], pixels.collect()), TextureOptions::LINEAR));
+                }
+            }
+            draw(ui, &mut state);
+            state.actions.clear();
+        });
+        harness.run_steps(4);
+        harness.render().unwrap().save(out.join("library.png")).unwrap();
+    }
+
+    /// The library with real files, read by the real reader thread: the ones the
+    /// engine's hardware tests leave in target\hardware-test. To
+    /// `target/shots/library-real.png`.
+    /// cargo test -p glassview the_library_reads -- --ignored
+    #[test]
+    #[ignore]
+    fn the_library_reads_real_files() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
+        let mut state = State::new(root.join("hardware-test"));
+        state.side = 1;
+        state.scan();
+        assert!(state.items.len() >= 3, "expected a recording, a clip and a screenshot");
+        let reader = library::reader(Some(root.join("hardware-test-thumbnails")), || {});
+        let mut step = 0;
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            library::take(&reader, &mut state, ui.ctx());
+            draw(ui, &mut state);
+            for action in std::mem::take(&mut state.actions) {
+                if let Action::Look { path, thumbnail } = action {
+                    reader.0.send((path, thumbnail)).unwrap();
+                }
+            }
+            if state.selected.is_none() {
+                state.selected = state.items.iter().find(|item| item.kind == state::FileKind::Clip).map(|item| item.path.clone());
+            }
+        });
+        // Long enough for the reader to get through a handful of files.
+        for _ in 0..40 {
+            harness.run_steps(2);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        harness.render().unwrap().save(root.join("shots\\library-real.png")).unwrap();
+        drop(harness);
+        for item in &state.items {
+            let detail = &state.details[&item.path];
+            assert!(detail.info.is_some() && detail.thumb.is_some(), "{} was not read", item.name);
+        }
     }
 }

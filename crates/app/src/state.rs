@@ -1,9 +1,10 @@
 //! What the window shows and what the user has set: plain data. The window draws
 //! it and queues `Action`s; `main` carries those out on the engine.
-use crate::settings;
-use glassview_engine::{AppTrack, Codec, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
+use crate::{settings, win};
+use eframe::egui::TextureHandle;
+use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     time::{Duration, SystemTime},
 };
@@ -21,14 +22,71 @@ pub enum Action {
     Open(PathBuf),
     /// Show a file in its folder.
     Reveal(PathBuf),
+    /// Move a file to the Recycle Bin.
+    Delete(PathBuf),
+    /// Read what a file holds, or its thumbnail, off the window's thread.
+    Look { path: PathBuf, thumbnail: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FileKind {
+    Recording,
+    Clip,
+    Screenshot,
 }
 
 /// A recording, clip or screenshot found in the output folder.
+#[derive(Clone)]
 pub struct Item {
     pub path: PathBuf,
+    /// The file's name without its ending, and without a leading "Glassview".
     pub name: String,
+    /// The game or program it was made in: the folder it lies in. Empty for a
+    /// file in the output folder itself.
+    pub app: String,
+    pub kind: FileKind,
     pub bytes: u64,
     pub modified: SystemTime,
+}
+
+impl Item {
+    /// The name without Glassview's time stamp: "Starfall Clip", or "Recording"
+    /// for a recording of the desktop, whose name is nothing but the stamp.
+    pub fn title(&self) -> String {
+        match stamp(&self.name).map(|at| self.name[..at].trim()) {
+            None => self.name.clone(),
+            Some("") => "Recording".to_owned(),
+            Some(front) => front.to_owned(),
+        }
+    }
+
+    /// Everything the search box looks through, in small letters: the name, the
+    /// program, the day, the kind, and what the file holds ("1080p", "60 fps", "hevc").
+    fn words(&self, info: Option<&Info>) -> String {
+        let (year, month, day, ..) = win::local(self.modified);
+        let kind = match self.kind {
+            FileKind::Clip => "clip",
+            FileKind::Recording => "recording",
+            FileKind::Screenshot => "screenshot",
+        };
+        let held = info.map_or(String::new(), |info| {
+            let rate = if info.fps > 0.0 { format!("{0:.0} fps {0:.0}fps", info.fps) } else { String::new() };
+            format!("{}p {}x{} {rate} {} {}", info.size.1, info.size.0, info.size.1, info.codec, info.codec.replace('.', ""))
+        });
+        format!("{} {} {year:04}-{month:02}-{day:02} {kind} {held}", self.name, self.app).to_lowercase()
+    }
+}
+
+/// What the library has read from a file so far.
+pub struct Detail {
+    /// The file's time and size when it was read. One that has changed since is read again.
+    pub stamp: (SystemTime, u64),
+    /// `None` until it is read, and for a file Windows cannot open.
+    pub info: Option<Info>,
+    pub thumb: Option<TextureHandle>,
+    pub thumb_asked: bool,
+    /// When the window last showed its thumbnail, in `State::t` seconds.
+    pub seen: f64,
 }
 
 pub struct State {
@@ -58,6 +116,19 @@ pub struct State {
     /// Seconds since the window opened.
     pub t: f64,
     pub items: Vec<Item>,
+    /// What the library's search box holds, and its two filters: the kind of
+    /// file (all, clips, recordings, screenshots, favorites) and the length.
+    pub search: String,
+    pub filter: usize,
+    pub length: usize,
+    /// The file whose details the library shows.
+    pub selected: Option<PathBuf>,
+    pub favorites: BTreeSet<PathBuf>,
+    pub details: HashMap<PathBuf, Detail>,
+    /// Where the engine keeps its own thumbnails. `None`, as in tests: none are made.
+    pub thumbs: Option<PathBuf>,
+    /// Bytes free on the drive the output folder is on.
+    pub free: Option<u64>,
     pub preview: Option<eframe::egui::TextureHandle>,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
@@ -83,6 +154,14 @@ impl State {
             toast: None,
             t: 0.0,
             items: Vec::new(),
+            search: String::new(),
+            filter: 0,
+            length: 0,
+            selected: None,
+            favorites: BTreeSet::new(),
+            details: HashMap::new(),
+            thumbs: None,
+            free: None,
             preview: None,
             actions: Vec::new(),
             changed: false,
@@ -156,6 +235,7 @@ impl State {
             folder: self.folder.clone(),
             per_app_folders: self.get("out.games") == 1,
             jpeg_screenshots: self.get("shot.format") == 1,
+            thumbnails: self.thumbs.clone(),
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
             separate_audio: self.get("audio.tracks") == 1,
@@ -177,13 +257,112 @@ impl State {
             .chain(below)
             .filter_map(|path| {
                 let meta = path.metadata().ok()?;
-                let known = matches!(path.extension()?.to_str()?, "mp4" | "png" | "jpg");
+                let ending = path.extension()?.to_str()?.to_owned();
+                let known = matches!(ending.as_str(), "mp4" | "png" | "jpg");
                 let name = path.file_stem()?.to_str()?.trim_start_matches("Glassview ").to_owned();
-                (known && meta.is_file()).then(|| Item { path, name, bytes: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
+                let app = path.parent().filter(|folder| *folder != self.folder).and_then(|folder| folder.file_name()).map_or(String::new(), |folder| folder.to_string_lossy().into_owned());
+                let kind = match stamp(&name) {
+                    _ if ending != "mp4" => FileKind::Screenshot,
+                    Some(at) if name[..at].trim_end().ends_with("Clip") => FileKind::Clip,
+                    _ => FileKind::Recording,
+                };
+                (known && meta.is_file()).then(|| Item { path, name, app, kind, bytes: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
             })
             .collect();
         items.sort_by_key(|item| std::cmp::Reverse(item.modified));
+
+        // What was read from a file that has since changed or gone is dropped; the
+        // file is read again when the library next shows it.
+        let stamps: HashMap<&Path, (SystemTime, u64)> = items.iter().map(|item| (item.path.as_path(), (item.modified, item.bytes))).collect();
+        self.details.retain(|path, detail| stamps.get(path.as_path()) == Some(&detail.stamp));
+        if self.selected.as_ref().is_some_and(|path| !stamps.contains_key(path.as_path())) {
+            self.selected = None;
+        }
+        // Thumbnails are kept only while they are on screen.
+        let now = self.t;
+        self.details.values_mut().filter(|detail| now - detail.seen > 10.0).for_each(|detail| (detail.thumb, detail.thumb_asked) = (None, false));
         self.items = items;
+    }
+
+    /// Asks for what each file holds, once per file. One still being written is
+    /// left until it has been quiet for a few seconds.
+    pub fn read_new(&mut self) {
+        for item in &self.items {
+            let settled = item.modified.elapsed().is_ok_and(|age| age > Duration::from_secs(3));
+            if settled && !self.details.contains_key(&item.path) {
+                self.details.insert(item.path.clone(), Detail { stamp: (item.modified, item.bytes), info: None, thumb: None, thumb_asked: false, seen: 0.0 });
+                self.actions.push(Action::Look { path: item.path.clone(), thumbnail: false });
+            }
+        }
+    }
+
+    /// A file's thumbnail, if Windows has given one. Asks for it otherwise, and
+    /// notes that it is on screen.
+    pub fn thumbnail(&mut self, path: &Path) -> Option<TextureHandle> {
+        let detail = self.details.get_mut(path)?;
+        detail.seen = self.t;
+        if detail.thumb.is_none() && !std::mem::replace(&mut detail.thumb_asked, true) {
+            self.actions.push(Action::Look { path: path.to_owned(), thumbnail: true });
+        }
+        detail.thumb.clone()
+    }
+
+    /// Drops what Glassview keeps about a file that has been deleted: its
+    /// favorite mark and its thumbnail.
+    pub fn forget(&mut self, path: &Path) {
+        self.changed |= self.favorites.remove(path);
+        if let Some(thumbs) = &self.thumbs {
+            let _ = std::fs::remove_file(glassview_engine::thumbnail_file(thumbs, path));
+        }
+    }
+
+    /// Deletes the thumbnails of files that are no longer in the library: the
+    /// ones deleted in Explorer. Does nothing while the library is empty, which
+    /// may only mean its drive is not plugged in.
+    pub fn prune_thumbnails(&self) {
+        let Some(thumbs) = self.thumbs.as_ref().filter(|_| !self.items.is_empty()) else { return };
+        let wanted: std::collections::HashSet<PathBuf> = self.items.iter().map(|item| glassview_engine::thumbnail_file(thumbs, &item.path)).collect();
+        for kept in std::fs::read_dir(thumbs).into_iter().flatten().flatten().map(|entry| entry.path()) {
+            if kept.extension().is_some_and(|ending| ending == "jpg") && !wanted.contains(&kept) {
+                let _ = std::fs::remove_file(kept);
+            }
+        }
+    }
+
+    /// Makes a file a favorite, or no longer one.
+    pub fn favor(&mut self, path: &Path) {
+        if !self.favorites.remove(path) {
+            self.favorites.insert(path.to_owned());
+        }
+        self.changed = true;
+    }
+
+    /// The files that pass the search box and the two filters, as places in `items`.
+    pub fn shown(&self) -> Vec<usize> {
+        let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let passes = |item: &Item| {
+            let info = self.details.get(&item.path).and_then(|detail| detail.info.as_ref());
+            let kind = match self.filter {
+                0 => true,
+                1 => item.kind == FileKind::Clip,
+                2 => item.kind == FileKind::Recording,
+                3 => item.kind == FileKind::Screenshot,
+                _ => self.favorites.contains(&item.path),
+            };
+            // A length filter leaves out pictures, and videos not read yet.
+            let seconds = info.map(|info| info.length.as_secs_f32()).filter(|&seconds| seconds > 0.0);
+            let length = match self.length {
+                0 => true,
+                1 => seconds.is_some_and(|s| s < 30.0),
+                2 => seconds.is_some_and(|s| (30.0..300.0).contains(&s)),
+                _ => seconds.is_some_and(|s| s >= 300.0),
+            };
+            kind && length && (words.is_empty() || {
+                let text = item.words(info);
+                words.iter().all(|word| text.contains(word))
+            })
+        };
+        (0..self.items.len()).filter(|&i| passes(&self.items[i])).collect()
     }
 
     /// The storage limit, in bytes, if one is set.
@@ -198,7 +377,7 @@ impl State {
         let Some(limit) = self.limit() else { return 0 };
         self.scan();
         let mut total: u64 = self.items.iter().map(|item| item.bytes).sum();
-        let mut deleted = 0;
+        let mut deleted = Vec::new();
         // `items` is newest first: go from the far end.
         for item in self.items.iter().rev() {
             if total <= limit {
@@ -207,13 +386,14 @@ impl State {
             let settled = item.modified.elapsed().is_ok_and(|age| age > Duration::from_secs(60));
             if settled && stamped(&item.name) && std::fs::remove_file(&item.path).is_ok() {
                 total -= item.bytes;
-                deleted += 1;
+                deleted.push(item.path.clone());
             }
         }
-        if deleted > 0 {
+        if !deleted.is_empty() {
+            deleted.iter().for_each(|path| self.forget(path));
             self.scan();
         }
-        deleted
+        deleted.len()
     }
     /// The settings as text, one `key=value` a line.
     pub fn save(&self, file: &Path) {
@@ -225,6 +405,7 @@ impl State {
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
         lines.push(format!("apps.voice={}", self.voice.join(",")));
         lines.push(format!("apps.music={}", self.music.join(",")));
+        lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -243,6 +424,7 @@ impl State {
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
                 "apps.voice" => self.voice = programs(value),
                 "apps.music" => self.music = programs(value),
+                "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
                 _ => {
                     // Only known settings, and only values the control can show.
                     let known = settings::items().find(|item| item.key == key);
@@ -275,8 +457,12 @@ fn programs(list: &str) -> Vec<String> {
 /// Whether a file name carries the time stamp Glassview gives its files, as in
 /// "Starfall Clip 2026-11-14 20-15-02". Only such files are ever cleaned up.
 pub fn stamped(name: &str) -> bool {
+    stamp(name).is_some()
+}
+/// Where in a name the time stamp starts.
+fn stamp(name: &str) -> Option<usize> {
     let shape = "dddd-dd-dd dd-dd-dd".as_bytes();
-    name.as_bytes().windows(shape.len()).any(|part| part.iter().zip(shape).all(|(have, want)| if *want == b'd' { have.is_ascii_digit() } else { have == want }))
+    name.as_bytes().windows(shape.len()).position(|part| part.iter().zip(shape).all(|(have, want)| if *want == b'd' { have.is_ascii_digit() } else { have == want }))
 }
 
 /// A gain knob covers -30 dB to +6 dB.
@@ -303,6 +489,7 @@ mod tests {
         state.knob = [0.25, 0.5];
         state.source = 1;
         state.music = programs("Spotify.exe, VLC ");
+        state.favor(Path::new("C:\\Clips\\Best = ever.mp4"));
         state.save(&file);
 
         let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
@@ -311,6 +498,7 @@ mod tests {
         assert_eq!(loaded.settings(), state.settings());
         assert_eq!(loaded.settings().fps, 30);
         assert_eq!(loaded.settings().replay, None);
+        assert_eq!(loaded.favorites, state.favorites);
     }
 
     #[test]
@@ -349,6 +537,63 @@ mod tests {
         assert_eq!(state.clean_up(), 3);
         let left: Vec<&str> = state.items.iter().map(|item| item.name.as_str()).collect();
         assert_eq!(left, ["Clip 2026-11-14 10-00-00", "My holiday film"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_library_finds_files_by_word_kind_length_and_favorite() {
+        let folder = std::env::temp_dir().join(format!("glassview-library-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("Starfall")).unwrap();
+        for name in ["Starfall\\Starfall Clip 2026-11-10 10-00-00.mp4", "Starfall\\Starfall 2026-11-10 11-00-00.mp4", "Glassview Screenshot 2026-11-12 09-00-00.png", "My holiday film.mp4"] {
+            std::fs::write(folder.join(name), b"x").unwrap();
+        }
+        let mut state = State::new(folder.clone());
+        state.scan();
+        let titles = |state: &State| {
+            let mut titles: Vec<String> = state.shown().iter().map(|&i| state.items[i].title()).collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(titles(&state), ["My holiday film", "Screenshot", "Starfall", "Starfall Clip"]);
+
+        // Words: every one must be found, in the name, the program, the day or the kind.
+        state.search = "STARFALL clip".into();
+        assert_eq!(titles(&state), ["Starfall Clip"]);
+        state.search = "2026-11-10".into();
+        assert_eq!(titles(&state), ["Starfall", "Starfall Clip"], "the stamp in a name is searched");
+        state.search = "holiday screenshot".into();
+        assert!(titles(&state).is_empty());
+
+        // What a file holds is searched once it has been read.
+        state.search = "hevc 1440p".into();
+        assert!(titles(&state).is_empty());
+        state.read_new(); // nothing asked for: the files are seconds old, perhaps still being written
+        assert!(state.actions.is_empty());
+        let clip = state.items.iter().find(|item| item.kind == FileKind::Clip).unwrap().clone();
+        let read = Info { length: Duration::from_secs(20), size: (2560, 1440), fps: 60.0, codec: "HEVC".into(), audio_tracks: 1 };
+        state.details.insert(clip.path.clone(), Detail { stamp: (clip.modified, clip.bytes), info: Some(read), thumb: None, thumb_asked: false, seen: 0.0 });
+        assert_eq!(titles(&state), ["Starfall Clip"]);
+        state.search = "60 fps".into();
+        assert_eq!(titles(&state), ["Starfall Clip"]);
+
+        // The filters.
+        state.search.clear();
+        state.filter = 2;
+        assert_eq!(titles(&state), ["My holiday film", "Starfall"], "recordings are the videos that are not clips");
+        state.filter = 4;
+        assert!(titles(&state).is_empty());
+        state.favor(&clip.path);
+        assert_eq!(titles(&state), ["Starfall Clip"]);
+        (state.filter, state.length) = (0, 1);
+        assert_eq!(titles(&state), ["Starfall Clip"], "only the clip is known to be under 30 seconds");
+        state.length = 3;
+        assert!(titles(&state).is_empty());
+
+        // A file that changes is read again; one that goes is forgotten.
+        std::fs::write(&clip.path, b"longer now").unwrap();
+        state.scan();
+        assert!(state.details.is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }
 

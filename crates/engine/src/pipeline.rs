@@ -493,7 +493,8 @@ impl Pipeline {
                 Ok(path) => {
                     let (to_file, inbox) = channel();
                     let shared = shared.clone();
-                    writers.push(std::thread::spawn(move || record(path, inbox, shared)));
+                    let thumbnail = self.thumbnail(settings);
+                    writers.push(std::thread::spawn(move || record(path, inbox, shared, thumbnail)));
                     let mut recording = Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN };
                     // A file must start on a keyframe. With instant replay on, the
                     // newest one is already in the buffer, at most two seconds
@@ -548,6 +549,7 @@ impl Pipeline {
         // The packets are shared with the buffer, not copied, so taking them is
         // instant, and the file is written off the capture thread.
         let shared = shared.clone();
+        let thumbnail = self.thumbnail(settings);
         writers.push(std::thread::spawn(move || {
             let formats = formats;
             let written = (|| {
@@ -560,11 +562,29 @@ impl Pipeline {
                 }
                 mux.finish()
             })();
+            if let (Ok(()), Some((folder, picture))) = (&written, &thumbnail) {
+                desktop::keep_thumbnail(folder, &path, picture);
+            }
             match written {
                 Ok(()) => shared.emit(Event::ClipSaved(path)),
                 Err(e) => shared.fail(format!("The clip could not be saved: {}", e.message())),
             }
         }));
+    }
+
+    /// What is on screen now, small, and the folder it is to be kept in: the
+    /// thumbnail of a clip saved now or a recording started now. `None` if the
+    /// settings ask for none, or the picture could not be read.
+    fn thumbnail(&mut self, settings: &Settings) -> Option<(PathBuf, (u32, u32, Vec<u8>))> {
+        let folder = settings.thumbnails.clone()?;
+        self.to_preview.convert(&self.preview.1).ok()?;
+        let staging = capture::staging_like(&self.capture.device, &self.preview.0).ok()?;
+        let (width, height, rgba) = capture::read_rgba(&self.capture.context, &staging, &self.preview.0).ok()?;
+        // Every second or third pixel: about 480 across is plenty for a card.
+        let step = width.div_ceil(480).max(1) as usize;
+        let rows = rgba.chunks_exact(width as usize * 4).step_by(step);
+        let small: Vec<u8> = rows.flat_map(|row| row.chunks_exact(4).step_by(step).flatten().copied()).collect();
+        Some((folder, (width.div_ceil(step as u32), height.div_ceil(step as u32), small)))
     }
 
     fn screenshot(&mut self, window: bool, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
@@ -632,12 +652,17 @@ fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
 
 /// The thread that owns one recording's file. It ends, and completes the file,
 /// when the engine drops its end of the channel.
-fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>) {
+fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, thumbnail: Option<(PathBuf, (u32, u32, Vec<u8>))>) {
     let written = (|| -> std::io::Result<bool> {
         let mut file = None;
         for message in inbox {
             match (message, &mut file) {
-                (ToFile::Formats(formats), _) => file = Some(Fmp4::create(&path, &formats.video, formats.sink.1.len())?),
+                (ToFile::Formats(formats), _) => {
+                    file = Some(Fmp4::create(&path, &formats.video, formats.sink.1.len())?);
+                    if let Some((folder, picture)) = &thumbnail {
+                        desktop::keep_thumbnail(folder, &path, picture);
+                    }
+                }
                 (ToFile::Packet(packet), Some(file)) => file.write(&packet)?,
                 (ToFile::Packet(_), None) => {}
             }

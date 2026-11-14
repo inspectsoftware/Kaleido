@@ -1,22 +1,30 @@
 //! The few Windows calls the window needs: known folders, the folder picker,
 //! opening things, the confirmation sound.
 use std::{
-    os::windows::process::CommandExt,
+    os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use windows::{
     Win32::{
+        Foundation::{FILETIME, SIZE, SYSTEMTIME},
+        Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW},
+        Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
-            Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
+            Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
             Diagnostics::Debug::MessageBeep,
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
+            Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
         UI::{
-            Shell::{FOLDERID_Videos, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH, ShellExecuteW},
+            Shell::{
+                FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Videos, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
+                SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_THUMBNAILONLY, ShellExecuteW,
+            },
             WindowsAndMessaging::{MB_OK, SW_SHOWNORMAL},
         },
     },
-    core::{HSTRING, PWSTR, w},
+    core::{HSTRING, PCWSTR, PWSTR, w},
 };
 
 /// Takes a string Windows allocated, and frees it.
@@ -50,6 +58,11 @@ pub fn settings_file() -> PathBuf {
         return home.join("settings.txt");
     }
     PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Glassview").join("settings.txt")
+}
+
+/// Where the engine keeps its own thumbnails of the files it makes.
+pub fn thumbnails() -> PathBuf {
+    settings_file().with_file_name("thumbnails")
 }
 
 /// Asks the user for a folder, starting in `start`. `None` if they cancelled.
@@ -97,5 +110,107 @@ pub fn start_with_windows(on: bool) {
 pub fn beep() {
     unsafe {
         let _ = MessageBeep(MB_OK);
+    }
+}
+
+/// A file's thumbnail from Windows, as RGBA pixels no larger than `width` by
+/// `height`. `None` when Windows has none to give: a video in a codec it has no
+/// decoder for, or a file that is still being written.
+pub fn thumbnail(path: &Path, width: i32, height: i32) -> Option<(usize, usize, Vec<u8>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: width, cy: height }, SIIGBF_THUMBNAILONLY).ok()?;
+        let mut shape = BITMAP::default();
+        GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut shape as *mut _ as _));
+        let (w, h) = (shape.bmWidth, shape.bmHeight);
+        // Ask for 32-bit pixels, top row first, whatever the bitmap is inside.
+        let mut wanted = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut pixels = vec![0u8; (w.max(0) * h.max(0) * 4) as usize];
+        let dc = CreateCompatibleDC(None);
+        let rows = GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr() as _), &mut wanted, DIB_RGB_COLORS);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+        // Windows puts blue first, and its alpha means nothing for a video frame.
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        (w > 0 && rows == h).then_some((w as usize, h as usize, pixels))
+    }
+}
+
+/// Moves a file to the Recycle Bin, and says whether it went. Where there is no
+/// bin (a network drive, a file too large for it) Windows asks the user itself
+/// before it deletes for good.
+pub fn recycle(path: &Path) -> bool {
+    // A list of names, ended by an empty one.
+    let from: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_WANTNUKEWARNING;
+    let mut job = SHFILEOPSTRUCTW { wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: flags.0 as u16, ..Default::default() };
+    unsafe { SHFileOperationW(&mut job) == 0 && !job.fAnyOperationsAborted.as_bool() && !path.exists() }
+}
+
+/// How many bytes are free on the drive a folder is on.
+pub fn free_space(folder: &Path) -> Option<u64> {
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(folder.as_os_str()), Some(&mut free), None, None).ok()? };
+    Some(free)
+}
+
+/// A file's time as the clock on the wall had it: year, month, day, hour, minute.
+pub fn local(time: SystemTime) -> (u16, u16, u16, u16, u16) {
+    // Windows counts 100 ns steps from the year 1601.
+    let since_1970 = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let ticks = (since_1970.as_secs() + 11_644_473_600) * 10_000_000 + since_1970.subsec_nanos() as u64 / 100;
+    let file_time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let (mut utc, mut here) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+    unsafe {
+        let _ = FileTimeToSystemTime(&file_time, &mut utc);
+        if SystemTimeToTzSpecificLocalTime(None, &utc, &mut here).is_err() {
+            here = utc;
+        }
+    }
+    (here.wYear, here.wMonth, here.wDay, here.wHour, here.wMinute)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_time_becomes_a_local_date() {
+        // Noon UTC is the same day everywhere from UTC-11 to UTC+11.
+        let noon = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_794_657_600); // 2026-11-14 12:00 UTC
+        let (year, month, day, ..) = local(noon);
+        assert_eq!((year, month, day), (2026, 11, 14));
+    }
+
+    /// Needs the files the engine's hardware tests leave in target\hardware-test,
+    /// and puts one small file in the Recycle Bin:
+    /// cargo test -p glassview windows_gives -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn windows_gives_thumbnails_and_takes_files_to_the_bin() {
+        let made = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target\\hardware-test");
+        let mut seen = 0;
+        for file in std::fs::read_dir(&made).expect("run the engine's hardware tests first").flatten() {
+            let found = thumbnail(&file.path(), 384, 216);
+            println!("{}: {:?}", file.file_name().to_string_lossy(), found.as_ref().map(|(w, h, _)| (w, h)));
+            // Windows has none for a codec it cannot decode (HEVC, on many PCs).
+            let Some((w, h, pixels)) = found else { continue };
+            assert!(w <= 384 && h <= 216 && pixels.len() == w * h * 4);
+            // A real picture, not one flat colour.
+            assert!(pixels.chunks_exact(4).any(|pixel| pixel[..3] != pixels[..3]));
+            seen += 1;
+        }
+        assert!(seen >= 1, "Windows gave no thumbnail at all, not even of the screenshot");
+        assert!(free_space(&made).is_some_and(|free| free > 0));
+
+        let scrap = std::env::temp_dir().join(format!("glassview-recycle-test-{}.txt", std::process::id()));
+        std::fs::write(&scrap, "made by a Glassview test").unwrap();
+        assert!(recycle(&scrap));
+        assert!(!scrap.exists());
+        assert!(!recycle(&scrap), "a file that is not there cannot be moved");
     }
 }

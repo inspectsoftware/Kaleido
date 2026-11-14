@@ -84,6 +84,8 @@ holds up capture.
 | Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. |
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
+| Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. |
+| Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
 
 Not built: the `Devices` seam with fake capture and a fake encoder. There is one real
 capture method and one real encoder family so far, so a trait here would be a guess.
@@ -103,20 +105,37 @@ brings the first one's window up. `GLASSVIEW_DATA=<folder>` moves its settings a
 default output there, which is how test runs stay out of the user's own files.
 
 **Every control in the window works.** A setting that is not implemented yet is not
-shown. Waiting for their feature: encoder choice (HEVC, AV1), capture method, HDR,
-per-app audio, separate audio tracks, rebinding hotkeys, presets, disk limits.
+shown. Waiting for their feature: AV1, capture method, HDR, rebinding hotkeys,
+presets.
 
-### library (not built)
+### library (`crates/app/src/library.rs`, built in part)
 
-Trimming, thumbnails and deleting. Today the window's "Files" panel is a plain list
-of the output folder (`State::scan`), and a click opens the file in the user's own
-player. There is no database: the folder is the truth.
+The second view of the window: every saved file as a card with its thumbnail, a
+search box, two filters, and the picked file's details with play, show in folder,
+favorite and delete (to the Recycle Bin). There is no database: the output folder is
+the truth (`State::scan`, the folder and one level of folders in it), and favorites
+are lines in the settings file.
+
+- What a file holds comes from `glassview_engine::probe`, read on a thread of the
+  library's own and kept until the file changes. A file written to in the last few
+  seconds is left alone.
+- A thumbnail is the picture the engine kept when it made the file
+  (`Settings::thumbnails`, in `%APPDATA%\Glassview\thumbnails`), or else Windows'
+  own. Glassview's are needed because Windows has no thumbnail for a codec it
+  cannot decode, and HEVC is one on most PCs. Only cards on screen have their
+  thumbnail loaded, and it is dropped ten seconds after it was last shown.
+- The search box matches every word against the name, the program's folder, the
+  day, the kind, and what the file holds ("1080p", "60 fps", "hevc").
+
+Not built: trimming, tags, playing inside the window, batch export.
 
 ## Testing
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p glassview` draws the real window from made-up engine
-  state, off screen, to `target/shots/studio.png`.
+  state, off screen, to `target/shots/studio.png` and `library.png`. Two tests
+  marked ignored read real files (the ones the engine's hardware test leaves):
+  `cargo test -p glassview -- --ignored --test-threads=1`.
 - **Engine on real hardware**:
   `cargo test -p glassview-engine -- --ignored --test-threads=1`. It
   records, clips and takes a screenshot on this PC's display, checks 60 fps is held
@@ -160,13 +179,20 @@ player. There is no database: the folder is the truth.
   AV1 yet, so it is not offered.
 - A recording's pieces reach the file through Windows' cache. A crash of Glassview
   loses at most the last second; a power cut can lose the few seconds not yet on disk.
+- The frame rate the library shows is the file's average: a clip with a stall in it
+  reads lower than it was recorded at.
+- The first frame after capture starts can be followed by a third of a second
+  without frames. A clip that reaches back to that moment carries the stall.
+- Playing a file opens the user's own player. For HEVC that player needs its own
+  decoder; Windows ships none.
 - Started with `--hidden` (Start with Windows), the window shows for one frame
   before it hides: eframe shows it after its first paint whatever it is told.
 
 ## Look
 
 The main window is the **Studio** layout: preview and a strip of instrument tiles on
-the left, settings or recent files on the right, actions along the top. The owner
+the left, settings on the right, actions along the top. A switch in the top bar
+swaps everything under it for the library. The owner
 picked it on 2026-11-14 out of three prototype variants. The other two (a clips-first
 Library and a hotkey Overlay) are on branch `prototype/ui-variants`.
 

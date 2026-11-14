@@ -17,10 +17,13 @@ mod encode;
 mod fmp4;
 mod mux;
 mod pipeline;
+mod probe;
 pub mod replay;
 
 pub use audio::{AppTrack, MICROPHONE, SYSTEM};
 pub use encode::{Codec, codecs};
+pub use desktop::thumbnail_file;
+pub use probe::{Info, probe};
 
 use std::{
     path::PathBuf,
@@ -75,6 +78,11 @@ pub struct Settings {
     pub per_app_folders: bool,
     /// Save screenshots as JPEG instead of PNG.
     pub jpeg_screenshots: bool,
+    /// Where to put a small picture of each clip and recording as it is made
+    /// (`thumbnail_file` names it). The library shows it where Windows has no
+    /// thumbnail to give, such as HEVC without Windows' HEVC decoder. `None`:
+    /// none are made.
+    pub thumbnails: Option<PathBuf>,
     /// Record what the PC plays, and the microphone.
     pub system_audio: bool,
     pub microphone: bool,

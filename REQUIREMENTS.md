@@ -205,7 +205,7 @@ competitive.
 - [~] PNG, JPEG and WebP: PNG and JPEG. Windows has no WebP encoder to use
 - [x] Lossless screenshot option
 - [x] Automatic screenshot organization: into the folder of the program in front
-- [~] Screenshot history: the Files panel lists them
+- [x] Screenshot history: the library lists them, with a filter of their own
 - [ ] Screenshot annotations
 - [ ] OCR text extraction
 - [x] Automatic screenshot naming
@@ -215,26 +215,29 @@ competitive.
 
 Users should not have to dig through Windows folders to find their clips.
 
-- [ ] Video thumbnail generation
+- [x] Video thumbnail generation: Glassview keeps a small picture of each clip and
+      recording as it makes it, and uses Windows' thumbnail for other files. Its own
+      is needed for HEVC, which Windows cannot decode without an extra codec
 - [ ] Timeline previews
-- [ ] Search by filename
-- [ ] Search by application/game
-- [ ] Search by recording date
-- [ ] Filter by duration
-- [ ] Filter by resolution
-- [ ] Filter by FPS
-- [ ] Filter by codec
-- [ ] Favorite clips
+- [x] Search by filename
+- [x] Search by application/game: the folder a file is in is searched
+- [x] Search by recording date: written as 2026-11-14
+- [x] Filter by duration: under 30 s, 30 s to 5 min, over 5 min
+- [~] Filter by resolution: by typing `1080p` in the search box; no control of its own
+- [~] Filter by FPS: by typing `60 fps` in the search box
+- [~] Filter by codec: by typing `hevc` or `h264` in the search box
+- [x] Favorite clips
 - [ ] Tags
 - [ ] Collections
-- [ ] Clip metadata
+- [x] Clip metadata: kind, program, date, size, length, picture size, frame rate,
+      codec, audio tracks
 - [~] Video playback: a click opens the file in the user's own player
 - [ ] Basic trimming
-- [ ] Clip deletion
+- [x] Clip deletion: to the Recycle Bin
 - [ ] Batch export
 - [ ] File integrity verification
 - [ ] Duplicate detection
-- [ ] Disk space tracking
+- [x] Disk space tracking: the library's total size and the drive's free space
 
 Wanted in particular: a searchable recording timeline, so every recording made while
 playing one game can be found without reading file names.

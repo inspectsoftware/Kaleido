@@ -12,6 +12,7 @@ use crate::{
 use std::{
     fs::File,
     io::{self, Write},
+    os::windows::fs::FileExt,
     path::Path,
 };
 
@@ -49,12 +50,17 @@ pub struct Fmp4 {
     written: u64,
     /// Where each piece's video starts in time and in the file, for seeking.
     index: Vec<(u64, u64)>,
+    /// Where in the file its length is to be written at the end, and how far
+    /// the video has got.
+    length_at: u64,
+    end: i64,
 }
 
 impl Fmp4 {
     /// Creates the file and writes its header. Audio is AAC, 48 kHz stereo.
     pub fn create(path: &Path, video: &VideoFormat, audio_tracks: usize) -> io::Result<Self> {
         let mut head = Vec::new();
+        let mut length_at = 0;
         boxed(&mut head, b"ftyp", |b| b.extend_from_slice(b"iso5\0\0\0\x01iso5iso6mp41"));
         boxed(&mut head, b"moov", |b| {
             full(b, b"mvhd", 0, 0, |b| {
@@ -69,6 +75,13 @@ impl Fmp4 {
                 track(b, audio as u32 + 2, AUDIO_SCALE as u32, None);
             }
             boxed(b, b"mvex", |b| {
+                // The length of the whole film, in milliseconds. Unknown now: a
+                // place is kept for it, and `finish` fills it in. A recording
+                // cut off by a crash keeps the zero, and still plays.
+                full(b, b"mehd", 1, 0, |b| {
+                    length_at = b.len() as u64;
+                    b.extend_from_slice(&[0; 8]);
+                });
                 for id in 1..=audio_tracks as u32 + 1 {
                     full(b, b"trex", 0, 0, |b| put(b, &[id, 1, 0, 0, 0]));
                 }
@@ -76,7 +89,7 @@ impl Fmp4 {
         });
         let mut file = File::create(path)?;
         file.write_all(&head)?;
-        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new() })
+        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, end: 0 })
     }
 
     /// Adds a packet. Packets before the first video keyframe are skipped: a file
@@ -88,6 +101,9 @@ impl Fmp4 {
         }
         let Some(start) = self.start.filter(|start| packet.pts >= *start) else { return Ok(()) };
         let pts = packet.pts - start;
+        if video {
+            self.end = self.end.max(pts + packet.duration);
+        }
         if video && pts - self.piece_start >= PIECE {
             self.close_piece()?;
             self.piece_start = pts;
@@ -184,6 +200,8 @@ impl Fmp4 {
             full(b, b"mfro", 0, 0, |b| put(b, &[size]));
         });
         self.file.write_all(&tail)?;
+        let milliseconds = (self.end.max(0) as u64 * 1000) / SECOND as u64;
+        self.file.seek_write(&milliseconds.to_be_bytes(), self.length_at)?;
         self.file.sync_all()
     }
 }
@@ -412,6 +430,9 @@ mod tests {
         // The file's time starts at zero even though the packets started at 5 s.
         let tfdt = bytes.windows(4).position(|w| w == b"tfdt").unwrap();
         assert_eq!(&bytes[tfdt + 8..tfdt + 16], &[0; 8]);
+        // The header says how long the film is: 35 frames of a tenth of a second.
+        let mehd = bytes.windows(4).position(|w| w == b"mehd").unwrap();
+        assert_eq!(u64::from_be_bytes(bytes[mehd + 8..mehd + 16].try_into().unwrap()), 3500);
     }
 
     #[test]
