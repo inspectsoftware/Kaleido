@@ -21,6 +21,7 @@ mod convert;
 mod desktop;
 mod encode;
 mod fmp4;
+mod gif;
 mod mux;
 mod pipeline;
 mod pointer;
@@ -33,6 +34,7 @@ pub use audio::{AppTrack, MICROPHONE, SYSTEM};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, codecs};
+pub use gif::gif;
 pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};

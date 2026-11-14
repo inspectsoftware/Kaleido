@@ -148,7 +148,9 @@ wait until the engine is competitive.
 - [x] Automatic buffer recovery
 - [ ] Replay preview
 - [x] Replay trimming: the library's trim view
-- [ ] Save replay as GIF
+- [~] Save replay as GIF: from the trim view, the part between the two ends, up to
+      30 s, 15 pictures a second, 480 pixels at most. For videos Windows can decode:
+      H.264 always, HEVC and AV1 only with Windows' extra codecs
 - [ ] Save replay as WebM
 - [x] Save replay as MP4
 
@@ -241,7 +243,8 @@ competitive.
 - [ ] Screenshot annotations
 - [ ] OCR text extraction
 - [x] Automatic screenshot naming
-- [ ] GIF recording
+- [~] GIF recording: a GIF is made from a saved clip (the trim view), not recorded
+      as one
 
 ## 2.6 Glassview Replay Library
 
@@ -272,7 +275,8 @@ Users should not have to dig through Windows folders to find their clips.
       nothing encoded again. It starts on the keyframe at or before the start mark,
       up to 2 s earlier
 - [x] Clip deletion: to the Recycle Bin
-- [ ] Batch export
+- [x] Batch export: Ctrl and a click picks several files; they can be copied to a
+      folder, moved to the Recycle Bin or made favorites together
 - [x] File integrity verification: "check" reads a video through, every track, and
       says whether it is whole or where it stops
 - [ ] Duplicate detection

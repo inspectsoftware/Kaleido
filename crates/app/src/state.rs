@@ -24,6 +24,9 @@ pub enum Action {
     Reveal(PathBuf),
     /// Move a file to the Recycle Bin.
     Delete(PathBuf),
+    /// Move several files to the Recycle Bin, or copy them to a folder the user picks.
+    DeleteMany(Vec<PathBuf>),
+    CopyOut(Vec<PathBuf>),
     /// Mark this moment in the recording and in instant replay.
     Bookmark,
     /// Work for the thread that reads saved files.
@@ -41,6 +44,8 @@ pub enum Ask {
     Trim(PathBuf, Duration, Duration),
     /// Read a video through, to see that it is whole.
     Verify(PathBuf),
+    /// Save the part of a video between two moments as a GIF beside it.
+    Gif(PathBuf, Duration, Duration),
     /// The trim view has closed: let go of its file.
     Close,
 }
@@ -177,6 +182,8 @@ pub struct State {
     pub length: usize,
     /// The file whose details the library shows.
     pub selected: Option<PathBuf>,
+    /// More files picked with it (Ctrl and a click), to act on together.
+    pub also: BTreeSet<PathBuf>,
     pub favorites: BTreeSet<PathBuf>,
     /// The user's own words for a file, as typed. Searching finds them, so a tag
     /// shared by several files is a collection.
@@ -218,6 +225,7 @@ impl State {
             filter: 0,
             length: 0,
             selected: None,
+            also: BTreeSet::new(),
             favorites: BTreeSet::new(),
             tags: HashMap::new(),
             details: HashMap::new(),
@@ -373,7 +381,7 @@ impl State {
             .filter_map(|path| {
                 let meta = path.metadata().ok()?;
                 let ending = path.extension()?.to_str()?.to_owned();
-                let known = matches!(ending.as_str(), "mp4" | "png" | "jpg");
+                let known = matches!(ending.as_str(), "mp4" | "png" | "jpg" | "gif");
                 let name = path.file_stem()?.to_str()?.trim_start_matches("Glassview ").to_owned();
                 let app = path.parent().filter(|folder| *folder != self.folder).and_then(|folder| folder.file_name()).map_or(String::new(), |folder| folder.to_string_lossy().into_owned());
                 let kind = match stamp(&name) {
@@ -393,6 +401,7 @@ impl State {
         if self.selected.as_ref().is_some_and(|path| !stamps.contains_key(path.as_path())) {
             self.selected = None;
         }
+        self.also.retain(|path| stamps.contains_key(path.as_path()));
         // The video in the trim view changed or went: what the view shows is stale.
         if self.trim.as_ref().is_some_and(|trim| !self.details.contains_key(&trim.path)) {
             self.end_trim();
@@ -461,6 +470,28 @@ impl State {
                 let _ = std::fs::remove_file(kept);
             }
         }
+    }
+
+    /// A click on a file in the library. Alone it picks that file; with Ctrl held
+    /// it adds the file to those picked, or takes it out again.
+    pub fn pick(&mut self, path: &Path, with_ctrl: bool) {
+        if !with_ctrl {
+            self.also.clear();
+            self.selected = Some(path.to_owned());
+        } else if self.selected.as_deref() == Some(path) {
+            // The one whose details show steps down: another of the picked takes its place.
+            self.selected = self.also.pop_first();
+        } else if !self.also.remove(path) {
+            match &self.selected {
+                Some(_) => drop(self.also.insert(path.to_owned())),
+                None => self.selected = Some(path.to_owned()),
+            }
+        }
+    }
+
+    /// Every file picked: the one whose details show, and those picked with it.
+    pub fn picked_files(&self) -> Vec<PathBuf> {
+        self.selected.iter().chain(&self.also).cloned().collect()
     }
 
     /// Makes a file a favorite, or no longer one.
@@ -778,6 +809,21 @@ mod tests {
         assert_eq!(titles(&state), ["Starfall Clip"], "only the clip is known to be under 30 seconds");
         state.length = 3;
         assert!(titles(&state).is_empty());
+
+        // Picking: a click picks one file, Ctrl and a click adds or removes others.
+        let (first, second) = (state.items[0].path.clone(), state.items[1].path.clone());
+        state.pick(&first, false);
+        state.pick(&second, true);
+        state.pick(&clip.path, true);
+        assert_eq!(state.picked_files().len(), 3);
+        state.pick(&second, true);
+        assert_eq!(state.picked_files().len(), 2, "Ctrl and a click on a picked file lets it go");
+        state.pick(&first, true);
+        assert_eq!(state.picked_files(), [clip.path.clone()], "the one that showed its details went; the other took its place");
+        state.pick(&second, true);
+        state.pick(&first, false);
+        assert_eq!(state.picked_files(), [first.clone()], "a plain click picks one file alone");
+        state.selected = None;
 
         // The trim view opens on a video whose length is known, all of it picked.
         state.start_trim(&state.items[0].path.clone());

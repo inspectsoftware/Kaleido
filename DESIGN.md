@@ -88,6 +88,7 @@ holds up capture.
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
 | Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. |
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
+| GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
 
 Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
@@ -151,7 +152,10 @@ are lines in the settings file.
 - Tags are the user's own words for a file, kept in the settings file and searched
   with everything else. `verify` reads a video through without decoding it.
 
-Not built: playing with sound inside the window, batch export.
+- Ctrl and a click picks several files; the details then offer what can be done to
+  all of them: favorite, copy to a folder, Recycle Bin.
+
+Not built: playing with sound inside the window.
 
 ## Testing
 

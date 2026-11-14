@@ -192,6 +192,18 @@ impl App {
                         state.say("Windows could not delete that file. Is it still being recorded?", true);
                     }
                 }
+                Action::DeleteMany(files) => {
+                    let gone = files.iter().filter(|file| win::recycle(file)).inspect(|file| state.forget(file)).count();
+                    state.say(format!("Moved {gone} of {} files to the Recycle Bin", files.len()), gone < files.len());
+                    state.scan();
+                }
+                Action::CopyOut(files) => {
+                    if let Some(folder) = win::pick_folder(&state.folder) {
+                        // A file of the same name already there is left alone.
+                        let copied = files.iter().filter(|file| file.file_name().is_some_and(|name| !folder.join(name).exists() && std::fs::copy(file, folder.join(name)).is_ok())).count();
+                        state.say(format!("Copied {copied} of {} files", files.len()), copied < files.len());
+                    }
+                }
                 Action::Bookmark => self.engine.send(Command::Bookmark),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
             }

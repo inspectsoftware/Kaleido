@@ -28,7 +28,7 @@ pub fn probe(file: &Path) -> Option<Info> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         match file.extension()?.to_str()?.to_lowercase().as_str() {
-            "png" | "jpg" | "jpeg" => picture(file),
+            "png" | "jpg" | "jpeg" | "gif" => picture(file),
             _ => video(file),
         }
     }
@@ -40,7 +40,11 @@ unsafe fn picture(file: &Path) -> Option<Info> {
         let decoder = factory.CreateDecoderFromFilename(&HSTRING::from(file.as_os_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
         let (mut width, mut height) = (0, 0);
         decoder.GetFrame(0).ok()?.GetSize(&mut width, &mut height).ok()?;
-        let codec = if file.extension()?.to_str()?.eq_ignore_ascii_case("png") { "PNG" } else { "JPEG" };
+        let codec = match file.extension()?.to_str()?.to_lowercase().as_str() {
+            "png" => "PNG",
+            "gif" => "GIF",
+            _ => "JPEG",
+        };
         Some(Info { size: (width, height), codec: codec.to_owned(), ..Default::default() })
     }
 }

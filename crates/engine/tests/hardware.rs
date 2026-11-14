@@ -526,6 +526,23 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
     println!("two thirds of it: {:?}", glassview_engine::verify(&cut));
     assert!(glassview_engine::verify(&cut).is_err(), "a file with a third missing is not whole");
     assert!(glassview_engine::verify(&folder.join("not there.mp4")).is_err());
+    // A GIF of two seconds of the clip: 30 pictures, 480 wide, that another
+    // program reads. Only where Windows can decode the video.
+    let moving = folder.join("clip.gif");
+    match glassview_engine::gif(&clip, Duration::from_millis(500), Duration::from_millis(2500), &moving) {
+        Ok(()) => {
+            let read = std::process::Command::new("ffprobe").args(["-v", "error", "-count_frames", "-show_entries", "stream=codec_name,width,height,nb_read_frames", "-of", "csv=p=0"]).arg(&moving).output().expect("ffprobe is needed for this test");
+            let seen = String::from_utf8_lossy(&read.stdout).trim().to_owned();
+            println!("the GIF, as ffprobe reads it: {seen} ({} bytes)", std::fs::metadata(&moving).unwrap().len());
+            assert_eq!(seen, "gif,480,270,30");
+            assert_eq!(glassview_engine::probe(&moving).map(|info| (info.size, info.codec)), Some(((480, 270), "GIF".to_owned())));
+        }
+        Err(why) => {
+            println!("no GIF: {why}");
+            assert_ne!(codec(), Codec::H264, "an H.264 clip could not be turned into a GIF");
+            assert!(!moving.exists());
+        }
+    }
     assert!(glassview_engine::trim(&recording, Duration::from_secs(50), Duration::from_secs(60), &folder.join("nothing.mp4")).is_err(), "a part past the end is no file");
     assert!(!folder.join("nothing.mp4").exists());
 }

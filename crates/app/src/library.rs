@@ -25,8 +25,9 @@ pub enum Found {
     Thumbnail(Option<Picture>),
     /// The picture a video shows at the moment asked for. `None`: Windows cannot decode it.
     Frame(Option<Picture>),
-    /// The trimmed copy, or why there is none, in words for the user.
-    Trimmed(Result<PathBuf, String>),
+    /// A file made from this one (a trimmed copy, a GIF) with what to say about
+    /// it, or why there is none, in words for the user.
+    Made(Result<(PathBuf, &'static str), String>),
     /// The file read through: its pictures and the time of the last. Or the time at which reading stopped.
     Verified(Result<(u64, Duration), Duration>),
 }
@@ -75,14 +76,19 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                     let picture = viewer.as_mut().and_then(|(_, viewer)| viewer.frame(at));
                     (path, Found::Frame(picture))
                 }
+                Ask::Gif(path, from, to) => {
+                    let into = unused(&path, "", "gif");
+                    let done = glassview_engine::gif(&path, from, to, &into);
+                    (path, Found::Made(done.map(|()| (into, "GIF saved"))))
+                }
                 Ask::Trim(path, from, to) => {
-                    let copy = unused(&path);
+                    let copy = unused(&path, " trim", "mp4");
                     let done = glassview_engine::trim(&path, from, to, &copy).map_err(|e| format!("The trimmed copy could not be saved: {}", e.message()));
                     // The copy looks like the original until it has a thumbnail of its own.
                     if let (Ok(()), Some(beside)) = (&done, &beside) {
                         let _ = std::fs::copy(glassview_engine::thumbnail_file(beside, &path), glassview_engine::thumbnail_file(beside, &copy));
                     }
-                    (path, Found::Trimmed(done.map(|()| copy)))
+                    (path, Found::Made(done.map(|()| (copy, "Trimmed copy saved"))))
                 }
                 Ask::Verify(path) => (path.clone(), Found::Verified(glassview_engine::verify(&path))),
                 Ask::Close => {
@@ -99,10 +105,11 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
     (ask, told)
 }
 
-/// A name for a trimmed copy of `source`, beside it, that no file has yet.
-fn unused(source: &Path) -> PathBuf {
+/// A name beside `source` that no file has yet: its own name, then `added`
+/// (such as " trim"), then the ending.
+fn unused(source: &Path, added: &str, ending: &str) -> PathBuf {
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-    let names = (1..).map(|n| if n == 1 { format!("{stem} trim.mp4") } else { format!("{stem} trim ({n}).mp4") });
+    let names = (1..).map(|n| if n == 1 { format!("{stem}{added}.{ending}") } else { format!("{stem}{added} ({n}).{ending}") });
     names.map(|name| source.with_file_name(name)).find(|path| !path.exists()).unwrap()
 }
 
@@ -130,15 +137,15 @@ pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
                     None => trim.viewable = trim.frame.is_some(),
                 }
             }
-            Found::Trimmed(Ok(copy)) => {
-                s.say("Trimmed copy saved", false);
+            Found::Made(Ok((copy, saved))) => {
+                s.say(saved, false);
                 s.end_trim();
                 s.scan();
                 s.selected = Some(copy);
             }
             Found::Verified(Ok((pictures, last))) => s.say(format!("The file is whole: {pictures} pictures, {} long", mmss(last.as_secs() as u32)), false),
             Found::Verified(Err(at)) => s.say(format!("The file is damaged: it cannot be read past {}", mmss(at.as_secs() as u32)), true),
-            Found::Trimmed(Err(why)) => {
+            Found::Made(Err(why)) => {
                 s.say(why, true);
                 if let Some(trim) = &mut s.trim {
                     trim.saving = false;
@@ -225,10 +232,20 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
     p.circle_filled(pos2(x(trim.at), y), 4.0, TEXT);
 
     let mut row = Row(controls);
-    let save = if trim.saving { "Saving" } else { "Save trimmed copy" };
-    if button(ui, row.right(button_w(ui, ico::CUT, save, false)), "trim-save", ico::CUT, save, false, Kind::Plain).clicked() && !trim.saving {
+    let save = if trim.saving { "Saving" } else { "Save copy" };
+    let part = (Duration::from_secs_f32(trim.from), Duration::from_secs_f32(trim.to));
+    if button(ui, row.right(button_w(ui, ico::CUT, save, false)), "trim-save", ico::CUT, save, false, Kind::Plain).on_hover_text("The part between the two ends as a video, every sound track kept").clicked() && !trim.saving {
         trim.saving = true;
-        s.actions.push(Action::Ask(Ask::Trim(trim.path.clone(), Duration::from_secs_f32(trim.from), Duration::from_secs_f32(trim.to))));
+        s.actions.push(Action::Ask(Ask::Trim(trim.path.clone(), part.0, part.1)));
+    }
+    // A GIF is for short moments: it has no sound, 15 pictures a second, and grows fast.
+    if button(ui, row.right(button_w(ui, "", "Save GIF", false)), "trim-gif", "", "Save GIF", false, Kind::Plain).on_hover_text("The part between the two ends as a GIF: no sound, 480 pixels at most, 30 seconds at most").clicked() && !trim.saving {
+        if trim.to - trim.from > 30.0 {
+            s.say("A GIF can be 30 seconds at most: bring the two ends closer together", true);
+        } else {
+            trim.saving = true;
+            s.actions.push(Action::Ask(Ask::Gif(trim.path.clone(), part.0, part.1)));
+        }
     }
     let cancel = button(ui, row.right(button_w(ui, "", "Cancel", false)), "trim-cancel", "", "Cancel", false, Kind::Ghost).clicked();
     let mut left = row.0.left() + 10.0;
@@ -323,7 +340,7 @@ fn cards(ui: &mut Ui, r: Rect, s: &mut State) {
 fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
     let item = s.items[i].clone();
     let resp = ui.interact(r, ui.scope_id().with(("file", i)), Sense::click());
-    let picked = s.selected.as_ref() == Some(&item.path);
+    let picked = s.selected.as_ref() == Some(&item.path) || s.also.contains(&item.path);
     let over = ui.rect_contains_pointer(r);
     card(ui, r, if over || picked { RAISED } else { PANEL });
     let p = ui.painter();
@@ -363,7 +380,7 @@ fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
     if resp.double_clicked() {
         s.actions.push(Action::Open(item.path));
     } else if resp.clicked() {
-        s.selected = Some(item.path);
+        s.pick(&item.path, ui.input(|i| i.modifiers.command));
     }
 }
 
@@ -384,9 +401,13 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     let room = format!("{} files · {total}{}", s.items.len(), s.free.map_or(String::new(), |free| format!(" · {} free", size(free))));
     p.text(pos2(foot.left() + 2.0, open.center().y), Align2::LEFT_CENTER, elide(ui, &room, f(12.0), open.left() - foot.left() - 10.0), f(12.0), DIM);
 
+    if !s.also.is_empty() {
+        return several(ui, inner, s);
+    }
     let picked = s.selected.as_ref().and_then(|path| s.items.iter().find(|item| &item.path == path)).cloned();
     let Some(item) = picked else {
-        p.text(pos2(inner.center().x, (inner.top() + foot.top()) / 2.0), Align2::CENTER_CENTER, "Pick a file to see what it holds", f(13.5), FAINT);
+        p.text(pos2(inner.center().x, (inner.top() + foot.top()) / 2.0 - 10.0), Align2::CENTER_CENTER, "Pick a file to see what it holds", f(13.5), FAINT);
+        p.text(pos2(inner.center().x, (inner.top() + foot.top()) / 2.0 + 12.0), Align2::CENTER_CENTER, "Ctrl and a click picks several", f(12.0), FAINT);
         return;
     };
     let pic = Rect::from_min_size(inner.min, vec2(inner.width(), (inner.width() * 9.0 / 16.0).round()));
@@ -401,6 +422,7 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     let kind = match item.kind {
         FileKind::Clip => "Clip",
         FileKind::Recording => "Recording",
+        FileKind::Screenshot if item.path.extension().is_some_and(|ending| ending == "gif") => "GIF",
         FileKind::Screenshot => "Screenshot",
     };
     let mut rows = vec![
@@ -468,5 +490,38 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     let favorite = s.favorites.contains(&item.path);
     if icon_button(ui, row.right(34.0), "favorite", if favorite { ico::STAR_FILL } else { ico::STAR }).on_hover_text(if favorite { "Remove from favorites" } else { "Add to favorites" }).clicked() {
         s.favor(&item.path);
+    }
+}
+
+/// Several files picked: how many and how much, and what can be done to all of them.
+fn several(ui: &mut Ui, inner: Rect, s: &mut State) {
+    let files = s.picked_files();
+    let bytes: u64 = s.items.iter().filter(|item| files.contains(&item.path)).map(|item| item.bytes).sum();
+    let p = ui.painter();
+    p.text(inner.left_top() + vec2(2.0, 8.0), Align2::LEFT_TOP, format!("{} files picked", files.len()), sb(16.0), TEXT);
+    p.text(inner.left_top() + vec2(2.0, 34.0), Align2::LEFT_TOP, format!("{} in all. Ctrl and a click adds or removes one", size(bytes)), f(12.5), DIM);
+    let all_favorites = files.iter().all(|file| s.favorites.contains(file));
+    let favorite = if all_favorites { "Remove from favorites" } else { "Add to favorites" };
+    let mut y = inner.top() + 70.0;
+    let mut wide = |ui: &Ui, salt: &'static str, glyph: &str, label: &str| {
+        let r = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 36.0));
+        y += 36.0 + GAP;
+        button(ui, r, salt, glyph, label, false, Kind::Plain).clicked()
+    };
+    if wide(ui, "many-favorite", ico::STAR, favorite) {
+        for file in &files {
+            if s.favorites.contains(file) == all_favorites {
+                s.favor(file);
+            }
+        }
+    }
+    if wide(ui, "many-copy", ico::FOLDER, "Copy to a folder") {
+        s.actions.push(Action::CopyOut(files.clone()));
+    }
+    if wide(ui, "many-delete", ico::DELETE, "Move to the Recycle Bin") {
+        s.actions.push(Action::DeleteMany(files.clone()));
+    }
+    if wide(ui, "many-none", "", "Pick none") {
+        (s.selected, s.also) = (None, Default::default());
     }
 }

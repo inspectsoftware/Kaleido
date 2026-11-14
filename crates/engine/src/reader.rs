@@ -54,8 +54,18 @@ pub struct Viewer {
 
 impl Viewer {
     /// `None` if Windows cannot decode the video. H.264 always works; HEVC needs
-    /// a decoder that Windows does not ship.
+    /// a decoder that Windows does not ship. Pictures are no larger than 1280 by 720.
     pub fn open(file: &Path) -> Option<Self> {
+        Self::open_within(file, (1280, 720))
+    }
+
+    /// The size of the pictures `frame` gives.
+    pub fn size(&self) -> (usize, usize) {
+        self.size
+    }
+
+    /// The same, with pictures no larger than `most`, in the video's own shape.
+    pub fn open_within(file: &Path, most: (u32, u32)) -> Option<Self> {
         media_foundation();
         unsafe {
             let mut attributes = None;
@@ -71,8 +81,8 @@ impl Viewer {
             if width == 0 || height == 0 {
                 return None;
             }
-            // No larger than 1280 by 720, in the video's own shape, in even numbers.
-            let scale = (1280.0 / width as f64).min(720.0 / height as f64).min(1.0);
+            // In the video's own shape, in even numbers.
+            let scale = (most.0 as f64 / width as f64).min(most.1 as f64 / height as f64).min(1.0);
             let size = (((width as f64 * scale) as u32 & !1).max(2), ((height as f64 * scale) as u32 & !1).max(2));
             let wanted = MFCreateMediaType().ok()?;
             wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).ok()?;
