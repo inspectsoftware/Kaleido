@@ -61,8 +61,12 @@ wait until the engine is competitive.
 - [ ] HDR desktop capture
 - [x] Multi-GPU support: checked on NVIDIA and AMD in one laptop; Intel not yet tested
 - [x] Automatic resolution and refresh-rate detection
-- [~] Capture source recovery after display changes: built (the engine reopens capture
-      and completes the open recording first); not yet tested with a real mode change
+- [~] Capture source recovery after display changes: when Windows takes the desktop
+      away for a moment (a game going fullscreen, a permission prompt, the sign-in
+      screen), everything keeps running on the last picture and capture comes back
+      in place. When the display changes size, capture starts again and a running
+      recording goes on in a new file. Checked with the engine's own test switch;
+      not yet with a real change of mode or a real fullscreen game
 - [~] Capture exclusion and protected-content handling: a protected screen pauses
       capture with a message and capture resumes after it; no exclusion list
 
@@ -81,10 +85,14 @@ wait until the engine is competitive.
 - [~] Recording status overlay: badges in the window only
 - [x] Background recording: closing the window keeps Glassview in the tray with replay
       and hotkeys running; it can start with Windows, straight to the tray
-- [ ] Automatic recovery after application crashes
+- [~] Automatic recovery after application crashes: Windows is asked to start
+      Glassview again in the tray if it crashes or hangs (after a minute of running),
+      and a recording cut off by the crash plays up to its last second. The
+      registration is checked; a real crash was not staged
 - [x] Recording recovery after unexpected shutdown: nothing to recover. A recording
       killed mid-way plays up to its last moment (tested by killing the process)
-- [ ] Recording session history
+- [~] Recording session history: the library lists every recording by day and
+      program; there is no separate log of sessions
 - [x] Automatic file naming
 - [x] Configurable recording directories: one folder, with a folder per game or program inside it
 - [x] Automatic storage cleanup: optional limit; the oldest Glassview files go first

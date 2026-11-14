@@ -13,6 +13,7 @@ use windows::{
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
             Diagnostics::Debug::MessageBeep,
+            Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
@@ -106,6 +107,14 @@ pub fn start_with_windows(on: bool) {
     }
 }
 
+/// Asks Windows to start Glassview again, in the tray, if it crashes or hangs, or
+/// when an installer had to close it. Windows does so only for a program that
+/// had been running for a minute. Not after a restart of Windows: whether
+/// Glassview starts then is the user's own setting.
+pub fn restart_if_it_dies() -> bool {
+    unsafe { RegisterApplicationRestart(w!("--hidden"), RESTART_NO_REBOOT).is_ok() }
+}
+
 /// The system's default sound: a clip was saved.
 pub fn beep() {
     unsafe {
@@ -177,6 +186,16 @@ pub fn local(time: SystemTime) -> (u16, u16, u16, u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_is_told_how_to_restart_glassview() {
+        use windows::Win32::System::{Recovery::GetApplicationRestartSettings, Threading::GetCurrentProcess};
+        assert!(restart_if_it_dies());
+        let (mut command, mut length, mut flags) = ([0u16; 64], 64, 0);
+        unsafe { GetApplicationRestartSettings(GetCurrentProcess(), Some(PWSTR(command.as_mut_ptr())), &mut length, Some(&mut flags)).unwrap() };
+        assert_eq!(String::from_utf16_lossy(&command[..length as usize]).trim_end_matches('\0'), "--hidden");
+        assert_eq!(flags, RESTART_NO_REBOOT.0);
+    }
 
     #[test]
     fn a_file_time_becomes_a_local_date() {

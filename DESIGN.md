@@ -144,6 +144,9 @@ Not built: tags, playing with sound inside the window, batch export.
   state, off screen, to `target/shots/studio.png` and `library.png`. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
   `cargo test -p glassview -- --ignored --test-threads=1`.
+- **What cannot be asked of Windows politely**: `glassview_engine::lose_desktop`
+  makes capture lose its desktop as a fullscreen switch or a change of mode does.
+  A hardware test uses it; the real causes would disturb the display in use.
 - **Engine on real hardware**:
   `cargo test -p glassview-engine -- --ignored --test-threads=1`. It
   records, clips and takes a screenshot on this PC's display, checks 60 fps is held
@@ -169,12 +172,26 @@ Not built: tags, playing with sound inside the window, batch export.
    already messages in and state out, so it can move to its own process later.
 8. **egui for the window.** The preview, knobs and charts are custom drawing, which
    egui makes direct. MIT licensed.
+10. **Ahead of ordinary programs.** The process runs one priority step above normal
+    and the capture, encoder and sound threads highest within it. With every core
+    busy at normal priority the encoder's own driver threads starved: 22 s to start
+    and 44 fps, against 2.7 s and a steady 60 fps after the change.
+11. **A lost desktop is not an error.** Windows takes the desktop away when a game
+    goes fullscreen or a protected screen shows. `Capture::poll` keeps the last
+    picture and asks for the desktop again on the same device, so the encoder, the
+    replay buffer and the recording never notice. Only a change of size rebuilds
+    the pipeline, and then a running recording goes on in a new file.
+12. **A new encoder's first picture is thrown away.** A hardware encoder puts out
+    one picture and then stalls while it sets itself up (0.35 s here, seconds under
+    load). The pipeline drops that picture and forces a keyframe, so files and the
+    replay buffer start where the encoder runs steadily.
 9. **A two-second keyframe interval, no B-frames.** That is the grain at which a clip
    or a recording can start, and it keeps packets in display order.
 
 ## Known limits
 
-- The cursor is drawn through GDI, about 2 ms a frame. Move it to a shader if needed.
+- The cursor is drawn through GDI, about 2 ms a frame, and on a busy GPU now and
+  then 15 to 40 ms, which costs a frame. Drawing it on the GPU would end that.
 - Sound from devices that do not run at 48 kHz is resampled by straight-line
   interpolation.
 - A recording's sound ends about 0.15 s before its picture.
@@ -194,8 +211,6 @@ Not built: tags, playing with sound inside the window, batch export.
   (HEVC on most PCs) it shows no picture, and trimming still works.
 - The frame rate the library shows is the file's average: a clip with a stall in it
   reads lower than it was recorded at.
-- The first frame after capture starts can be followed by a third of a second
-  without frames. A clip that reaches back to that moment carries the stall.
 - Playing a file opens the user's own player. For HEVC that player needs its own
   decoder; Windows ships none.
 - Started with `--hidden` (Start with Windows), the window shows for one frame

@@ -108,6 +108,9 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
         let word = if s.snap.paused { "PAUSED" } else { "REC" };
         badge(ui, pos2(x, view.top() + 10.0), if s.snap.paused { DIM } else { ACCENT }, &format!("{word} {}", mmss(time.as_secs() as u32)));
     }
+    if s.snap.frozen {
+        badge(ui, pos2(view.left() + 10.0, view.top() + 40.0), ACCENT, "WINDOWS IS HIDING THE SCREEN");
+    }
     // The countdown, large, over the middle of the picture.
     if let Some(at) = s.countdown {
         p.circle_filled(view.center(), 46.0, Color32::from_black_alpha(190));

@@ -232,6 +232,10 @@ fn main() -> eframe::Result {
     if background::hand_over_to_running() {
         return Ok(());
     }
+    // A test run (CLAUDE.md) must not come back by itself as the user's own Glassview.
+    if std::env::var_os("GLASSVIEW_DATA").is_none() {
+        win::restart_if_it_dies();
+    }
     // "--hidden" is how Windows starts us at sign-in: straight to the tray.
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");

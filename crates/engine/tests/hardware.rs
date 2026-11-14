@@ -509,6 +509,7 @@ fn watch_capture_for_twenty_seconds() {
     let engine = Engine::start(settings);
     let started = Instant::now();
     let (mut problem, mut kept, mut restarts, mut stops) = (None, Duration::ZERO, 0, 0);
+    let (mut dropped, mut second) = (0, 0);
     while started.elapsed() < Duration::from_secs(20) {
         let state = engine.snapshot();
         if state.problem != problem {
@@ -522,8 +523,79 @@ fn watch_capture_for_twenty_seconds() {
             restarts += 1;
         }
         kept = now;
+        // Each second: frames dropped in it, and how much replay holds.
+        if started.elapsed().as_secs() > second {
+            second = started.elapsed().as_secs();
+            print!("[{second}s {:.1}s kept, {} dropped] ", kept.as_secs_f32(), state.dropped - dropped);
+            dropped = state.dropped;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     let state = engine.snapshot();
     println!("after 20 s: {stops} stops, {restarts} restarts, replay holds {:?}, {} dropped, {:.1} fps", state.replay.map(|(kept, _)| kept), state.dropped, state.encoded_fps);
+}
+/// When Windows takes the desktop away for a moment, the recording goes on in
+/// the same file. When capture has to start again, it goes on in a new one.
+/// Both are set off by the engine's own test switch: the real causes (a game
+/// going fullscreen, a change of display mode) would disturb the display.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_lost_desktop_does_not_end_the_recording() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-lost");
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = Settings {
+        source: 0,
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        replay: None,
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(1));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(2));
+
+    glassview_engine::lose_desktop(false);
+    std::thread::sleep(Duration::from_secs(2));
+    let (state, events) = (engine.snapshot(), engine.events());
+    println!("after the desktop was lost and got back: recording {:?}, recovered {}, frozen {}, {events:?}", state.recording, state.recovered, state.frozen);
+    assert!(state.recording.is_some_and(|time| time > Duration::from_secs(3)), "the recording should have gone on: {:?}", state.recording);
+    assert_eq!((state.recovered, state.frozen, &state.problem), (1, false, &None));
+    assert!(events.is_empty(), "nothing should have been saved or have failed: {events:?}");
+
+    glassview_engine::lose_desktop(true);
+    std::thread::sleep(Duration::from_secs(4));
+    let state = engine.snapshot();
+    println!("after capture started again: recording {:?}, problem {:?}", state.recording, state.problem);
+    assert!(state.recording.is_some(), "the recording should have started again in a new file");
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_millis(1500));
+    let events = engine.events();
+    drop(engine);
+    println!("{events:?}");
+
+    let files: Vec<&PathBuf> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { Some(path) } else { None }).collect();
+    assert_eq!(files.len(), 2, "one file up to the restart of capture, one after");
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::Failed(why) if why.contains("new file"))).count(), 1, "the user should be told once");
+    assert_eq!(events.len(), 3, "{events:?}");
+    // The first holds the four seconds up to the restart, the loss in its middle included.
+    let first = glassview_engine::probe(files[0]).expect("the first file cannot be read");
+    println!("first file: {first:?}, {} frames", readable_frames(files[0]).unwrap());
+    assert!((3.5..6.5).contains(&first.length.as_secs_f32()), "{first:?}");
+    // Asking Windows for the desktop again takes a moment, in which the last
+    // picture stands: up to a second of the four may be missing as frames.
+    assert!(readable_frames(files[0]).unwrap() >= 170);
+    assert!(readable_frames(files[1]).unwrap() >= 60, "the second file is short");
 }

@@ -74,12 +74,18 @@ pub fn codecs() -> Vec<Codec> {
     }
 }
 
+/// How many frames may wait for the encoder. On a busy GPU a frame takes the
+/// encoder about as long as the next takes to arrive, and the two drift past each
+/// other: with room for one, every wobble cost a frame (measured: 10 to 30 lost
+/// in 20 s beside a game and a build). A few in line cost nothing but a moment.
+const WAITING: usize = 3;
+
 /// What the encoder's own thread and the engine's thread both touch.
 struct State {
     /// How many frames the encoder has asked for and not yet been given.
     wanted: u32,
-    /// A frame that arrived before the encoder asked for one.
-    waiting: Option<(IMFSample, i64)>,
+    /// Frames that arrived before the encoder asked for one, oldest first.
+    waiting: VecDeque<(IMFSample, i64)>,
     /// When each frame still inside the encoder went in, to time the encode.
     sent: VecDeque<(i64, Instant)>,
     /// Seconds from frame in to packet out, for the newest packet.
@@ -180,7 +186,7 @@ impl Encoder {
             let events = Events(transform.cast()?);
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            let state = State { wanted: 0, waiting: None, sent: VecDeque::new(), latency: 0.0, produced: 0, header: None, failed: None };
+            let state = State { wanted: 0, waiting: VecDeque::new(), sent: VecDeque::new(), latency: 0.0, produced: 0, header: None, failed: None };
             let core = Arc::new(Core { transform, state: Mutex::new(state), provides_samples: info.dwFlags & provides != 0, output_size: info.cbSize, codec, fps });
             let (sender, packets) = channel();
             let for_thread = core.clone();
@@ -190,8 +196,8 @@ impl Encoder {
     }
 
     /// Hands a frame to the encoder. If the encoder has not asked for one yet,
-    /// the frame waits and goes in the moment it does. Only one frame can wait:
-    /// returns false when this one pushed an older one out, which is a dropped
+    /// the frame waits and goes in the moment it does. Only a few can wait:
+    /// returns false when this one pushed the oldest out, which is a dropped
     /// frame for the caller to count.
     pub fn push(&mut self, frame: &ID3D11Texture2D, pts: i64, duration: i64) -> Result<bool> {
         let sample = unsafe {
@@ -207,7 +213,11 @@ impl Encoder {
         if let Some(why) = state.failed.take() {
             return Err(why);
         }
-        let displaced = state.waiting.replace((sample, pts)).is_some();
+        let displaced = state.waiting.len() >= WAITING;
+        if displaced {
+            state.waiting.pop_front();
+        }
+        state.waiting.push_back((sample, pts));
         self.core.feed(&mut state)?;
         Ok(!displaced)
     }
@@ -277,14 +287,13 @@ impl Drop for Encoder {
 }
 
 impl Core {
-    /// Gives the encoder the waiting frame, if it has asked for one.
+    /// Gives the encoder as many waiting frames as it has asked for.
     fn feed(&self, state: &mut State) -> Result<()> {
-        if state.wanted > 0 {
-            if let Some((sample, pts)) = state.waiting.take() {
-                unsafe { self.transform.ProcessInput(0, &sample, 0)? };
-                state.wanted -= 1;
-                state.sent.push_back((pts, Instant::now()));
-            }
+        while state.wanted > 0 {
+            let Some((sample, pts)) = state.waiting.pop_front() else { break };
+            unsafe { self.transform.ProcessInput(0, &sample, 0)? };
+            state.wanted -= 1;
+            state.sent.push_back((pts, Instant::now()));
         }
         Ok(())
     }
@@ -354,6 +363,7 @@ impl Core {
 /// once per frame instead, from the capture loop, caps the frame rate well
 /// under what the hardware can do.
 fn listen(core: Arc<Core>, events: Events, packets: Sender<Packet>) {
+    crate::desktop::ahead_of_others();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }

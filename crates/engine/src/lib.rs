@@ -7,6 +7,12 @@
 //! - Changing the source, size, frame rate, quality or audio bit rate while a
 //!   recording runs takes effect when that recording stops.
 //! - Dropping the [`Engine`] finishes the open recording before it returns.
+//! - When Windows takes the desktop away for a moment, everything keeps running
+//!   on the last picture. When capture has to start again (the display changed
+//!   its size), a running recording is completed and goes on in a new file.
+//! - The engine puts its process one priority step above ordinary programs, and
+//!   its capture, encoder and sound threads ahead within it, so that a game or
+//!   a build using every core does not cost frames.
 //! - Frames stay on the GPU from capture to encoder. Video is encoded once: the
 //!   recording and the replay buffer get the same packets.
 mod audio;
@@ -22,6 +28,8 @@ mod reader;
 pub mod replay;
 
 pub use audio::{AppTrack, MICROPHONE, SYSTEM};
+#[doc(hidden)]
+pub use capture::lose_desktop;
 pub use encode::{Codec, codecs};
 pub use desktop::{forget, marks, thumbnail_file};
 pub use probe::{Info, probe};
@@ -164,6 +172,12 @@ pub struct Snapshot {
     pub fps_history: Vec<f32>,
     /// Frames the encoder was too busy to take.
     pub dropped: u64,
+    /// Windows has taken the desktop away for now (a protected screen, a game
+    /// changing the display): the picture stands still until it is back, and
+    /// recording goes on.
+    pub frozen: bool,
+    /// How many times that has happened, and passed, since capture started.
+    pub recovered: u32,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
 }

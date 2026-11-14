@@ -1,9 +1,12 @@
 //! Display capture with Desktop Duplication. Frames stay on the GPU: `Capture::frame`
 //! is a texture holding the newest desktop image with the cursor drawn on it.
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicU8, Ordering::Relaxed},
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{
-        Foundation::{HMODULE, POINT},
+        Foundation::{E_ACCESSDENIED, HMODULE, POINT},
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::*,
@@ -64,10 +67,27 @@ pub fn displays() -> Result<Vec<Display>> {
         .collect())
 }
 
+/// For tests: 1 makes each capture lose its desktop once, the way Windows takes
+/// it away when a game goes fullscreen; 2 makes it fail as a change of display
+/// size does. Neither can be asked of Windows without disturbing the display.
+static LOSE: AtomicU8 = AtomicU8::new(0);
+
+#[doc(hidden)]
+pub fn lose_desktop(for_good: bool) {
+    LOSE.store(if for_good { 2 } else { 1 }, Relaxed);
+}
+
 pub struct Capture {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
-    duplication: IDXGIOutputDuplication,
+    /// The display, kept to ask for its picture again.
+    output: IDXGIOutput1,
+    /// `None` while Windows has taken the desktop away.
+    duplication: Option<IDXGIOutputDuplication>,
+    /// Since when the desktop is gone, and when to ask for it next.
+    lost: Option<(Instant, Instant)>,
+    /// How many times the desktop was taken away and got back.
+    pub recovered: u32,
     pub width: u32,
     pub height: u32,
     /// Where the display's top left corner is on the desktop.
@@ -110,7 +130,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
-            let mut capture = Self { device, context, duplication, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
+            let mut capture = Self { device, context, output: display.output.clone(), duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -121,12 +141,55 @@ impl Capture {
         }
     }
 
+    /// Windows has taken the desktop away for now: the last image stands.
+    pub fn lost(&self) -> bool {
+        self.duplication.is_none()
+    }
+
     /// Waits up to `wait` for the desktop to change and takes the new image.
-    /// An error means the display went away or changed mode: reopen the capture.
+    ///
+    /// Windows takes the desktop away now and then: when a game goes fullscreen,
+    /// when it shows a protected screen (sign-in, a permission prompt), when the
+    /// display changes mode. The last image then stands, and this asks for the
+    /// desktop again a few times a second; nothing downstream has to stop.
+    /// An error means the desktop is not coming back as it was (another size,
+    /// the display unplugged, the GPU reset): open a new capture.
     pub fn poll(&mut self, wait: Duration) -> Result<()> {
         unsafe {
+            let faked = LOSE.swap(0, Relaxed);
+            if faked == 2 {
+                return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
+            }
+            let Some(duplication) = self.duplication.as_ref().filter(|_| faked == 0) else {
+                let now = Instant::now();
+                let (since, next) = *self.lost.get_or_insert((now, now));
+                self.duplication = None;
+                if now < next {
+                    std::thread::sleep(wait.min(Duration::from_millis(4)));
+                    return Ok(());
+                }
+                return match self.output.DuplicateOutput(&self.device) {
+                    Ok(duplication) => {
+                        let mode = duplication.GetDesc().ModeDesc;
+                        // Another size: everything after capture was built for the old one.
+                        if (mode.Width, mode.Height) != (self.width, self.height) {
+                            return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
+                        }
+                        (self.duplication, self.lost) = (Some(duplication), None);
+                        self.recovered += 1;
+                        Ok(())
+                    }
+                    // A protected screen stays as long as the user leaves it there. Anything
+                    // else either passes within seconds or is not going to.
+                    Err(e) if e.code() == E_ACCESSDENIED || since.elapsed() < Duration::from_secs(5) => {
+                        self.lost = Some((since, now + Duration::from_millis(250)));
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                };
+            };
             let (mut info, mut resource) = (DXGI_OUTDUPL_FRAME_INFO::default(), None);
-            match self.duplication.AcquireNextFrame(wait.as_millis() as u32, &mut info, &mut resource) {
+            match duplication.AcquireNextFrame(wait.as_millis() as u32, &mut info, &mut resource) {
                 Ok(()) => {
                     // A frame with no present time carries no picture: it only moved
                     // the pointer, or it is the empty first frame of a new duplication.
@@ -134,9 +197,13 @@ impl Capture {
                         self.context.CopyResource(&self.clean, &resource.cast::<ID3D11Texture2D>()?);
                         self.seen = true;
                     }
-                    self.duplication.ReleaseFrame()
+                    duplication.ReleaseFrame()
                 }
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok(()),
+                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                    self.duplication = None;
+                    Ok(())
+                }
                 Err(e) => Err(e),
             }
         }

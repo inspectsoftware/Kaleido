@@ -26,7 +26,7 @@ use windows::{
         Foundation::E_ACCESSDENIED,
         Graphics::{
             Direct3D11::*,
-            Dxgi::{Common::*, DXGI_ERROR_UNSUPPORTED},
+            Dxgi::{Common::*, DXGI_ERROR_MODE_CHANGE_IN_PROGRESS, DXGI_ERROR_UNSUPPORTED},
         },
         Media::{MediaFoundation::*, timeBeginPeriod, timeEndPeriod},
         Storage::FileSystem::GetDiskFreeSpaceExW,
@@ -39,7 +39,8 @@ use windows::{
 };
 
 /// Textures the encoder may still be reading. With low-latency encoding it holds
-/// one or two at a time; sixteen leaves a wide margin.
+/// one or two at a time, and three more may be waiting for it; sixteen leaves a
+/// wide margin.
 const RING: usize = 16;
 /// A replay buffer that would weigh more than this is kept in temporary files
 /// instead of in memory.
@@ -92,6 +93,7 @@ fn fixed(settings: &Settings) -> Fixed {
 }
 
 pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: Settings) {
+    desktop::ahead_of_others();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_FULL) {
@@ -105,6 +107,8 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     // Threads still writing a file. They are joined before the engine ends.
     let mut writers: Vec<JoinHandle<()>> = Vec::new();
     let mut retry = Instant::now();
+    // A recording that capture's restart cut short: it goes on when capture is back.
+    let mut resume = false;
     'engine: loop {
         loop {
             match inbox.try_recv() {
@@ -115,9 +119,11 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                         running.apply(&settings);
                     }
                 }
-                Ok(Message::Command(command)) => match &mut pipeline {
-                    Some(running) => running.command(command, &settings, &shared, &mut writers),
-                    None => shared.fail("Capture is not running yet"),
+                Ok(Message::Command(command)) => match (&mut pipeline, command) {
+                    (Some(running), command) => running.command(command, &settings, &shared, &mut writers),
+                    // Capture is on its way back: a recording asked for now starts with it.
+                    (None, Command::Record(on)) => resume = on,
+                    (None, _) => shared.fail("Capture is not running yet"),
                 },
                 Ok(Message::Quit) | Err(TryRecvError::Disconnected) => break 'engine,
                 Err(TryRecvError::Empty) => break,
@@ -136,7 +142,12 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 continue;
             }
             match Pipeline::open(&settings) {
-                Ok(opened) => pipeline = Some(opened),
+                Ok(mut opened) => {
+                    if std::mem::take(&mut resume) {
+                        opened.command(Command::Record(true), &settings, &shared, &mut writers);
+                    }
+                    pipeline = Some(opened);
+                }
                 Err(e) => {
                     shared.problem(Some(explain(&e)));
                     retry = Instant::now() + Duration::from_secs(1);
@@ -145,8 +156,13 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             continue;
         };
         if let Err(e) = running.tick(&settings, &shared) {
-            // The display changed mode, the GPU reset, or the encoder gave up.
-            // Dropping the pipeline completes the recording; say why, start again.
+            // The display changed size, the GPU reset, or the encoder gave up.
+            // Dropping the pipeline completes the recording; say why, start again,
+            // and go on recording in a new file.
+            if running.recording.is_some() {
+                resume = true;
+                shared.fail("Capture had to start again, so the recording goes on in a new file");
+            }
             pipeline = None;
             shared.problem(Some(explain(&e)));
             retry = Instant::now() + Duration::from_millis(500);
@@ -273,6 +289,8 @@ struct Pipeline {
     /// The encoder and the sound that goes with it. They run only while
     /// something wants their packets.
     encoder: Option<(Encoder, Audio)>,
+    /// The encoder is new and has not put out its first picture yet.
+    warming: bool,
     replay: Option<ReplayBuffer>,
     recording: Option<Recording>,
     /// The stream times of the bookmarks of the last hour.
@@ -343,6 +361,7 @@ impl Pipeline {
             preview: (preview, preview_view),
             preview_reader,
             encoder: None,
+            warming: false,
             replay: None,
             recording: None,
             marks: Vec::new(),
@@ -424,6 +443,7 @@ impl Pipeline {
                     Err(e) => return Err(e),
                 };
                 self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, layout(settings))?));
+                self.warming = true;
                 self.apply(settings);
             }
             let (encoder, audio) = self.encoder.as_mut().unwrap();
@@ -443,6 +463,17 @@ impl Pipeline {
         self.window.work += work_started.elapsed();
 
         for packet in std::mem::take(&mut self.packets) {
+            // A new hardware encoder puts out one picture and then takes a third
+            // of a second (seconds, on a busy PC) to get going. That lone picture
+            // is left out, and the one the encoder goes on with is made a
+            // keyframe, so that no file starts with a freeze.
+            if self.warming && packet.track == Track::Video {
+                self.warming = false;
+                if let Some((encoder, _)) = &self.encoder {
+                    encoder.force_keyframe();
+                }
+                continue;
+            }
             if packet.track == Track::Video {
                 self.window.frames += 1;
                 self.window.bytes += packet.data.len();
@@ -502,6 +533,7 @@ impl Pipeline {
         self.shown.paused = self.recording.as_ref().is_some_and(|r| r.paused.is_some());
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
+        (self.shown.frozen, self.shown.recovered) = (self.capture.lost(), self.capture.recovered);
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
 
@@ -740,6 +772,8 @@ fn explain(error: &Error) -> String {
     let code = error.code();
     if code == DXGI_ERROR_UNSUPPORTED {
         "This display cannot be captured: Windows does not offer Desktop Duplication for it here".to_owned()
+    } else if code == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS {
+        "The display changed. Capture is starting again".to_owned()
     } else if code == E_ACCESSDENIED {
         "Windows is showing a protected screen. Capture resumes when it is gone".to_owned()
     } else if code == MF_E_TOPO_CODEC_NOT_FOUND {

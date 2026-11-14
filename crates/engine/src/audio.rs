@@ -428,6 +428,7 @@ fn program(pid: u32) -> String {
 /// program gave nothing in time (nothing was playing, it was unplugged, it
 /// closed) there is silence.
 fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>)>, layout: Layout) {
+    crate::desktop::ahead_of_others();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
