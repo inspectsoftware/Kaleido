@@ -438,7 +438,8 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         // Push to talk on Scroll Lock, which nobody is holding: the microphone must be silent.
-        voice: glassview_engine::Voice { key: Some((0x91, false)), limiter: true, ..Default::default() },
+        // With noise suppression and the tone control running too, so that they are met by real sound.
+        voice: glassview_engine::Voice { key: Some((0x91, false)), limiter: true, suppress: Some(18.0), tone: [3.0, 0.0, -3.0], ..Default::default() },
         bitrate: Some(4_000_000),
     };
     let engine = Engine::start(settings);

@@ -346,6 +346,8 @@ impl State {
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
             voice: Voice {
                 gate: [None, Some(-50.0), Some(-40.0), Some(-30.0)][self.get("mic.gate")],
+                suppress: [None, Some(9.0), Some(18.0)][self.get("mic.clean")],
+                tone: ["mic.bass", "mic.mid", "mic.treble"].map(|band| [-6.0, -3.0, 0.0, 3.0, 6.0][self.get(band)]),
                 compressor: self.get("mic.even") == 1,
                 limiter: self.get("mic.limit") == 1,
                 delay: Duration::from_millis([0, 50, 100, 150, 200, 300, 500][self.get("mic.delay")]),
@@ -669,6 +671,9 @@ mod tests {
         loaded.set("video.bitrate", 3);
         assert_eq!(loaded.settings().voice.key, Some((0x14, true)), "Caps Lock mutes while held");
         assert_eq!(loaded.settings().bitrate, Some(16_000_000));
+        loaded.set("mic.clean", 2);
+        loaded.set("mic.treble", 0);
+        assert_eq!((loaded.settings().voice.suppress, loaded.settings().voice.tone), (Some(18.0), [0.0, 0.0, -6.0]));
         assert_eq!(loaded.favorites, state.favorites);
         assert_eq!(loaded.tags, HashMap::from([(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".to_owned())]), "empty tags are not kept");
         assert_eq!(loaded.settings().app_tracks[1].apps, ["spotify", "vlc"]);

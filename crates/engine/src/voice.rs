@@ -1,6 +1,6 @@
 //! What is done to the microphone before it is mixed and recorded: a talk key, a
-//! delay, a noise gate, a compressor and a limiter. Plain arithmetic on samples,
-//! so it is tested without a microphone.
+//! delay, noise suppression, an equalizer, a noise gate, a compressor and a
+//! limiter. Plain arithmetic on samples, so it is tested without a microphone.
 use std::{collections::VecDeque, time::Duration};
 
 /// Samples a second. All sound in the engine runs at this rate.
@@ -19,6 +19,13 @@ pub struct Voice {
     pub limiter: bool,
     /// Hold the microphone back by this long, to line it up with the picture.
     pub delay: Duration,
+    /// Take steady noise (a fan, hiss, hum) out of the microphone while speech
+    /// goes on: by how many dB at most. 9 is light, 18 strong. `None`: off.
+    /// It delays the microphone by 11 ms.
+    pub suppress: Option<f32>,
+    /// Tone: dB added to the bass (under about 200 Hz), to the voice's middle
+    /// (around 1.5 kHz) and to the treble (over about 6 kHz).
+    pub tone: [f32; 3],
     /// A key that must be held to talk, or, with `true`, that mutes while held.
     /// A Windows virtual-key code. `None`: the microphone is always open.
     pub key: Option<(u32, bool)>,
@@ -50,12 +57,14 @@ pub struct Processor {
     quiet_for: u32,
     /// The sound being held back by the delay.
     held: VecDeque<[f32; 2]>,
+    cleaner: Cleaner,
+    tone: Tone,
 }
 
 impl Default for Processor {
     fn default() -> Self {
         // The gate starts shut: the first thing recorded should not be a burst of room noise.
-        Self { loudness: 0.0, gate: 0.0, squeeze: 1.0, limit: 1.0, talk: 1.0, quiet_for: u32::MAX / 2, held: VecDeque::new() }
+        Self { loudness: 0.0, gate: 0.0, squeeze: 1.0, limit: 1.0, talk: 1.0, quiet_for: u32::MAX / 2, held: VecDeque::new(), cleaner: Cleaner::default(), tone: Tone::default() }
     }
 }
 
@@ -64,6 +73,10 @@ impl Processor {
     /// talk key says right now.
     pub fn run(&mut self, voice: &Voice, open: bool, frames: &mut [[f32; 2]]) {
         let delay = (voice.delay.as_secs_f32() * RATE) as usize;
+        if let Some(most) = voice.suppress {
+            self.cleaner.run(most, frames);
+        }
+        self.tone.run(voice.tone, frames);
         for frame in frames {
             if delay > 0 || !self.held.is_empty() {
                 self.held.push_back(*frame);
@@ -110,6 +123,187 @@ impl Processor {
     }
 }
 
+/// How many samples the noise suppressor looks at together, and how far it
+/// moves on each time: half, so that every sample is seen twice.
+const BLOCK: usize = 512;
+const HOP: usize = BLOCK / 2;
+
+/// Takes steady noise out of a signal. It splits the sound into 257 narrow
+/// bands, keeps for each band a running idea of how loud the noise alone is
+/// (its usual loudness while nothing stands out), and turns each band down by
+/// as much as the noise makes up of it. Speech, which comes and goes, stands
+/// well above that floor and passes; a fan, which is always there, is the
+/// floor. So is any other sound that never changes, such as a held note.
+///
+/// This is the classic method ("spectral subtraction"), not a learned denoiser:
+/// it does nothing against noise that changes, such as a keyboard.
+struct Cleaner {
+    /// Sound that has come in and not been worked on yet, and worked-on sound waiting to go out.
+    coming: Vec<[f32; 2]>,
+    going: VecDeque<[f32; 2]>,
+    /// The second half of the last block's result, which overlaps the next one's first half.
+    tail: [Vec<f32>; 2],
+    /// For each band: its smoothed loudness, the noise floor, and how far it is turned down.
+    loud: Vec<f32>,
+    floor: Vec<f32>,
+    turned: Vec<f32>,
+    blocks: u32,
+}
+
+impl Default for Cleaner {
+    fn default() -> Self {
+        let bands = BLOCK / 2 + 1;
+        // A whole block of silence is on its way out from the start: nothing can
+        // be worked on before a block has come in, and sound is asked for from
+        // the first moment. That is the 11 ms it costs.
+        Self { coming: Vec::new(), going: vec![[0.0; 2]; BLOCK].into(), tail: [vec![0.0; HOP], vec![0.0; HOP]], loud: vec![0.0; bands], floor: vec![0.0; bands], turned: vec![1.0; bands], blocks: 0 }
+    }
+}
+
+impl Cleaner {
+    fn run(&mut self, most: f32, frames: &mut [[f32; 2]]) {
+        self.coming.extend_from_slice(frames);
+        while self.coming.len() >= BLOCK {
+            self.block(level(-most.abs()));
+            self.coming.drain(..HOP);
+        }
+        for frame in frames {
+            *frame = self.going.pop_front().unwrap_or_default();
+        }
+    }
+
+    /// Works on the oldest 512 samples and sends the first half of the result on its way.
+    fn block(&mut self, least: f32) {
+        // The same gentle fade in and out before and after: two of them overlapped add up to 1.
+        let window = |i: usize| (std::f32::consts::PI * (i as f32 + 0.5) / BLOCK as f32).sin();
+        let mut bands: [Vec<(f32, f32)>; 2] = [0, 1].map(|channel| (0..BLOCK).map(|i| (self.coming[i][channel] * window(i), 0.0)).collect());
+        bands.iter_mut().for_each(|channel| transform(channel, false));
+        self.blocks += 1;
+        for band in 0..=BLOCK / 2 {
+            let power = bands.iter().map(|channel| channel[band].0.powi(2) + channel[band].1.powi(2)).sum::<f32>() / 2.0;
+            self.loud[band] = if self.blocks == 1 { power } else { 0.8 * self.loud[band] + 0.2 * power };
+            // While the band is no louder than about its floor, the floor follows
+            // it: that is noise. While something stands out (a word), the floor
+            // only creeps up (3 dB in about 8 s), so that it catches up with noise
+            // that has grown, but not with speech.
+            let floor = self.floor[band];
+            self.floor[band] = if self.blocks == 1 {
+                power
+            } else if self.loud[band] < floor * 4.0 {
+                0.97 * floor + 0.03 * power
+            } else {
+                floor * 1.0005
+            };
+            // Turn the band down by the share that is noise, never below the least,
+            // and not faster than the ear forgives. Noise wobbles: counted once, the
+            // bands where it happens to be loud just now would be let through and
+            // heard as a twitter. Counted three times, they are not.
+            let wanted = (1.0 - 3.0 * self.floor[band] / self.loud[band].max(1e-12)).max(0.0).sqrt().max(least);
+            self.turned[band] = 0.5 * self.turned[band] + 0.5 * wanted;
+        }
+        for (channel, bands) in bands.iter_mut().enumerate() {
+            for band in 0..BLOCK {
+                // The upper half mirrors the lower.
+                let gain = self.turned[band.min(BLOCK - band)];
+                bands[band] = (bands[band].0 * gain, bands[band].1 * gain);
+            }
+            transform(bands, true);
+            for i in 0..HOP {
+                let sample = bands[i].0 * window(i) + self.tail[channel][i];
+                if channel == 0 {
+                    self.going.push_back([sample, 0.0]);
+                } else {
+                    let at = self.going.len() - HOP + i;
+                    self.going[at][1] = sample;
+                }
+                self.tail[channel][i] = bands[i + HOP].0 * window(i + HOP);
+            }
+        }
+    }
+}
+
+/// The Fourier transform of a block whose length is a power of two, in place:
+/// from samples to bands, or with `back` from bands to samples.
+fn transform(data: &mut [(f32, f32)], back: bool) {
+    let n = data.len();
+    // Put the samples in bit-reversed order, then build up from pairs.
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            data.swap(i, j);
+        }
+    }
+    let mut size = 2;
+    while size <= n {
+        let turn = std::f32::consts::TAU / size as f32 * if back { 1.0 } else { -1.0 };
+        for start in (0..n).step_by(size) {
+            for k in 0..size / 2 {
+                let (cos, sin) = ((turn * k as f32).cos(), (turn * k as f32).sin());
+                let (a, b) = (data[start + k], data[start + k + size / 2]);
+                let b = (b.0 * cos - b.1 * sin, b.0 * sin + b.1 * cos);
+                data[start + k] = (a.0 + b.0, a.1 + b.1);
+                data[start + k + size / 2] = (a.0 - b.0, a.1 - b.1);
+            }
+        }
+        size *= 2;
+    }
+    if back {
+        data.iter_mut().for_each(|value| *value = (value.0 / n as f32, value.1 / n as f32));
+    }
+}
+
+/// A three-band tone control: bass, the middle of the voice, treble.
+#[derive(Default)]
+struct Tone {
+    set: [f32; 3],
+    /// For each band, the filter's five numbers; and for each band and channel, what it remembers.
+    filters: [[f32; 5]; 3],
+    memory: [[[f32; 2]; 2]; 3],
+}
+
+impl Tone {
+    fn run(&mut self, gains: [f32; 3], frames: &mut [[f32; 2]]) {
+        if gains != self.set {
+            self.set = gains;
+            self.filters = [filter(0, 200.0, gains[0]), filter(1, 1500.0, gains[1]), filter(2, 6000.0, gains[2])];
+        }
+        for (band, &[b0, b1, b2, a1, a2]) in self.filters.iter().enumerate().filter(|(band, _)| gains[*band] != 0.0) {
+            for frame in frames.iter_mut() {
+                for (channel, sample) in frame.iter_mut().enumerate() {
+                    let memory = &mut self.memory[band][channel];
+                    let out = b0 * *sample + memory[0];
+                    memory[0] = b1 * *sample - a1 * out + memory[1];
+                    memory[1] = b2 * *sample - a2 * out;
+                    *sample = out;
+                }
+            }
+        }
+    }
+}
+
+/// The five numbers of a second-order filter (the "Audio EQ Cookbook" ones): a
+/// shelf under `hertz` for kind 0, a bell round it for kind 1, a shelf over it
+/// for kind 2, each lifting or lowering by `db`.
+fn filter(kind: usize, hertz: f32, db: f32) -> [f32; 5] {
+    let a = 10f32.powf(db / 40.0);
+    let w = std::f32::consts::TAU * hertz / RATE;
+    let (sin, cos) = (w.sin(), w.cos());
+    // A gentle slope for the shelves, a broad bell for the middle.
+    let alpha = sin / 2.0 / if kind == 1 { 0.9 } else { std::f32::consts::FRAC_1_SQRT_2 };
+    let root = 2.0 * a.sqrt() * alpha;
+    let (b, a) = match kind {
+        0 => ([a * ((a + 1.0) - (a - 1.0) * cos + root), 2.0 * a * ((a - 1.0) - (a + 1.0) * cos), a * ((a + 1.0) - (a - 1.0) * cos - root)], [(a + 1.0) + (a - 1.0) * cos + root, -2.0 * ((a - 1.0) + (a + 1.0) * cos), (a + 1.0) + (a - 1.0) * cos - root]),
+        1 => ([1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a]),
+        _ => ([a * ((a + 1.0) + (a - 1.0) * cos + root), -2.0 * a * ((a - 1.0) + (a + 1.0) * cos), a * ((a + 1.0) + (a - 1.0) * cos - root)], [(a + 1.0) - (a - 1.0) * cos + root, 2.0 * ((a - 1.0) - (a + 1.0) * cos), (a + 1.0) - (a - 1.0) * cos - root]),
+    };
+    [b[0] / a[0], b[1] / a[0], b[2] / a[0], a[1] / a[0], a[2] / a[0]]
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -186,5 +380,79 @@ mod tests {
         assert!(peak(&closed[4800..]) < 0.001);
         let open = treated(&mut processor, &voice, true, 0.5, 0.2);
         assert!(peak(&open[4800..]) > 0.49);
+    }
+
+    /// The loudness (root mean square) of the left channel.
+    fn rms(frames: &[[f32; 2]]) -> f32 {
+        (frames.iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / frames.len() as f32).sqrt()
+    }
+    /// Hiss: the same made-up random numbers every time, about -34 dB.
+    fn hiss(seconds: f32) -> Vec<[f32; 2]> {
+        let mut seed = 12345u32;
+        (0..(seconds * RATE) as usize)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                [((seed >> 8) as f32 / (1 << 24) as f32 - 0.5) * 0.07; 2]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_transform_and_back_gives_the_block_again() {
+        let block: Vec<(f32, f32)> = (0..BLOCK).map(|i| ((i as f32 * 0.37).sin() + (i as f32 * 0.011).cos(), 0.0)).collect();
+        let mut there = block.clone();
+        transform(&mut there, false);
+        // A pure tone that fits the block 16 times lands in band 16 alone.
+        let mut tone: Vec<(f32, f32)> = (0..BLOCK).map(|i| ((std::f32::consts::TAU * 16.0 * i as f32 / BLOCK as f32).cos(), 0.0)).collect();
+        transform(&mut tone, false);
+        assert!((tone[16].0 - BLOCK as f32 / 2.0).abs() < 0.01 && tone[15].0.abs() < 0.01 && tone[17].0.abs() < 0.01);
+        transform(&mut there, true);
+        assert!(block.iter().zip(&there).all(|(a, b)| (a.0 - b.0).abs() < 1e-3 && b.1.abs() < 1e-3));
+    }
+
+    #[test]
+    fn noise_suppression_takes_out_hiss_and_keeps_the_voice() {
+        let voice = Voice { suppress: Some(18.0), ..Default::default() };
+        let mut processor = Processor::default();
+        // Two seconds of hiss alone: once it has been heard, most of it is gone.
+        let mut alone = hiss(2.0);
+        let before = rms(&alone[48_000..]);
+        alone.chunks_mut(480).for_each(|piece| processor.run(&voice, true, piece));
+        let after = rms(&alone[48_000..]);
+        assert!(db(after) < db(before) - 12.0, "hiss went from {:.1} to {:.1} dB", db(before), db(after));
+        // Then a 1 kHz tone at -10 dB in the same hiss: the tone comes through whole.
+        let mut spoken: Vec<[f32; 2]> = hiss(1.0).iter().enumerate().map(|(i, noise)| [noise[0] + 0.3 * (std::f32::consts::TAU * 1000.0 * i as f32 / RATE).sin(); 2]).collect();
+        spoken.chunks_mut(480).for_each(|piece| processor.run(&voice, true, piece));
+        let tone = db(rms(&spoken[24_000..])) - db(0.3 / std::f32::consts::SQRT_2);
+        assert!(tone.abs() < 1.0, "the tone changed by {tone:.2} dB");
+
+        // Asked to take out nothing, it hands the sound on unchanged but for the wait:
+        // taking the sound apart into bands and putting it together again loses nothing.
+        let mut clean: Vec<[f32; 2]> = (0..48_000).map(|i| [0.3 * (std::f32::consts::TAU * 440.0 * i as f32 / RATE).sin(); 2]).collect();
+        let original = clean.clone();
+        let mut processor = Processor::default();
+        clean.chunks_mut(480).for_each(|piece| processor.run(&Voice { suppress: Some(0.0), ..Default::default() }, true, piece));
+        assert!(clean[..BLOCK].iter().all(|frame| frame[0] == 0.0), "the first 512 samples out are the wait");
+        let worst = (4800..40_000).map(|i| (clean[i + BLOCK][0] - original[i][0]).abs()).fold(0.0, f32::max);
+        assert!(worst < 0.001, "the sound was changed by up to {worst}");
+    }
+
+    #[test]
+    fn the_tone_control_lifts_and_lowers_its_own_band_only() {
+        let level_of = |hertz: f32, tone: [f32; 3]| {
+            let mut frames: Vec<[f32; 2]> = (0..48_000).map(|i| [0.1 * (std::f32::consts::TAU * hertz * i as f32 / RATE).sin(); 2]).collect();
+            Processor::default().run(&Voice { tone, ..Default::default() }, true, &mut frames);
+            db(rms(&frames[24_000..])) - db(0.1 / std::f32::consts::SQRT_2)
+        };
+        // Bass up 6 dB: 60 Hz rises by about that, 5 kHz does not move.
+        assert!((level_of(60.0, [6.0, 0.0, 0.0]) - 6.0).abs() < 0.7);
+        assert!(level_of(5000.0, [6.0, 0.0, 0.0]).abs() < 0.3);
+        // Treble down 6 dB: 12 kHz falls, 300 Hz does not move.
+        assert!((level_of(12_000.0, [0.0, 0.0, -6.0]) + 6.0).abs() < 0.7);
+        assert!(level_of(300.0, [0.0, 0.0, -6.0]).abs() < 0.3);
+        // The middle of the voice up 3 dB: 1.5 kHz rises, 100 Hz and 12 kHz stay.
+        assert!((level_of(1500.0, [0.0, 3.0, 0.0]) - 3.0).abs() < 0.4);
+        assert!(level_of(100.0, [0.0, 3.0, 0.0]).abs() < 0.3 && level_of(12_000.0, [0.0, 3.0, 0.0]).abs() < 0.3);
+        assert!(level_of(1000.0, [0.0; 3]).abs() < 0.01, "with nothing set, nothing is touched");
     }
 }

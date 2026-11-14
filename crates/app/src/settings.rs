@@ -84,10 +84,16 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("Microphone", &[
             item("mic.talk", "Open", "With a key: hold it to talk, or hold it to be silent", Ctl::Seg(&["Always", "Push to talk", "Push to mute"]), 0),
             item("mic.key", "The key", "Works in any program, and still does what it always did there", Ctl::Drop(&["Mouse button 4", "Mouse button 5", "Right Ctrl", "Right Alt", "Caps Lock", "V", "The key left of 1"]), 0),
+            item("mic.clean", "Noise suppression", "Takes steady noise out from under your voice: a fan, hiss, hum. Not noise that changes, such as keys. Holds the microphone back by 11 ms", Ctl::Seg(&["Off", "Light", "Strong"]), 0),
             item("mic.gate", "Noise gate", "Silences the microphone while you are not speaking: fans, keys, the room", Ctl::Drop(&["Off", "Light", "Medium", "Strong"]), 0),
             item("mic.even", "Even out loud and quiet", "Lifts quiet speech and holds down loud speech", Ctl::Toggle, 0),
             item("mic.limit", "Never clip", "Holds a shout just under the top instead of letting it distort", Ctl::Toggle, 1),
             item("mic.delay", "Delay", "Holds the microphone back, to line your voice up with the picture", Ctl::Drop(&["None", "50 ms", "100 ms", "150 ms", "200 ms", "300 ms", "500 ms"]), 0),
+        ]),
+        ("Microphone tone", &[
+            item("mic.bass", "Bass", "Under about 200 Hz: warmth, and rumble", Ctl::Drop(&["-6 dB", "-3 dB", "As it is", "+3 dB", "+6 dB"]), 2),
+            item("mic.mid", "Voice", "Around 1.5 kHz: how clearly words come through", Ctl::Drop(&["-6 dB", "-3 dB", "As it is", "+3 dB", "+6 dB"]), 2),
+            item("mic.treble", "Treble", "Over about 6 kHz: air, and hiss", Ctl::Drop(&["-6 dB", "-3 dB", "As it is", "+3 dB", "+6 dB"]), 2),
         ]),
     ]),
     ("Hotkeys", &[

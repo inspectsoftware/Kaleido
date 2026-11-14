@@ -169,11 +169,14 @@ on separate tracks.
       game detection
 - [ ] Microphone monitoring
 - [x] Audio gain control
-- [ ] Noise suppression
+- [~] Noise suppression: steady noise (a fan, hiss, hum) is taken out from under the
+      voice, light or strong. The classic method, not a learned denoiser: noise that
+      changes, such as a keyboard, stays. Measured (12 dB less hiss, a tone under it
+      unchanged), not yet judged by ear
 - [x] Noise gate: three strengths
 - [x] Compressor: one setting, "even out loud and quiet"
 - [x] Limiter: "never clip", on unless turned off
-- [ ] Equalizer
+- [x] Equalizer: bass, voice and treble of the microphone, 6 dB either way
 - [ ] VST3 plugin support
 - [x] Push-to-talk: one of seven keys, held; it works in any program
 - [x] Push-to-mute
