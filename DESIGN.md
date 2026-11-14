@@ -222,6 +222,9 @@ Not built: playing with sound inside the window, batch export.
   for a second, and a running recording goes on in a new file. While it is being
   dragged, its picture is cut or padded to the old size.
 - A minimised window gives no new pictures: the last one stands.
+- A captured window that closes is never swapped for the display behind it: the
+  user asked for that window. Capture stops with a message, a running recording is
+  completed, and the user picks what to capture next.
 - Windows refuses to capture some windows (tool windows, ones that never take
   focus). They are left out of the list where that can be told.
 - Recording by itself goes by the program in front: one that starts and stays in

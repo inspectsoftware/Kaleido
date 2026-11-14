@@ -130,12 +130,7 @@ impl App {
         if state.t - self.looked > 2.0 {
             self.looked = state.t;
             state.sources = glassview_engine::sources();
-            // The window being captured has closed: back to the display.
-            if state.picked().is_none() && !state.sources.is_empty() {
-                state.target = Target::Display(0);
-                state.changed = true;
-                state.say("That window has closed. Capturing the display again", true);
-            }
+            state.settle_source();
             state.scan();
             state.free = win::free_space(&state.folder);
         }

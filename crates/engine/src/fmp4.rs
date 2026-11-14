@@ -58,8 +58,10 @@ pub struct Fmp4 {
 }
 
 impl Fmp4 {
-    /// Creates the file and writes its header. Audio is AAC, 48 kHz stereo.
-    pub fn create(path: &Path, video: &VideoFormat, audio_tracks: usize) -> io::Result<Self> {
+    /// Creates the file and writes its header. Audio is AAC, 48 kHz stereo: one
+    /// track for each name in `audio`, which players and editors show.
+    pub fn create(path: &Path, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
+        let audio_tracks = audio.len();
         let mut head = Vec::new();
         let mut length_at = 0;
         boxed(&mut head, b"ftyp", |b| b.extend_from_slice(b"iso5\0\0\0\x01iso5iso6mp41"));
@@ -71,9 +73,9 @@ impl Fmp4 {
                 put(b, &[0u32; 6]);
                 put(b, &[audio_tracks as u32 + 2]);
             });
-            track(b, 1, VIDEO_SCALE as u32, Some(video));
-            for audio in 0..audio_tracks {
-                track(b, audio as u32 + 2, AUDIO_SCALE as u32, None);
+            track(b, 1, VIDEO_SCALE as u32, Some(video), "Picture");
+            for (n, name) in audio.iter().enumerate() {
+                track(b, n as u32 + 2, AUDIO_SCALE as u32, None, name);
             }
             boxed(b, b"mvex", |b| {
                 // The length of the whole film, in milliseconds. Unknown now: a
@@ -238,7 +240,7 @@ fn full(b: &mut Vec<u8>, name: &[u8; 4], version: u8, flags: u32, body: impl FnO
 }
 
 /// One track's description. `video` is `None` for an audio track.
-fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>) {
+fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>, name: &str) {
     boxed(b, b"trak", |b| {
         // Flags 7: enabled, in the movie, in the preview.
         full(b, b"tkhd", 0, 7, |b| {
@@ -258,7 +260,9 @@ fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>) {
                 put(b, &[0]);
                 b.extend_from_slice(if video.is_some() { b"vide" } else { b"soun" });
                 put(b, &[0, 0, 0]);
-                b.extend_from_slice(b"Glassview\0");
+                // The "handler name" is where players look for what a track is.
+                b.extend_from_slice(name.as_bytes());
+                b.push(0);
             });
             boxed(b, b"minf", |b| {
                 match video {
@@ -468,7 +472,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("glassview-fmp4-test-{}.mp4", std::process::id()));
         // A made-up H.264 header: one SPS (type 7), one PPS (type 8).
         let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE] };
-        let mut file = Fmp4::create(&path, &video, 2).unwrap();
+        let mut file = Fmp4::create(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()]).unwrap();
         // Three and a half seconds at 10 fps, a keyframe each second, with sound on both tracks.
         for frame in 0..35i64 {
             let pts = 5 * SECOND + frame * SECOND / 10;
@@ -491,6 +495,10 @@ mod tests {
         // The file's time starts at zero even though the packets started at 5 s.
         let tfdt = bytes.windows(4).position(|w| w == b"tfdt").unwrap();
         assert_eq!(&bytes[tfdt + 8..tfdt + 16], &[0; 8]);
+        // Each sound track says what it is.
+        for name in [&b"Everything\0"[..], b"Microphone\0"] {
+            assert!(bytes.windows(name.len()).any(|w| w == name));
+        }
         // The header says how long the film is: 35 frames of a tenth of a second.
         let mehd = bytes.windows(4).position(|w| w == b"mehd").unwrap();
         assert_eq!(u64::from_be_bytes(bytes[mehd + 8..mehd + 16].try_into().unwrap()), 3500);
@@ -509,7 +517,7 @@ mod tests {
 
         let path = std::env::temp_dir().join(format!("glassview-av1-test-{}.mp4", std::process::id()));
         let video = VideoFormat { codec: Codec::Av1, size: (1280, 720), header: header.to_vec() };
-        let mut file = Fmp4::create(&path, &video, 0).unwrap();
+        let mut file = Fmp4::create(&path, &video, &[]).unwrap();
         file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: picture.into() }).unwrap();
         file.finish().unwrap();
         let bytes = std::fs::read(&path).unwrap();

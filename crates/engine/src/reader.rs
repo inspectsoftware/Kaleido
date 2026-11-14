@@ -223,7 +223,8 @@ unsafe fn copy(source: &Path, from: i64, to: i64, into: &Path) -> Result<()> {
                 if header.is_empty() {
                     return Err(Error::from(MF_E_INVALIDMEDIATYPE));
                 }
-                own = Some(Fmp4::create(into, &VideoFormat { codec, size: shown_size(&video), header }, audio.len())?);
+                let names: Vec<String> = (1..=audio.len()).map(|n| format!("Sound {n}")).collect();
+                own = Some(Fmp4::create(into, &VideoFormat { codec, size: shown_size(&video), header }, &names)?);
             }
             None => windows = Some(Mux::create(into, &video, &audio)?),
         }

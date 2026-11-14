@@ -83,6 +83,11 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
             _ => choices.push((format!("Window · {}", source.name), source.target, false)),
         }
     }
+    // A captured window that is minimised or gone is not among the open ones, but it is still the choice.
+    if matches!(s.target, Target::Window(_)) && s.pick.is_none() && !choices.iter().any(|(_, target, _)| *target == s.target) {
+        let title = if s.snap.source.is_empty() { "not there" } else { s.snap.source.as_str() };
+        choices.push((format!("Window · {title}"), s.target, false));
+    }
     let names: Vec<String> = choices.iter().map(|(name, ..)| elide(ui, name, f(13.5), width - 46.0)).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let source = row.left(width);
@@ -188,6 +193,13 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
 fn mark_part(ui: &Ui, shown: Rect, s: &mut State) {
     let Some(mut pick) = s.pick.take() else { return };
     let p = ui.painter();
+    // Until capture shows the whole display, a drag would be measured against the wrong picture.
+    let whole = s.sources.iter().find(|source| source.target == Target::Display(pick.display)).map(|source| (source.width, source.height));
+    if whole.is_some_and(|whole| whole != s.snap.input) {
+        badge(ui, pos2(shown.center().x - 60.0, shown.center().y - 12.0), TEXT, "ONE MOMENT");
+        s.pick = Some(pick);
+        return;
+    }
     let resp = ui.interact(shown, ui.scope_id().with("mark-part"), Sense::click_and_drag());
     // Display pixels for each point of the picture on screen.
     let scale = s.snap.input.0.max(1) as f32 / shown.width();

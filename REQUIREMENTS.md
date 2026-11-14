@@ -184,7 +184,9 @@ on separate tracks.
       every second; a changed default device is not followed yet
 - [~] Audio clipping detection: the meter turns red at full scale
 - [ ] Per-application volume control
-- [ ] Audio track naming
+- [~] Audio track naming: each track of a recording says what it holds ("Everything",
+      "Microphone", "Voice chat"...), which players and editors show. H.264 and HEVC
+      clips, written by Windows' writer, do not; the names are not the user's to set
 
 Essential, in the owner's words: **audio isolation**. Track 1 game, track 2 microphone,
 track 3 voice chat, track 4 music, track 5 everything else, so a recording can be

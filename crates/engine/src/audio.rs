@@ -58,6 +58,17 @@ pub enum Layout {
 }
 
 impl Layout {
+    /// What each track holds, for players and editors that show track names.
+    pub(crate) fn names(&self) -> Vec<String> {
+        let fixed: &[&str] = match self {
+            Layout::Mixed => &["Everything"],
+            Layout::Separate => &["Everything", "System sound", "Microphone"],
+            Layout::Apps(_) => &["Everything", "Games and other programs", "Microphone"],
+        };
+        let named = if let Layout::Apps(named) = self { named.iter().map(|track| track.name.clone()).collect() } else { Vec::new() };
+        fixed.iter().map(|name| name.to_string()).chain(named).collect()
+    }
+
     pub(crate) fn tracks(&self) -> usize {
         match self {
             Layout::Mixed => 1,
@@ -89,6 +100,8 @@ pub struct Audio {
     /// One encoder per track, with the size of its output buffer.
     encoders: Vec<(IMFTransform, u32)>,
     kind: IMFMediaType,
+    /// What each track holds, in track order.
+    pub names: Vec<String>,
 }
 
 impl Audio {
@@ -110,10 +123,11 @@ impl Audio {
             voice: Mutex::new(Default::default()),
             stop: AtomicBool::new(false),
         });
+        let names = layout.names();
         let (sender, chunks) = channel();
         let for_thread = mixer.clone();
         let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread, sender, layout)).ok();
-        Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap() })
+        Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap(), names })
     }
 
     /// The format of each audio track, in track order, for the file writer.

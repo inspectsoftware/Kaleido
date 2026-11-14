@@ -265,6 +265,17 @@ impl State {
         }
     }
 
+    /// For when the list of sources has been read again. A display that has been
+    /// unplugged gives way to the first one. A window that has closed or been
+    /// minimised stays the choice: the user asked for that window, not for
+    /// everything on the display behind it, and the preview says what became of it.
+    pub fn settle_source(&mut self) {
+        if !matches!(self.target, Target::Window(_)) && self.picked().is_none() && !self.sources.is_empty() {
+            self.target = Target::Display(0);
+            self.changed = true;
+        }
+    }
+
     /// A setting's value, moved to the nearest offered choice at or below it when
     /// the saved one is not offered on this PC (another display, another GPU).
     pub fn chosen(&self, key: &str) -> usize {
@@ -809,6 +820,15 @@ mod tests {
         next.load(&file);
         let _ = std::fs::remove_file(&file);
         assert_eq!(next.target, Target::Display(1), "a window must not be read back as a display");
+
+        // A window that is no longer among the open ones (closed, or only minimised)
+        // is never swapped for the display behind it. An unplugged display is.
+        state.target = Target::Window(99);
+        state.settle_source();
+        assert_eq!(state.target, Target::Window(99));
+        state.target = Target::Display(5);
+        state.settle_source();
+        assert_eq!(state.target, Target::Display(0));
 
         // A part of a display is kept, has its own size, and is offered sizes below that.
         state.target = Target::Region(0, [100, 200, 1280, 720]);

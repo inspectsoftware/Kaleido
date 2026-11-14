@@ -196,13 +196,15 @@ struct Formats {
     sink: (IMFMediaType, Vec<IMFMediaType>),
     /// For our own writer, which makes recordings.
     video: VideoFormat,
+    /// What each audio track holds.
+    names: Vec<String>,
 }
 unsafe impl Send for Formats {}
 
 impl Formats {
     /// `None` until the encoder has put out its first keyframe.
     fn of(running: &(Encoder, Audio)) -> Option<Self> {
-        Some(Self { sink: (running.0.stream_type()?, running.1.stream_types()), video: running.0.format()? })
+        Some(Self { sink: (running.0.stream_type()?, running.1.stream_types()), video: running.0.format()?, names: running.1.names.clone() })
     }
 }
 
@@ -643,7 +645,7 @@ impl Pipeline {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
                 // Windows' writer cannot hold AV1: our own writes the clip, in pieces like a recording.
                 if formats.video.codec == Codec::Av1 {
-                    let mut file = Fmp4::create(&path, &formats.video, formats.sink.1.len())?;
+                    let mut file = Fmp4::create(&path, &formats.video, &formats.names)?;
                     for stored in &packets {
                         file.write(&stored.load()?)?;
                     }
@@ -766,7 +768,7 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: O
         for message in inbox {
             match (message, &mut file) {
                 (ToFile::Formats(formats), _) => {
-                    file = Some(Fmp4::create(&path, &formats.video, formats.sink.1.len())?);
+                    file = Some(Fmp4::create(&path, &formats.video, &formats.names)?);
                     if let (Some(folder), Some(picture)) = (&beside, &thumbnail) {
                         desktop::keep_thumbnail(folder, &path, picture);
                     }
