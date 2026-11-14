@@ -3,7 +3,7 @@
 use crate::{
     kit::*,
     library, settings,
-    state::{Action, State, decibels},
+    state::{Action, Pick, State, decibels},
 };
 use eframe::egui::*;
 use glassview_engine::{MICROPHONE, SYSTEM, Target};
@@ -66,17 +66,43 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
 
     // What is captured: a display, or one window.
     let width = 250.0;
-    let names: Vec<String> = s
-        .sources
-        .iter()
-        .map(|source| elide(ui, &if matches!(source.target, Target::Window(_)) { format!("Window · {}", source.name) } else { source.name.clone() }, f(13.5), width - 46.0))
-        .collect();
+    // Each display, each display again as "a part of it", then the open windows.
+    // What a choice stands for: a source as it is, or a display to mark a part of.
+    let mut choices: Vec<(String, Target, bool)> = Vec::new();
+    for source in &s.sources {
+        match source.target {
+            Target::Display(display) => {
+                choices.push((source.name.clone(), source.target, false));
+                let short = source.name.split(" · ").next().unwrap_or_default();
+                let part = match s.target {
+                    Target::Region(of, [.., width, height]) if of == display => (format!("Part of {short} · {width}×{height}"), s.target),
+                    _ => (format!("Part of {short}…"), source.target),
+                };
+                choices.push((part.0, part.1, true));
+            }
+            _ => choices.push((format!("Window · {}", source.name), source.target, false)),
+        }
+    }
+    let names: Vec<String> = choices.iter().map(|(name, ..)| elide(ui, name, f(13.5), width - 46.0)).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let source = row.left(width);
-    match s.sources.iter().position(|source| source.target == s.target) {
+    let marking = s.pick.as_ref().map(|pick| pick.display);
+    let now = choices.iter().position(|(_, target, part)| match (marking, s.target) {
+        (Some(display), _) => *part && matches!(target, Target::Display(of) | Target::Region(of, _) if *of == display),
+        (None, Target::Region(..)) => *part && *target == s.target,
+        (None, _) => !*part && *target == s.target,
+    });
+    match now {
         Some(at) => {
             if let Some(pick) = dropdown(ui, source, "source", &names, at) {
-                s.target = s.sources[pick].target;
+                let (_, target, part) = choices[pick];
+                // Marking a part starts from the whole display, so that all of it shows.
+                let display = match target {
+                    Target::Display(display) | Target::Region(display, _) => display,
+                    Target::Window(_) => 0,
+                };
+                s.pick = part.then_some(Pick { display, from: None, part: None });
+                s.target = if part { Target::Display(display) } else { target };
                 s.changed = true;
             }
         }
@@ -110,7 +136,10 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
             let text = p.layout(problem.clone(), f(14.0), DIM, view.width() * 0.7);
             p.galley(view.center() - text.size() / 2.0, text, DIM);
         }
-        (None, Some(texture)) => drop(picture(ui, view.shrink(1.0), texture)),
+        (None, Some(texture)) => {
+            let shown = picture(ui, view.shrink(1.0), texture);
+            mark_part(ui, shown, s);
+        }
         (None, None) => drop(p.text(view.center(), Align2::CENTER_CENTER, "Starting capture", f(14.0), FAINT)),
     }
     let mut x = view.left() + 10.0;
@@ -154,6 +183,56 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
     }
 }
 
+/// While the user is marking out a part of the display: drag on the picture to
+/// draw it, Enter or the button to capture it, Esc to give up.
+fn mark_part(ui: &Ui, shown: Rect, s: &mut State) {
+    let Some(mut pick) = s.pick.take() else { return };
+    let p = ui.painter();
+    let resp = ui.interact(shown, ui.scope_id().with("mark-part"), Sense::click_and_drag());
+    // Display pixels for each point of the picture on screen.
+    let scale = s.snap.input.0.max(1) as f32 / shown.width();
+    if resp.drag_started() {
+        pick.from = ui.input(|i| i.pointer.press_origin());
+    }
+    if let (true, Some(from), Some(to)) = (resp.dragged(), pick.from, resp.interact_pointer_pos()) {
+        let drawn = Rect::from_two_pos(from, to).intersect(shown);
+        // Even numbers, as encoders want, and nothing too small to be a video.
+        let even = |length: f32| (length * scale) as u32 & !1;
+        pick.part = Some([even(drawn.left() - shown.left()), even(drawn.top() - shown.top()), even(drawn.width()).max(64), even(drawn.height()).max(64)]);
+    }
+    let buttons = Rect::from_center_size(pos2(shown.center().x, shown.bottom() - 30.0), vec2(shown.width(), 34.0));
+    match pick.part {
+        None => drop(badge(ui, pos2(shown.center().x - 150.0, shown.center().y - 12.0), TEXT, "DRAG ON THE PICTURE TO MARK THE PART TO CAPTURE")),
+        Some([left, top, width, height]) => {
+            let part = Rect::from_min_size(shown.min + vec2(left as f32, top as f32) / scale, vec2(width as f32, height as f32) / scale).intersect(shown);
+            // Everything outside the part is dimmed.
+            let veil = Color32::from_black_alpha(150);
+            for outside in [
+                Rect::from_min_max(shown.min, pos2(shown.right(), part.top())),
+                Rect::from_min_max(pos2(shown.left(), part.bottom()), shown.max),
+                Rect::from_min_max(pos2(shown.left(), part.top()), pos2(part.left(), part.bottom())),
+                Rect::from_min_max(pos2(part.right(), part.top()), pos2(shown.right(), part.bottom())),
+            ] {
+                p.rect_filled(outside, 0.0, veil);
+            }
+            p.rect_stroke(part, 0.0, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            badge(ui, part.left_top() + vec2(6.0, 6.0), ACCENT, &format!("{width}×{height}"));
+        }
+    }
+    let use_w = button_w(ui, ico::DOT, "Capture this part", false);
+    let cancel_w = button_w(ui, "", "Cancel", false);
+    let mut row = Row(Rect::from_center_size(buttons.center(), vec2(use_w + GAP + cancel_w, 34.0)));
+    let take = pick.part.is_some() && (button(ui, row.left(use_w), "use-part", ico::DOT, "Capture this part", false, Kind::Plain).clicked() || ui.input(|i| i.key_pressed(Key::Enter)));
+    let cancel = button(ui, row.right(cancel_w), "cancel-part", "", "Cancel", false, Kind::Plain).clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+    match (take, cancel, pick.part) {
+        (true, _, Some(part)) => {
+            s.target = Target::Region(pick.display, part);
+            s.changed = true;
+        }
+        (_, true, _) => {}
+        _ => s.pick = Some(pick),
+    }
+}
 fn kv_list(ui: &Ui, r: Rect, rows: &[(&str, String)]) {
     for (i, (k, v)) in rows.iter().enumerate() {
         kv(ui, Rect::from_min_size(pos2(r.left(), r.top() + 22.0 * i as f32), vec2(r.width(), 22.0)), k, v);

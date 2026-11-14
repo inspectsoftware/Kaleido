@@ -277,6 +277,8 @@ struct Pipeline {
     name: String,
     refresh: u32,
     capture: Capture,
+    /// The part of the captured picture that is recorded: left, top, width, height.
+    part: Option<[u32; 4]>,
     manager: IMFDXGIDeviceManager,
     output: (u32, u32),
     fps: u32,
@@ -308,15 +310,24 @@ impl Pipeline {
         let displays = capture::displays()?;
         let first = displays.first().ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
         let (capture, name, refresh) = match settings.source {
-            Target::Display(index) => {
+            Target::Display(index) | Target::Region(index, _) => {
                 let display = displays.get(index).unwrap_or(first);
                 (Capture::open(display)?, display.name.clone(), display.refresh)
             }
             // A window is drawn by whichever graphics card; the primary display's does the work.
             Target::Window(handle) => (Capture::open_window(handle, first)?, desktop::window_title(handle), first.refresh),
         };
+        // A part of the display, cut to what the display has, and never tiny.
+        let part = match settings.source {
+            Target::Region(_, [left, top, width, height]) => {
+                let (left, top) = (left.min(capture.width.saturating_sub(64)), top.min(capture.height.saturating_sub(64)));
+                Some([left, top, width.clamp(64, capture.width - left) & !1, height.clamp(64, capture.height - top) & !1])
+            }
+            _ => None,
+        };
+        let name = part.map_or(name.clone(), |[.., width, height]| format!("{} · part {width}×{height}", name.split(" · ").next().unwrap_or_default()));
         // Encoders want even sizes.
-        let (width, height) = (capture.width & !1, capture.height & !1);
+        let (width, height) = part.map_or((capture.width & !1, capture.height & !1), |[.., width, height]| (width, height));
         let output = match settings.height {
             Some(target) if target < height => ((width as u64 * target as u64 / height as u64) as u32 & !1, target & !1),
             _ => (width, height),
@@ -341,14 +352,14 @@ impl Pipeline {
             manager
         };
         let from = (capture.width, capture.height);
-        let to_encoder = Converter::new(device, context, &capture.frame, from, output, fps, true)?;
+        let to_encoder = Converter::new(device, context, &capture.frame, from, part, output, fps, true)?;
         let mut ring = Vec::new();
         for _ in 0..RING {
             let texture = capture::texture(device, output.0, output.1, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, 0)?;
             let view = to_encoder.target(&texture)?;
             ring.push((texture, view));
         }
-        let to_preview = Converter::new(device, context, &capture.frame, from, small, fps, false)?;
+        let to_preview = Converter::new(device, context, &capture.frame, from, part, small, fps, false)?;
         let preview = capture::texture(device, small.0, small.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
         let preview_view = to_preview.target(&preview)?;
         let preview_reader = capture::Readback::new(device, &preview)?;
@@ -358,6 +369,7 @@ impl Pipeline {
             name,
             refresh,
             capture,
+            part,
             manager,
             output,
             fps,
@@ -422,7 +434,7 @@ impl Pipeline {
         }
 
         let work_started = Instant::now();
-        self.capture.compose(settings.cursor);
+        self.capture.compose(settings.cursor, settings.clicks);
         // Half rate is plenty for the preview, and only while a window shows it.
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_secs(1);
         if watched && (self.fps < 50 || self.tick % 2 == 0) {
@@ -529,7 +541,7 @@ impl Pipeline {
             self.window_start = Instant::now();
         }
         self.shown.source = self.name.clone();
-        self.shown.input = (self.capture.width, self.capture.height);
+        self.shown.input = self.part.map_or((self.capture.width, self.capture.height), |[.., width, height]| (width, height));
         self.shown.refresh = self.refresh;
         self.shown.output = self.output;
         self.shown.fps = self.fps;
@@ -672,10 +684,19 @@ impl Pipeline {
             Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
         };
         // Just the window in front: cut its rectangle out of the picture of the display.
-        if let Some((_, area)) = window.then(desktop::foreground_area).flatten().filter(|_| !self.capture.is_window()) {
-            let origin = self.capture.origin;
-            let (left, top) = ((area.left - origin.x).clamp(0, width as i32) as usize, (area.top - origin.y).clamp(0, height as i32) as usize);
-            let (right, bottom) = ((area.right - origin.x).clamp(0, width as i32) as usize, (area.bottom - origin.y).clamp(0, height as i32) as usize);
+        // or, when a part of the display is being captured, just that part.
+        let front = window.then(desktop::foreground_area).flatten().filter(|_| !self.capture.is_window() && self.part.is_none());
+        let cut = match (front, self.part) {
+            (Some((_, area)), _) => {
+                let origin = self.capture.origin;
+                Some((area.left - origin.x, area.top - origin.y, area.right - origin.x, area.bottom - origin.y))
+            }
+            (None, Some([left, top, width, height])) => Some((left as i32, top as i32, (left + width) as i32, (top + height) as i32)),
+            (None, None) => None,
+        };
+        if let Some((left, top, right, bottom)) = cut {
+            let (left, top) = (left.clamp(0, width as i32) as usize, top.clamp(0, height as i32) as usize);
+            let (right, bottom) = (right.clamp(0, width as i32) as usize, bottom.clamp(0, height as i32) as usize);
             if right > left && bottom > top {
                 let rows = rgba.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
                 rgba = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();

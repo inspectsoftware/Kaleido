@@ -1,7 +1,10 @@
 //! Scaling and colour conversion on the GPU, with the Direct3D 11 video processor.
 use std::mem::ManuallyDrop;
 use windows::{
-    Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_RATIONAL},
+    Win32::{
+        Foundation::RECT,
+        Graphics::{Direct3D11::*, Dxgi::Common::DXGI_RATIONAL},
+    },
     core::{Interface, Result},
 };
 
@@ -16,8 +19,9 @@ pub struct Converter {
 
 impl Converter {
     /// `to_yuv` is for encoder input: BT.709, limited range. Without it the
-    /// output stays RGB, for the preview.
-    pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: (u32, u32), to: (u32, u32), fps: u32, to_yuv: bool) -> Result<Self> {
+    /// output stays RGB, for the preview. `part` is the piece of the source to
+    /// take, as left, top, width and height; `None` takes all of it.
+    pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: (u32, u32), part: Option<[u32; 4]>, to: (u32, u32), fps: u32, to_yuv: bool) -> Result<Self> {
         unsafe {
             let video_device: ID3D11VideoDevice = device.cast()?;
             let video_context: ID3D11VideoContext = context.cast()?;
@@ -37,6 +41,10 @@ impl Converter {
             // No driver "enhancements": the recording should show what was on screen.
             video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
             video_context.VideoProcessorSetStreamFrameFormat(&processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
+            if let Some([left, top, width, height]) = part {
+                let piece = RECT { left: left as i32, top: top as i32, right: (left + width) as i32, bottom: (top + height) as i32 };
+                video_context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&piece));
+            }
             // The colour space is a bit field: bit 2 picks BT.709, bits 4-5 = 1 pick
             // the 16-235 range. All zero is full-range RGB.
             let rgb = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };

@@ -11,7 +11,8 @@ use windows::{
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
     },
     Win32::{
-        Foundation::{E_ACCESSDENIED, E_HANDLE, HMODULE, HWND, POINT, RECT},
+        Foundation::{COLORREF, E_ACCESSDENIED, E_HANDLE, HMODULE, HWND, POINT, RECT},
+        UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
             Graphics::Capture::IGraphicsCaptureItemInterop,
@@ -20,7 +21,7 @@ use windows::{
             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::*,
             Dxgi::{Common::*, *},
-            Gdi::{DEVMODEW, DeleteObject, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW},
+            Gdi::{CreatePen, DEVMODEW, DeleteObject, ENUM_CURRENT_SETTINGS, Ellipse, EnumDisplaySettingsW, GetStockObject, NULL_BRUSH, PS_SOLID, SelectObject},
         },
         UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect, HCURSOR, HICON, ICONINFO, IsWindow},
     },
@@ -74,6 +75,15 @@ pub fn displays() -> Result<Vec<Display>> {
             d
         })
         .collect())
+}
+
+/// For tests: pretend the left mouse button is held, so the ring round a click can
+/// be looked for without touching the user's mouse.
+pub(crate) static PRETEND_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+pub fn pretend_click(held: bool) {
+    PRETEND_CLICK.store(held, Relaxed);
 }
 
 /// For tests: 1 makes each capture lose its desktop once, the way Windows takes
@@ -143,6 +153,8 @@ pub struct Capture {
     /// `clean` plus the cursor: what gets encoded, previewed and saved.
     pub frame: ID3D11Texture2D,
     cursor: (HCURSOR, POINT),
+    /// The newest mouse click: when, and whether it was the right button.
+    clicked: Option<(Instant, bool)>,
     /// A desktop image has arrived.
     seen: bool,
 }
@@ -162,7 +174,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
-            let mut capture = Self { device, context, output: Some(display.output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
+            let mut capture = Self { device, context, output: Some(display.output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -197,7 +209,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let feed = WindowFeed { handle: window, pool, session, cursor: true, resized: None, border };
-            let mut capture = Self { device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), seen: false };
+            let mut capture = Self { device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
                 capture.poll(Duration::from_millis(100))?;
@@ -334,7 +346,10 @@ impl Capture {
     // shortcut: the cursor is drawn through GDI, which costs a GPU round trip per
     // frame. Fine at 60 fps on one display; move it to a shader if it shows up in
     // the Pipeline timings.
-    pub fn compose(&mut self, cursor: bool) {
+    ///
+    /// With `clicks`, a ring is drawn round the pointer while a mouse button is
+    /// down and for a moment after: yellow for the left button, red for the right.
+    pub fn compose(&mut self, cursor: bool, clicks: bool) {
         unsafe {
             self.context.CopyResource(&self.frame, &self.clean);
             // For a window, Windows draws the pointer into the picture itself.
@@ -345,8 +360,14 @@ impl Capture {
                 }
                 return;
             }
+            let (left, right) = (GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || PRETEND_CLICK.load(Relaxed), GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0);
+            if clicks && (left || right) {
+                self.clicked = Some((Instant::now(), right && !left));
+            }
+            // A click shorter than a frame is still shown: the ring stays a moment.
+            let ring = self.clicked.filter(|(at, _)| clicks && at.elapsed() < Duration::from_millis(180));
             let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-            if !cursor || GetCursorInfo(&mut info).is_err() || info.flags.0 & CURSOR_SHOWING.0 == 0 {
+            if GetCursorInfo(&mut info).is_err() || (ring.is_none() && (!cursor || info.flags.0 & CURSOR_SHOWING.0 == 0)) {
                 return;
             }
             if info.hCursor != self.cursor.0 {
@@ -363,7 +384,19 @@ impl Capture {
             }
             let Ok(surface) = self.frame.cast::<IDXGISurface1>() else { return };
             if let Ok(dc) = surface.GetDC(false) {
-                let _ = DrawIconEx(dc, x, y, HICON(info.hCursor.0), 0, 0, 0, None, DI_NORMAL);
+                if let Some((_, right)) = ring {
+                    // Colours are blue, green, red here: 0x00BBGGRR.
+                    let pen = CreatePen(PS_SOLID, 4, COLORREF(if right { 0x000C_3AED } else { 0x0000_DCFF }));
+                    let (old_pen, old_brush) = (SelectObject(dc, pen.into()), SelectObject(dc, GetStockObject(NULL_BRUSH)));
+                    let (cx, cy) = (info.ptScreenPos.x - self.origin.x, info.ptScreenPos.y - self.origin.y);
+                    let _ = Ellipse(dc, cx - 22, cy - 22, cx + 22, cy + 22);
+                    SelectObject(dc, old_pen);
+                    SelectObject(dc, old_brush);
+                    let _ = DeleteObject(pen.into());
+                }
+                if cursor && info.flags.0 & CURSOR_SHOWING.0 != 0 {
+                    let _ = DrawIconEx(dc, x, y, HICON(info.hCursor.0), 0, 0, 0, None, DI_NORMAL);
+                }
                 let _ = surface.ReleaseDC(None);
             }
         }
@@ -479,7 +512,7 @@ mod tests {
 
     /// How bright the newest composed frame is, 0 to 255.
     fn brightness(capture: &mut Capture) -> f64 {
-        capture.compose(false);
+        capture.compose(false, false);
         let staging = staging_like(&capture.device, &capture.frame).unwrap();
         let (_, _, rgba) = read_rgba(&capture.context, &staging, &capture.frame).unwrap();
         rgba.chunks_exact(4).map(|p| p[0] as f64 + p[1] as f64 + p[2] as f64).sum::<f64>() / (rgba.len() / 4 * 3) as f64

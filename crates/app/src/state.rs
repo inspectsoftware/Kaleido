@@ -43,6 +43,15 @@ pub enum Ask {
     Close,
 }
 
+/// A part of a display being marked out on the preview.
+pub struct Pick {
+    pub display: usize,
+    /// Where on screen the drag began.
+    pub from: Option<eframe::egui::Pos2>,
+    /// What is marked so far: left, top, width and height in the display's pixels.
+    pub part: Option<[u32; 4]>,
+}
+
 /// A video open in the trim view. Times are seconds into the video.
 pub struct Trim {
     pub path: PathBuf,
@@ -134,6 +143,8 @@ pub struct State {
     pub values: HashMap<&'static str, usize>,
     /// The one being captured.
     pub target: Target,
+    /// The user is marking out a part of a display to capture.
+    pub pick: Option<Pick>,
     pub folder: PathBuf,
     /// The two gain knobs, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub knob: [f32; 2],
@@ -184,6 +195,7 @@ impl State {
             codecs: vec![Codec::H264],
             values: settings::items().map(|i| (i.key, i.default)).collect(),
             target: Target::Display(0),
+            pick: None,
             folder,
             knob: [0.0; 2].map(|_| knob_for(1.0)),
             words: settings::items().filter_map(|item| if let settings::Ctl::Words(default) = item.ctl { Some((item.key, default.to_owned())) } else { None }).collect(),
@@ -222,6 +234,7 @@ impl State {
     /// are not offered. `None` for a setting that does not depend on the PC.
     pub fn offered(&self, key: &str) -> Option<Vec<usize>> {
         let source = self.picked();
+        let source = source.as_ref();
         let fits = |test: &dyn Fn(usize, &Source) -> bool, count: usize| (0..count).filter(|&i| source.is_none_or(|source| test(i, source))).collect();
         match key {
             // Never faster than the display, though 60 is always there.
@@ -233,9 +246,16 @@ impl State {
         }
     }
 
-    /// The source being captured, if it is still there.
-    pub fn picked(&self) -> Option<&Source> {
-        self.sources.iter().find(|source| source.target == self.target)
+    /// The source being captured, if it is still there. A part of a display has
+    /// the part's size and the display's refresh rate.
+    pub fn picked(&self) -> Option<Source> {
+        match self.target {
+            Target::Region(display, [.., width, height]) => {
+                let whole = self.sources.iter().find(|source| source.target == Target::Display(display))?;
+                Some(Source { name: format!("Part of {}", whole.name.split(" · ").next().unwrap_or_default()), width, height, refresh: whole.refresh, target: self.target })
+            }
+            target => self.sources.iter().find(|source| source.target == target).cloned(),
+        }
     }
 
     /// A setting's value, moved to the nearest offered choice at or below it when
@@ -292,6 +312,7 @@ impl State {
             codec: CODECS[self.chosen("video.codec")],
             quality: [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")],
             cursor: self.get("video.cursor") == 1,
+            clicks: self.get("video.clicks") == 1,
             replay: (self.get("replay.on") == 1).then(|| self.replay_length()),
             folder: self.folder.clone(),
             per_app_folders: self.get("out.games") == 1,
@@ -491,8 +512,10 @@ impl State {
         let mut lines: Vec<String> = self.values.iter().map(|(key, value)| format!("{key}={value}")).collect();
         lines.sort();
         // A window is only there for this run; the display last used is what is kept.
-        if let Target::Display(display) = self.target {
-            lines.push(format!("source={display}"));
+        match self.target {
+            Target::Display(display) => lines.push(format!("source={display}")),
+            Target::Region(display, [left, top, width, height]) => lines.push(format!("source=part:{display}:{left},{top},{width},{height}")),
+            Target::Window(_) => {}
         }
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
@@ -512,7 +535,14 @@ impl State {
         for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key {
-                "source" => self.target = Target::Display(value.parse().unwrap_or(0)),
+                "source" => {
+                    let part = value.strip_prefix("part:").and_then(|rest| rest.split_once(':')).map(|(display, part)| (display.parse(), part.split(',').filter_map(|number| number.parse().ok()).collect::<Vec<u32>>()));
+                    self.target = match part {
+                        Some((Ok(display), numbers)) if numbers.len() == 4 => Target::Region(display, [numbers[0], numbers[1], numbers[2], numbers[3]]),
+                        Some(_) => Target::Display(0),
+                        None => Target::Display(value.parse().unwrap_or(0)),
+                    };
+                }
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
@@ -757,6 +787,19 @@ mod tests {
         next.load(&file);
         let _ = std::fs::remove_file(&file);
         assert_eq!(next.target, Target::Display(1), "a window must not be read back as a display");
+
+        // A part of a display is kept, has its own size, and is offered sizes below that.
+        state.target = Target::Region(0, [100, 200, 1280, 720]);
+        assert_eq!(state.picked().map(|part| (part.name, part.width, part.height, part.refresh)), Some(("Part of A 1080p display".to_owned(), 1280, 720, 144)));
+        assert_eq!(state.offered("video.size").unwrap(), [0], "720p is not smaller than a part that is 720 high");
+        let file = std::env::temp_dir().join(format!("glassview-settings-part-{}.txt", std::process::id()));
+        state.save(&file);
+        std::fs::write(file.with_extension("bad"), "source=part:x:1,2").unwrap();
+        next.load(&file);
+        assert_eq!(next.target, Target::Region(0, [100, 200, 1280, 720]));
+        next.load(&file.with_extension("bad"));
+        assert_eq!(next.target, Target::Display(0), "a part that cannot be read falls back to the display");
+        let _ = (std::fs::remove_file(&file), std::fs::remove_file(file.with_extension("bad")));
     }
 
     #[test]

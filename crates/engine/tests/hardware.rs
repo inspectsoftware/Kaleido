@@ -50,6 +50,7 @@ fn records_clips_and_takes_a_screenshot() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: true,
+        clicks: false,
         replay: Some(Duration::from_secs(30)),
         folder: folder.clone(),
         per_app_folders: false,
@@ -167,6 +168,7 @@ fn child_records_until_killed() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: true,
+        clicks: false,
         replay: None,
         folder: folder.into(),
         per_app_folders: false,
@@ -244,6 +246,7 @@ fn a_program_gets_its_own_track() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: true,
+        clicks: false,
         replay: None,
         folder: folder.clone(),
         per_app_folders: false,
@@ -299,6 +302,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         codec: codec(),
         quality: Quality::High,
         cursor: true,
+        clicks: false,
         // An hour of 720p60 at this quality is several gigabytes: too much for memory.
         replay: Some(Duration::from_secs(3600)),
         folder: folder.clone(),
@@ -353,6 +357,7 @@ fn a_pause_is_left_out_of_the_recording() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: true,
+        clicks: false,
         replay: None,
         folder: folder.clone(),
         per_app_folders: false,
@@ -412,6 +417,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: true,
+        clicks: false,
         replay: Some(Duration::from_secs(30)),
         folder: folder.clone(),
         per_app_folders: false,
@@ -521,6 +527,7 @@ fn watch_capture_for_twenty_seconds() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: true,
+        clicks: false,
         replay: Some(Duration::from_secs(60)),
         folder,
         per_app_folders: false,
@@ -579,6 +586,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: true,
+        clicks: false,
         replay: None,
         folder: folder.clone(),
         per_app_folders: false,
@@ -711,6 +719,7 @@ fn a_window_is_captured_by_itself() {
         codec: codec(),
         quality: Quality::Medium,
         cursor: false,
+        clicks: false,
         replay: None,
         folder: folder.clone(),
         per_app_folders: false,
@@ -757,4 +766,99 @@ fn a_window_is_captured_by_itself() {
 
     let sizes: Vec<(u32, u32)> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { glassview_engine::probe(path).map(|info| info.size) } else { None }).collect();
     assert_eq!(sizes, [(640, 360), (800, 450)], "one file at each size: {events:?}");
+}
+/// A part of a display is recorded at that part's own size, a screenshot is of
+/// that part, and a mouse click draws a ring round the pointer. The part is
+/// laid round the pointer, wherever the user has left it; the click is the
+/// engine's pretend one, so the user's mouse is not touched.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_part_of_the_display_is_recorded_with_its_clicks() {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        UI::WindowsAndMessaging::GetCursorPos,
+    };
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-region");
+    let _ = std::fs::remove_dir_all(&folder);
+    // The display the pointer is on: the primary one starts at 0,0 on the desktop
+    // and is the engine's display 0; with two displays the other is display 1.
+    let mut pointer = POINT::default();
+    let mut display = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        GetCursorPos(&mut pointer).unwrap();
+        let _ = GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST), &mut display);
+    }
+    let area = display.rcMonitor;
+    let index = if (area.left, area.top) == (0, 0) { 0 } else { 1 };
+    let on_display = sources().iter().filter(|source| matches!(source.target, Target::Display(_))).count() <= 2;
+    // The pointer's place on that display, and the part laid round it.
+    let pointer = POINT { x: pointer.x - area.left, y: pointer.y - area.top };
+    let _ = pointer;
+    let (left, top) = ((pointer.x - 640).clamp(0, area.right - area.left - 1280) as u32, (pointer.y - 360).clamp(0, area.bottom - area.top - 720) as u32);
+    println!("the pointer is at {},{} on display {index}", pointer.x, pointer.y);
+    let settings = Settings {
+        source: Target::Region(index, [left, top, 1280, 720]),
+        height: None,
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: true,
+        replay: None,
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+    };
+    let engine = Engine::start(settings);
+    watch(&engine, Duration::from_secs(2));
+    let state = engine.snapshot();
+    println!("capturing {:?} at {:?}", state.source, state.input);
+    assert_eq!((state.input, state.output, &state.problem), ((1280, 720), (1280, 720), &None));
+
+    // Ring-coloured pixels in the picture, before and during a click. The whole
+    // picture is counted: the user may be moving the mouse while this runs.
+    let ring = |engine: &Engine| {
+        let picture = engine.preview().expect("no preview");
+        assert_eq!((picture.width, picture.height), (1280, 720));
+        picture.rgba.chunks_exact(4).filter(|pixel| pixel[0] > 230 && (190..=240).contains(&pixel[1]) && pixel[2] < 60).count()
+    };
+    let before = ring(&engine);
+    glassview_engine::pretend_click(true);
+    watch(&engine, Duration::from_millis(500));
+    let during = ring(&engine);
+    glassview_engine::pretend_click(false);
+    // The ring is only in the picture if the pointer still is: the user may have
+    // moved it to another display, or out of the part, while this ran.
+    let mut now = POINT::default();
+    unsafe { GetCursorPos(&mut now).unwrap() };
+    let (x, y) = (now.x - area.left - left as i32, now.y - area.top - top as i32);
+    let stayed = on_display && (25..1255).contains(&x) && (25..695).contains(&y);
+    println!("ring-coloured pixels: {before} before the click, {during} during it (the pointer stayed in the part: {stayed})");
+    if stayed {
+        assert!(during >= before + 200, "no ring was drawn round the pointer");
+    }
+    engine.send(Command::Record(true));
+    watch(&engine, Duration::from_secs(2));
+    engine.send(Command::Screenshot { window: false });
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_millis(1500));
+    let events = engine.events();
+    drop(engine);
+    for event in &events {
+        let (Event::RecordingSaved(path) | Event::ScreenshotSaved(path)) = event else { panic!("{events:?}") };
+        let held = glassview_engine::probe(path).expect("the file cannot be read");
+        println!("{}: {:?}", path.file_name().unwrap().to_string_lossy(), held.size);
+        assert_eq!(held.size, (1280, 720));
+    }
+    assert_eq!(events.len(), 2, "{events:?}");
 }

@@ -345,6 +345,53 @@ mod shots {
         assert_eq!(state.borrow().keys["key.record"], "Alt + F9");
     }
 
+    /// A part of the display is marked by dragging on the preview, and Enter
+    /// makes it the thing captured; Esc gives the marking up.
+    #[test]
+    fn a_part_of_the_display_is_marked_on_the_preview() {
+        let mut made = State::new(PathBuf::from("C:\\Clips"));
+        made.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
+        made.snap = glassview_engine::Snapshot { input: (1920, 1080), output: (1920, 1080), fps: 60, ..Default::default() };
+        made.pick = Some(state::Pick { display: 0, from: None, part: None });
+        let state = std::rc::Rc::new(std::cell::RefCell::new(made));
+        let (shown, mut step) = (state.clone(), 0);
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(move |ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            let state = &mut shown.borrow_mut();
+            if state.preview.is_none() {
+                state.preview = Some(ui.ctx().load_texture("preview", ColorImage::new([320, 180], vec![Color32::DARK_BLUE; 320 * 180]), TextureOptions::LINEAR));
+            }
+            draw(ui, state);
+        });
+        harness.run_steps(2);
+        // The picture is 874 points wide and starts at 13, 58: 2.196 display pixels to the point.
+        harness.hover_at(pos2(200.0, 200.0));
+        harness.drag_at(pos2(200.0, 200.0));
+        harness.run_steps(2);
+        harness.hover_at(pos2(500.0, 400.0));
+        harness.run_steps(2);
+        harness.drop_at(pos2(500.0, 400.0));
+        harness.run_steps(2);
+        let part = state.borrow().pick.as_ref().and_then(|pick| pick.part).expect("nothing was marked");
+        for (got, want) in part.into_iter().zip([410, 311, 659, 439]) {
+            assert!(got % 2 == 0 && got.abs_diff(want) <= 8, "{part:?}");
+        }
+        harness.key_press(Key::Enter);
+        harness.run_steps(2);
+        assert_eq!(state.borrow().target, Target::Region(0, part));
+        assert!(state.borrow().pick.is_none() && state.borrow().changed);
+
+        // Esc gives a marking up, and what was being captured stays.
+        state.borrow_mut().pick = Some(state::Pick { display: 0, from: None, part: Some([0, 0, 640, 360]) });
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(state.borrow().pick.is_none());
+        assert_eq!(state.borrow().target, Target::Region(0, part));
+    }
+
     /// Renders the window off screen to `target/shots/studio.png` from made-up
     /// engine state, so the look can be checked without a display or an encoder.
     #[test]

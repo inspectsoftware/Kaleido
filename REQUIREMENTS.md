@@ -57,12 +57,15 @@ wait until the engine is competitive.
 - [~] Borderless fullscreen capture: works through monitor capture; no per-game source
 - [~] Exclusive fullscreen capture: expected to work through monitor capture; not tested
 - [~] Multiple monitor capture: any one display, picked in the window; not several at once
-- [ ] Region/area capture
+- [x] Region/area capture: a part of a display, marked by dragging on the preview and
+      recorded at its own size
 - [ ] Webcam capture
 - [ ] Capture card input
 - [x] Browser/window capture: as any other window
 - [x] Cursor visibility toggle
-- [ ] Mouse click visualization
+- [x] Mouse click visualization: a ring round the pointer at each click, yellow for
+      the left button and red for the right. On displays and their parts, not in a
+      captured window
 - [ ] Transparent window handling
 - [ ] HDR desktop capture
 - [x] Multi-GPU support: checked on NVIDIA and AMD in one laptop; Intel not yet tested
@@ -220,7 +223,8 @@ competitive.
       the new keys)
 - [x] Screenshot current monitor
 - [x] Screenshot active window
-- [ ] Screenshot selected region
+- [~] Screenshot selected region: while a part of a display is being captured, a
+      screenshot is of that part. There is no one-off "drag and shoot"
 - [ ] HDR screenshots
 - [~] PNG, JPEG and WebP: PNG and JPEG. Windows has no WebP encoder to use
 - [x] Lossless screenshot option

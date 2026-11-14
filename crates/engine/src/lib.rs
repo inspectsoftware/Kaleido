@@ -30,7 +30,7 @@ mod voice;
 
 pub use audio::{AppTrack, MICROPHONE, SYSTEM};
 #[doc(hidden)]
-pub use capture::lose_desktop;
+pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, codecs};
 pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
@@ -52,6 +52,9 @@ pub enum Target {
     /// One window, by its handle: what it shows, wherever it is and whatever
     /// covers it. Windows 10 draws a yellow border round a captured window.
     Window(isize),
+    /// A part of a display: the display, then left, top, width and height in
+    /// its pixels. A part that reaches past the display is cut to fit.
+    Region(usize, [u32; 4]),
 }
 
 /// Something that can be captured.
@@ -98,6 +101,9 @@ pub struct Settings {
     pub quality: Quality,
     /// Draw the mouse pointer into the video.
     pub cursor: bool,
+    /// Draw a ring round the pointer at each mouse click. Displays only: in a
+    /// captured window the pointer is Windows' to draw.
+    pub clicks: bool,
     /// How much instant replay keeps. `None` turns it off.
     pub replay: Option<Duration>,
     /// Where recordings, clips and screenshots go. Created when needed.

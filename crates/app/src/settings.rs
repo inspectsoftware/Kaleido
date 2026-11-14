@@ -53,6 +53,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60", Ctl::Seg(&["Low", "Medium", "High"]), 2),
             item("video.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
             item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
+            item("video.clicks", "Show mouse clicks", "A ring round the pointer at each click: yellow for the left button, red for the right. On displays; a captured window draws its own pointer", Ctl::Toggle, 0),
             item("rec.countdown", "Countdown before recording", "For the Record button. The hotkey always starts at once", Ctl::Seg(&["Off", "3 s", "5 s"]), 0),
         ]),
         ("Recording by itself", &[
