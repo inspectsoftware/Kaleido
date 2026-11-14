@@ -1,0 +1,133 @@
+//! What the engine asks Windows about the desktop: which program is in front and
+//! where its window is, a program's proper name, and writing a picture file.
+use std::path::{Path, PathBuf};
+use windows::{
+    Win32::{
+        Foundation::{CloseHandle, E_FAIL, GENERIC_WRITE, RECT},
+        Graphics::{
+            Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Imaging::*,
+        },
+        Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+        },
+        UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId},
+    },
+    core::{HSTRING, PCWSTR, PWSTR, Result},
+};
+
+/// The window the user is working in.
+pub struct Foreground {
+    /// The program's name, fit for a folder or file name: "Counter-Strike 2".
+    pub name: String,
+    /// Where the window is on the desktop, without its shadow.
+    pub area: RECT,
+}
+
+/// Where a process's program file is.
+pub fn program_path(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut path, mut length) = ([0u16; 1024], 1024);
+        let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(path.as_mut_ptr()), &mut length);
+        let _ = CloseHandle(process);
+        named.ok()?;
+        Some(PathBuf::from(String::from_utf16_lossy(&path[..length as usize])))
+    }
+}
+
+/// The program in front, unless that is the desktop itself or Glassview.
+pub fn foreground() -> Option<Foreground> {
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if window.is_invalid() || pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let path = program_path(pid)?;
+        let stem = path.file_stem()?.to_string_lossy().into_owned();
+        // The desktop, the taskbar and the Start menu are not "a program in front".
+        if ["explorer", "searchhost", "shellexperiencehost", "startmenuexperiencehost", "lockapp"].contains(&stem.to_lowercase().as_str()) {
+            return None;
+        }
+        let mut area = RECT::default();
+        if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut area as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(window, &mut area).ok()?;
+        }
+        let name = product_name(&path).unwrap_or(stem);
+        Some(Foreground { name: file_name(&name), area })
+    }
+}
+
+/// The product name a program file carries, such as "Counter-Strike 2" for cs2.exe.
+fn product_name(program: &Path) -> Option<String> {
+    unsafe {
+        let file = HSTRING::from(program.as_os_str());
+        let size = GetFileVersionInfoSizeW(&file, None);
+        let mut info = vec![0u8; size as usize];
+        GetFileVersionInfoW(&file, None, size, info.as_mut_ptr() as _).ok()?;
+        // The name is stored per language: ask which languages there are, take the first.
+        let (mut found, mut length) = (std::ptr::null_mut(), 0);
+        VerQueryValueW(info.as_ptr() as _, windows::core::w!("\\VarFileInfo\\Translation"), &mut found, &mut length).ok().ok()?;
+        if length < 4 {
+            return None;
+        }
+        let language = std::slice::from_raw_parts(found as *const u16, 2);
+        let key = HSTRING::from(format!("\\StringFileInfo\\{:04x}{:04x}\\ProductName", language[0], language[1]));
+        VerQueryValueW(info.as_ptr() as _, &key, &mut found, &mut length).ok().ok()?;
+        let name = PCWSTR(found as _).to_string().ok()?.trim().to_owned();
+        // Windows' own programs all say "Microsoft Windows Operating System".
+        (!name.is_empty() && !name.contains("Operating System")).then_some(name)
+    }
+}
+
+/// A name made safe for a folder or a file: no characters Windows forbids, not
+/// too long, no dot or space at the end.
+pub fn file_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    let short: String = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+    let trimmed = short.trim_end_matches(['.', ' ']).to_owned();
+    if trimmed.is_empty() { "Unnamed".to_owned() } else { trimmed }
+}
+
+/// Writes tightly packed RGBA pixels as a PNG or a JPEG, with Windows' own codecs.
+pub fn save_picture(path: &Path, width: u32, height: u32, rgba: &[u8], jpeg: bool) -> Result<()> {
+    // Both formats take 24-bit BGR; neither would keep the alpha, which is all 255.
+    let bgr: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        let container = if jpeg { GUID_ContainerFormatJpeg } else { GUID_ContainerFormatPng };
+        let encoder = factory.CreateEncoder(&container, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or(E_FAIL)?;
+        frame.Initialize(None)?;
+        frame.SetSize(width, height)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut format)?;
+        if format != GUID_WICPixelFormat24bppBGR {
+            return Err(E_FAIL.into());
+        }
+        frame.WritePixels(height, width * 3, &bgr)?;
+        frame.Commit()?;
+        encoder.Commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn names_are_made_safe_for_files() {
+        assert_eq!(super::file_name("Half-Life 2: Episode One"), "Half-Life 2 Episode One");
+        assert_eq!(super::file_name("  What?  \t Why*  "), "What Why");
+        assert_eq!(super::file_name("Ends with dots..."), "Ends with dots");
+        assert_eq!(super::file_name("<>|"), "Unnamed");
+        assert_eq!(super::file_name(&"x".repeat(100)).len(), 60);
+    }
+}

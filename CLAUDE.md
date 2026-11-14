@@ -21,11 +21,10 @@ The owner uses Glassview on this PC, installed, with real clips in `Videos\Glass
 The owner tests each change by installing it. A change is finished when its installer
 is in `installers\` and you have told the owner its path.
 
-1. Raise `version` under `[workspace.package]` in `Cargo.toml`: the patch number for a
-   fix, the minor number for a feature. The installer reads its version and file name
-   from that line.
-2. `cargo build --release -p glassview`
-3. `& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\glassview.iss`
-4. Report the new `installers\Glassview-<version>-setup.exe`.
+Run `tools\release.ps1 <version> "<commit subject>" "<what changed>"`. It sets the
+version (the patch number up for a fix, the minor number for a feature), runs the
+tests, builds, compiles `installers\Glassview-<version>-setup.exe`, starts the built
+app once, and commits. Add `-Hardware` when the engine changed: it also runs the
+tests that need this PC's display and GPUs. Then tell the owner the installer's path.
 
 Earlier installers stay in the folder.

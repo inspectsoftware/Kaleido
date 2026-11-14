@@ -50,6 +50,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.codec", "Codec", "HEVC makes smaller files at the same quality. H.264 plays everywhere. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC"]), 0),
             item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60", Ctl::Seg(&["Low", "Medium", "High"]), 2),
             item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
+            item("rec.countdown", "Countdown before recording", "For the Record button. The hotkey always starts at once", Ctl::Seg(&["Off", "3 s", "5 s"]), 0),
         ]),
     ]),
     ("Replay", &[
@@ -75,12 +76,17 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("key.clip", "Save clip", "How much it saves is set on the Replay page", Ctl::Key("Alt + F10"), 0),
             item("key.record", "Start or stop recording", "", Ctl::Key("Alt + F9"), 0),
+            item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + F8"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
+            item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
         ]),
     ]),
     ("Output", &[
         ("", &[
             item("out.folder", "Save to", "Recordings, clips and screenshots", Ctl::Folder, 0),
+            item("out.games", "A folder for each game or program", "Files are named after the program in front when they start", Ctl::Toggle, 1),
+            item("out.limit", "Keep at most", "Past this, Glassview deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
+            item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
         ]),
         ("Glassview itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),

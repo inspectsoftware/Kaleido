@@ -52,6 +52,8 @@ fn records_clips_and_takes_a_screenshot() {
         cursor: true,
         replay: Some(Duration::from_secs(30)),
         folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
         system_audio: true,
         microphone: true,
         separate_audio: true,
@@ -73,7 +75,7 @@ fn records_clips_and_takes_a_screenshot() {
     watch(&engine, Duration::from_secs(3));
     engine.send(Command::Record(false));
     engine.send(Command::SaveClip { last: Duration::from_secs(5) });
-    engine.send(Command::Screenshot);
+    engine.send(Command::Screenshot { window: false });
     watch(&engine, Duration::from_secs(2));
 
     let snapshot = engine.snapshot();
@@ -151,6 +153,8 @@ fn child_records_until_killed() {
         cursor: true,
         replay: None,
         folder: folder.into(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
         system_audio: true,
         microphone: false,
         separate_audio: false,
@@ -223,6 +227,8 @@ fn a_program_gets_its_own_track() {
         cursor: true,
         replay: None,
         folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
         system_audio: true,
         microphone: false,
         separate_audio: true,
@@ -274,6 +280,8 @@ fn a_long_replay_buffer_lives_on_disk() {
         // An hour of 720p60 at this quality is several gigabytes: too much for memory.
         replay: Some(Duration::from_secs(3600)),
         folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
         system_audio: true,
         microphone: false,
         separate_audio: false,
@@ -304,4 +312,55 @@ fn a_long_replay_buffer_lives_on_disk() {
     println!("the clip has {frames} readable frames");
     assert!(frames >= 220, "the clip from the disk buffer is short: {frames} frames");
     assert_eq!(files(), 0, "temporary files were left behind");
+}
+/// A paused stretch is left out of the file, and the file has no hole where it was.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_pause_is_left_out_of_the_recording() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-pause");
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = Settings {
+        source: 0,
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        replay: None,
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: true,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(1));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(2));
+    engine.send(Command::Pause(true));
+    std::thread::sleep(Duration::from_secs(3));
+    let held = engine.snapshot();
+    engine.send(Command::Pause(false));
+    std::thread::sleep(Duration::from_secs(2));
+    engine.send(Command::Screenshot { window: false });
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_secs(1));
+    drop(engine);
+
+    assert!(held.paused, "the snapshot should say the recording is paused");
+    let shown = held.recording.unwrap();
+    assert!(shown > Duration::from_millis(1500) && shown < Duration::from_millis(2600), "the timer ran on through the pause: {shown:?}");
+    let files: Vec<PathBuf> = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).collect();
+    let recording = files.iter().find(|p| p.extension().is_some_and(|e| e == "mp4")).expect("no recording");
+    let frames = readable_frames(recording).unwrap();
+    println!("{frames} frames from about 4 s recorded around a 3 s pause");
+    // Four seconds at 60 fps, less the encoder's start and the wait for a keyframe to go on with.
+    assert!((150..=270).contains(&frames), "the pause is in the file, or too much is missing: {frames} frames");
+    // The screenshot was asked for as a JPEG.
+    let picture = files.iter().find(|p| p.extension().is_some_and(|e| e == "jpg")).expect("no JPEG screenshot");
+    assert_eq!(&std::fs::read(picture).unwrap()[..3], &[0xFF, 0xD8, 0xFF], "not a JPEG file");
 }

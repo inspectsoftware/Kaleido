@@ -15,11 +15,10 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, E_FAIL},
+        Foundation::E_FAIL,
         Media::{Audio::*, MediaFoundation::*},
         System::{
             Com::{BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, StructuredStorage::PROPVARIANT},
-            Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
             Variant::VT_BLOB,
         },
     },
@@ -420,17 +419,8 @@ fn playing(devices: &IMMDeviceEnumerator) -> Vec<u32> {
 
 /// A process's program name: its file name without ".exe", in lower case.
 fn program(pid: u32) -> String {
-    unsafe {
-        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
-        let (mut path, mut length) = ([0u16; 1024], 1024);
-        let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut length);
-        let _ = CloseHandle(process);
-        if named.is_err() {
-            return String::new();
-        }
-        let path = std::path::PathBuf::from(String::from_utf16_lossy(&path[..length as usize]));
-        path.file_stem().map_or(String::new(), |stem| stem.to_string_lossy().to_lowercase())
-    }
+    let path = crate::desktop::program_path(pid);
+    path.and_then(|path| Some(path.file_stem()?.to_string_lossy().to_lowercase())).unwrap_or_default()
 }
 
 /// The capture thread. Every 10 ms it sends the next piece of every track,

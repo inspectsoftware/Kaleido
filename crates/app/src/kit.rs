@@ -41,6 +41,8 @@ pub mod ico {
     pub const HISTORY: &str = "\u{E81C}";
     pub const REFRESH: &str = "\u{E72C}";
     pub const DOWN: &str = "\u{E70D}";
+    pub const PAUSE: &str = "\u{E769}";
+    pub const PLAY: &str = "\u{E768}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }

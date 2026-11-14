@@ -11,8 +11,11 @@ use std::{
 /// Something the user asked for that needs more than a change of settings.
 pub enum Action {
     Record,
+    /// Hold the recording, or go on with it.
+    Pause,
     Clip,
-    Screenshot,
+    /// Of the whole display, or of just the window in front.
+    Screenshot { window: bool },
     PickFolder,
     /// Open a file with its usual program, or a folder in Explorer.
     Open(PathBuf),
@@ -48,6 +51,8 @@ pub struct State {
     pub side: usize,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
     pub scrub: f32,
+    /// When the countdown ends and the recording starts, if one is running.
+    pub countdown: Option<f64>,
     /// The newest message, when it appeared, and whether it is bad news.
     pub toast: Option<(String, f64, bool)>,
     /// Seconds since the window opened.
@@ -74,6 +79,7 @@ impl State {
             tab: 0,
             side: 0,
             scrub: 0.0,
+            countdown: None,
             toast: None,
             t: 0.0,
             items: Vec::new(),
@@ -148,6 +154,8 @@ impl State {
             cursor: self.get("video.cursor") == 1,
             replay: (self.get("replay.on") == 1).then(|| self.replay_length()),
             folder: self.folder.clone(),
+            per_app_folders: self.get("out.games") == 1,
+            jpeg_screenshots: self.get("shot.format") == 1,
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
             separate_audio: self.get("audio.tracks") == 1,
@@ -157,15 +165,19 @@ impl State {
         }
     }
 
-    /// Lists the output folder, newest first.
+    /// Lists the output folder and the per-program folders in it, newest first.
     pub fn scan(&mut self) {
-        let mut items: Vec<Item> = std::fs::read_dir(&self.folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let (path, meta) = (entry.path(), entry.metadata().ok()?);
-                let known = matches!(path.extension()?.to_str()?, "mp4" | "png");
+        let inside = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
+        let here = inside(&self.folder);
+        // One level down and no deeper: that is where Glassview itself puts files.
+        let below = here.iter().filter(|path| path.is_dir()).flat_map(|folder| inside(folder));
+        let mut items: Vec<Item> = here
+            .iter()
+            .cloned()
+            .chain(below)
+            .filter_map(|path| {
+                let meta = path.metadata().ok()?;
+                let known = matches!(path.extension()?.to_str()?, "mp4" | "png" | "jpg");
                 let name = path.file_stem()?.to_str()?.trim_start_matches("Glassview ").to_owned();
                 (known && meta.is_file()).then(|| Item { path, name, bytes: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
             })
@@ -174,6 +186,35 @@ impl State {
         self.items = items;
     }
 
+    /// The storage limit, in bytes, if one is set.
+    pub fn limit(&self) -> Option<u64> {
+        [None, Some(10), Some(25), Some(50), Some(100), Some(250)][self.get("out.limit")].map(|gigabytes: u64| gigabytes << 30)
+    }
+
+    /// Deletes Glassview's oldest files until what is left fits the limit, and
+    /// returns how many went. Only files with Glassview's time stamp in the name
+    /// are ever touched, and never one written in the last minute.
+    pub fn clean_up(&mut self) -> usize {
+        let Some(limit) = self.limit() else { return 0 };
+        self.scan();
+        let mut total: u64 = self.items.iter().map(|item| item.bytes).sum();
+        let mut deleted = 0;
+        // `items` is newest first: go from the far end.
+        for item in self.items.iter().rev() {
+            if total <= limit {
+                break;
+            }
+            let settled = item.modified.elapsed().is_ok_and(|age| age > Duration::from_secs(60));
+            if settled && stamped(&item.name) && std::fs::remove_file(&item.path).is_ok() {
+                total -= item.bytes;
+                deleted += 1;
+            }
+        }
+        if deleted > 0 {
+            self.scan();
+        }
+        deleted
+    }
     /// The settings as text, one `key=value` a line.
     pub fn save(&self, file: &Path) {
         let mut lines: Vec<String> = self.values.iter().map(|(key, value)| format!("{key}={value}")).collect();
@@ -231,6 +272,13 @@ fn programs(list: &str) -> Vec<String> {
     list.split(',').map(|name| name.trim().trim_end_matches(".exe").to_lowercase()).filter(|name| !name.is_empty()).collect()
 }
 
+/// Whether a file name carries the time stamp Glassview gives its files, as in
+/// "Starfall Clip 2026-11-14 20-15-02". Only such files are ever cleaned up.
+pub fn stamped(name: &str) -> bool {
+    let shape = "dddd-dd-dd dd-dd-dd".as_bytes();
+    name.as_bytes().windows(shape.len()).any(|part| part.iter().zip(shape).all(|(have, want)| if *want == b'd' { have.is_ascii_digit() } else { have == want }))
+}
+
 /// A gain knob covers -30 dB to +6 dB.
 pub fn decibels(knob: f32) -> f32 {
     -30.0 + 36.0 * knob
@@ -274,6 +322,34 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(state.settings().fps, 60, "an out-of-range value must not be taken");
         assert_eq!(state.settings().quality, Quality::Low, "a good line after bad ones is still read");
+    }
+
+    #[test]
+    fn cleaning_up_deletes_the_oldest_stamped_files_and_nothing_else() {
+        let folder = std::env::temp_dir().join(format!("glassview-cleanup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("Starfall")).unwrap();
+        // Four gigabyte-sized files (sparse, so they take no room), oldest first, and a stranger.
+        let make = |name: &str, minutes_old: u64| {
+            let file = std::fs::File::create(folder.join(name)).unwrap();
+            file.set_len(4 << 30).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(minutes_old * 60)).unwrap();
+        };
+        make("Starfall\\Starfall Clip 2026-11-10 10-00-00.mp4", 400);
+        make("Glassview 2026-11-11 10-00-00.mp4", 300);
+        make("My holiday film.mp4", 200);
+        make("Glassview Clip 2026-11-13 10-00-00.mp4", 100);
+        make("Glassview Clip 2026-11-14 10-00-00.mp4", 0);
+
+        let mut state = State::new(folder.clone());
+        assert_eq!(state.clean_up(), 0, "with no limit nothing is deleted");
+        state.set("out.limit", 1);
+        // 20 GB against a 10 GB limit. The two oldest stamped files go (8 GB). The
+        // stranger stays although it is old, and so does the file still being written.
+        assert_eq!(state.clean_up(), 3);
+        let left: Vec<&str> = state.items.iter().map(|item| item.name.as_str()).collect();
+        assert_eq!(left, ["Clip 2026-11-14 10-00-00", "My holiday film"]);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

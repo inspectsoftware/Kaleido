@@ -70,7 +70,8 @@ pub struct Capture {
     duplication: IDXGIOutputDuplication,
     pub width: u32,
     pub height: u32,
-    origin: POINT,
+    /// Where the display's top left corner is on the desktop.
+    pub origin: POINT,
     /// The newest desktop image, untouched.
     clean: ID3D11Texture2D,
     /// `clean` plus the cursor: what gets encoded, previewed and saved.

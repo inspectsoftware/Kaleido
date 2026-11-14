@@ -129,16 +129,31 @@ impl App {
                 Event::ScreenshotSaved(_) => state.say("Screenshot saved", false),
                 Event::Failed(why) => state.say(why, true),
             }
-            state.scan();
+            // A new file may have taken the folder over its limit.
+            match state.clean_up() {
+                0 => state.scan(),
+                gone => state.say(format!("Over the storage limit: deleted the {gone} oldest files"), false),
+            }
+        }
+        if state.countdown.is_some_and(|at| state.t >= at) {
+            state.countdown = None;
+            self.engine.send(Command::Record(true));
         }
 
         draw(ui, state);
 
         for action in std::mem::take(&mut state.actions) {
             match action {
-                Action::Record => self.engine.send(Command::Record(state.snap.recording.is_none())),
+                // With a countdown set, the button starts it; a second press calls it off.
+                Action::Record => match (state.snap.recording.is_some(), state.countdown.take(), [0.0, 3.0, 5.0][state.get("rec.countdown")]) {
+                    (true, ..) => self.engine.send(Command::Record(false)),
+                    (false, Some(_), _) => {}
+                    (false, None, wait) if wait > 0.0 => state.countdown = Some(state.t + wait),
+                    (false, None, _) => self.engine.send(Command::Record(true)),
+                },
+                Action::Pause => self.engine.send(Command::Pause(!state.snap.paused)),
                 Action::Clip => self.engine.send(Command::SaveClip { last: state.clip() }),
-                Action::Screenshot => self.engine.send(Command::Screenshot),
+                Action::Screenshot { window } => self.engine.send(Command::Screenshot { window }),
                 Action::PickFolder => {
                     if let Some(folder) = win::pick_folder(&state.folder) {
                         state.folder = folder;
@@ -271,7 +286,8 @@ mod shots {
             encoded_fps: 59.9,
             fps_history: (0..120).map(|i| 60.0 - if i > 96 { 1.5 * ((i * 7 % 5) as f32 / 4.0) } else { 0.0 }).collect(),
             dropped: 0,
-            problem: None,
+            // Whatever the engine reports beyond this is left at its default.
+            ..Default::default()
         };
         // Show the page with the most on it: audio, with separate tracks.
         state.tab = 2;

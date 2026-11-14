@@ -212,6 +212,17 @@ impl Encoder {
         Ok(!displaced)
     }
 
+    /// Asks for a keyframe soon, so that a paused recording can go on without
+    /// waiting up to two seconds for the next regular one. Best effort.
+    pub fn force_keyframe(&self) {
+        if let Ok(options) = self.core.transform.cast::<ICodecAPI>() {
+            let _state = self.core.state.lock().unwrap();
+            unsafe {
+                let _ = options.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &number(1));
+            }
+        }
+    }
+
     /// Collects the packets finished since the last call. Never waits.
     pub fn poll(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
         packets.extend(self.packets.try_iter());

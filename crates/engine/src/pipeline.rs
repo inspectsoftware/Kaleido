@@ -4,6 +4,7 @@ use crate::{
     Command, Event, Preview, Quality, Settings, Snapshot,
     audio::{Audio, Layout},
     capture::{self, Capture},
+    desktop,
     convert::Converter,
     encode::{Codec, Encoder},
     fmp4::{Fmp4, VideoFormat},
@@ -11,7 +12,7 @@ use crate::{
     replay::{Packet, ReplayBuffer, SECOND, Track},
 };
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering::Relaxed},
@@ -193,6 +194,42 @@ struct Recording {
     /// The formats have been sent: the first keyframe has arrived.
     started: bool,
     since: Instant,
+    /// Since when it is paused, if it is.
+    paused: Option<Instant>,
+    /// How long it has been paused in all, and the same in stream time: what
+    /// later packets' times are moved back by, so the file has no hole.
+    paused_total: Duration,
+    shift: i64,
+    /// Resumed, and waiting for a keyframe to go on with.
+    resuming: bool,
+    /// Where the last video packet sent to the file ended, in stream time.
+    last_end: i64,
+    /// Sound from before this stream time was already written or was paused out.
+    sound_from: i64,
+}
+
+impl Recording {
+    /// Sends a packet to the file, unless a pause says not to. False when the
+    /// file's thread has gone, which means it failed and has said so.
+    fn take(&mut self, packet: &Packet) -> bool {
+        let video = packet.track == Track::Video;
+        if self.paused.is_some() {
+            return true;
+        }
+        // Going on after a pause starts at a keyframe, and closes the gap in time.
+        if self.resuming && video && packet.key {
+            self.shift += packet.pts - self.last_end;
+            self.sound_from = packet.pts;
+            self.resuming = false;
+        }
+        if self.resuming || (!video && packet.pts < self.sound_from) {
+            return true;
+        }
+        if video {
+            self.last_end = packet.pts + packet.duration;
+        }
+        self.to_file.send(ToFile::Packet(Packet { pts: packet.pts - self.shift, ..packet.clone() })).is_ok()
+    }
 }
 
 /// Half a second of measurements, turned into the numbers the snapshot shows.
@@ -398,8 +435,7 @@ impl Pipeline {
                         recording.started = recording.to_file.send(ToFile::Formats(formats)).is_ok();
                     }
                 }
-                // A closed channel means the file's thread hit an error and said so.
-                if recording.started && recording.to_file.send(ToFile::Packet(packet.clone())).is_err() {
+                if recording.started && !recording.take(&packet) {
                     self.recording = None;
                 }
             }
@@ -444,7 +480,8 @@ impl Pipeline {
         self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency() * 1000.0);
         self.shown.levels = running.map_or([0.0; 2], |(_, audio)| [0, 1].map(|i| f32::from_bits(audio.mixer.level[i].load(Relaxed))));
         self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
-        self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed());
+        self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed().saturating_sub(r.paused_total + r.paused.map_or(Duration::ZERO, |since| since.elapsed())));
+        self.shown.paused = self.recording.as_ref().is_some_and(|r| r.paused.is_some());
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
         *shared.snapshot.lock().unwrap() = self.shown.clone();
@@ -452,12 +489,12 @@ impl Pipeline {
 
     fn command(&mut self, command: Command, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
         match command {
-            Command::Record(true) if self.recording.is_none() => match file(&settings.folder, "", "mp4") {
+            Command::Record(true) if self.recording.is_none() => match file(settings, "", "mp4") {
                 Ok(path) => {
                     let (to_file, inbox) = channel();
                     let shared = shared.clone();
                     writers.push(std::thread::spawn(move || record(path, inbox, shared)));
-                    let mut recording = Recording { to_file, started: false, since: Instant::now() };
+                    let mut recording = Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN };
                     // A file must start on a keyframe. With instant replay on, the
                     // newest one is already in the buffer, at most two seconds
                     // back: start from it instead of waiting for the next.
@@ -466,7 +503,7 @@ impl Pipeline {
                     if let (Some(formats), false) = (formats, lead.is_empty()) {
                         recording.started = recording.to_file.send(ToFile::Formats(formats)).is_ok();
                         for packet in lead.iter().filter_map(|stored| stored.load().ok()) {
-                            let _ = recording.to_file.send(ToFile::Packet(packet));
+                            recording.take(&packet);
                         }
                     }
                     self.recording = Some(recording);
@@ -475,8 +512,22 @@ impl Pipeline {
             },
             // Dropping the recording closes its channel; its thread completes the file.
             Command::Record(false) => self.recording = None,
+            Command::Pause(pause) => {
+                let Some(recording) = &mut self.recording else { return };
+                match (pause, recording.paused.take()) {
+                    (true, since) => recording.paused = since.or(Some(Instant::now())),
+                    (false, Some(since)) => {
+                        recording.paused_total += since.elapsed();
+                        recording.resuming = true;
+                        if let Some((encoder, _)) = &self.encoder {
+                            encoder.force_keyframe();
+                        }
+                    }
+                    (false, None) => {}
+                }
+            }
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
-            Command::Screenshot => self.screenshot(settings, shared, writers),
+            Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             Command::Record(true) | Command::Apply(_) => {}
         }
     }
@@ -490,7 +541,7 @@ impl Pipeline {
         let (Some(formats), false) = (formats, packets.is_empty()) else {
             return shared.fail("Instant replay has nothing to save yet");
         };
-        let path = match file(&settings.folder, "Clip ", "mp4") {
+        let path = match file(settings, "Clip ", "mp4") {
             Ok(path) => path,
             Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
         };
@@ -516,28 +567,37 @@ impl Pipeline {
         }));
     }
 
-    fn screenshot(&mut self, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
+    fn screenshot(&mut self, window: bool, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
         let picture = capture::staging_like(&self.capture.device, &self.capture.frame).and_then(|staging| capture::read_rgba(&self.capture.context, &staging, &self.capture.frame));
-        let (width, height, rgba) = match picture {
+        let (mut width, mut height, mut rgba) = match picture {
             Ok(picture) => picture,
             Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
         };
-        let path = match file(&settings.folder, "Screenshot ", "png") {
+        // Just the window in front: cut its rectangle out of the picture of the display.
+        if let Some(front) = window.then(desktop::foreground).flatten() {
+            let (origin, area) = (self.capture.origin, front.area);
+            let (left, top) = ((area.left - origin.x).clamp(0, width as i32) as usize, (area.top - origin.y).clamp(0, height as i32) as usize);
+            let (right, bottom) = ((area.right - origin.x).clamp(0, width as i32) as usize, (area.bottom - origin.y).clamp(0, height as i32) as usize);
+            if right > left && bottom > top {
+                let rows = rgba.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
+                rgba = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
+                (width, height) = ((right - left) as u32, (bottom - top) as u32);
+            }
+        }
+        let jpeg = settings.jpeg_screenshots;
+        let path = match file(settings, "Screenshot ", if jpeg { "jpg" } else { "png" }) {
             Ok(path) => path,
             Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
         };
         let shared = shared.clone();
         writers.push(std::thread::spawn(move || {
-            let written = (|| -> std::result::Result<(), Box<dyn std::error::Error>> {
-                let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&path)?), width, height);
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder.write_header()?.write_image_data(&rgba)?;
-                Ok(())
+            let written = (|| {
+                unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+                desktop::save_picture(&path, width, height, &rgba, jpeg)
             })();
             match written {
                 Ok(()) => shared.emit(Event::ScreenshotSaved(path)),
-                Err(e) => shared.fail(format!("The screenshot could not be saved: {e}")),
+                Err(e) => shared.fail(format!("The screenshot could not be saved: {}", e.message())),
             }
         }));
     }
@@ -594,11 +654,16 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>) {
     }
 }
 
-/// A new file name in `folder` that does not exist yet, stamped with local time.
-fn file(folder: &Path, kind: &str, extension: &str) -> std::io::Result<PathBuf> {
+/// A new file name that does not exist yet, stamped with local time. With a
+/// folder per program, it goes into a folder named after the program in front
+/// and carries its name: "Starfall\Starfall Clip 2026-11-14 20-15-02.mp4".
+fn file(settings: &Settings, kind: &str, extension: &str) -> std::io::Result<PathBuf> {
+    let front = settings.per_app_folders.then(desktop::foreground).flatten().map(|front| front.name);
+    let folder = front.as_ref().map_or(settings.folder.clone(), |name| settings.folder.join(name));
+    let folder = folder.as_path();
     std::fs::create_dir_all(folder)?;
     let t = unsafe { GetLocalTime() };
-    let stem = format!("Glassview {kind}{:04}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let stem = format!("{} {kind}{:04}-{:02}-{:02} {:02}-{:02}-{:02}", front.as_deref().unwrap_or("Glassview"), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     let names = (1..).map(|n| if n == 1 { format!("{stem}.{extension}") } else { format!("{stem} ({n}).{extension}") });
     Ok(names.map(|name| folder.join(name)).find(|path| !path.exists()).unwrap())
 }

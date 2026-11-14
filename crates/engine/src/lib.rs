@@ -12,6 +12,7 @@
 mod audio;
 mod capture;
 mod convert;
+mod desktop;
 mod encode;
 mod fmp4;
 mod mux;
@@ -69,6 +70,11 @@ pub struct Settings {
     pub replay: Option<Duration>,
     /// Where recordings, clips and screenshots go. Created when needed.
     pub folder: PathBuf,
+    /// Give each game or program its own folder inside `folder`, and name its
+    /// files after it. What counts is the program in front when the file starts.
+    pub per_app_folders: bool,
+    /// Save screenshots as JPEG instead of PNG.
+    pub jpeg_screenshots: bool,
     /// Record what the PC plays, and the microphone.
     pub system_audio: bool,
     pub microphone: bool,
@@ -89,9 +95,13 @@ pub struct Settings {
 pub enum Command {
     Apply(Settings),
     Record(bool),
+    /// Hold a recording, or go on with it. What happens in between is left out of
+    /// the file. Instant replay is not affected.
+    Pause(bool),
     /// Save the newest `last` of the replay buffer as a clip.
     SaveClip { last: Duration },
-    Screenshot,
+    /// Of the whole source, or of just the window in front.
+    Screenshot { window: bool },
 }
 
 /// What just happened. Read with [`Engine::events`].
@@ -115,8 +125,9 @@ pub struct Snapshot {
     pub fps: u32,
     /// Which hardware encoder is running; empty while nothing is being encoded.
     pub encoder: String,
-    /// How long the current recording has run.
+    /// How much the current recording holds so far. It stands still while paused.
     pub recording: Option<Duration>,
+    pub paused: bool,
     /// How much the replay buffer holds: time and bytes.
     pub replay: Option<(Duration, usize)>,
     /// The replay buffer is in temporary files, not in memory: it is a long one.

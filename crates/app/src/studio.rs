@@ -25,16 +25,29 @@ pub fn show(ui: &mut Ui, s: &mut State) {
 
 fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     let mut row = Row(r);
-    let rec = s.snap.recording.map_or("Record".to_owned(), |d| format!("Stop {}", mmss(d.as_secs() as u32)));
+    let rec = match (s.snap.recording, s.countdown) {
+        (Some(time), _) => format!("Stop {}", mmss(time.as_secs() as u32)),
+        (None, Some(at)) => format!("Cancel {}", (at - s.t).ceil().max(1.0) as u32),
+        (None, None) => "Record".to_owned(),
+    };
     if button(ui, row.right(button_w(ui, ico::DOT, &rec, false)), "record", ico::DOT, &rec, false, Kind::Plain).clicked() {
         s.actions.push(Action::Record);
+    }
+    if s.snap.recording.is_some() {
+        let glyph = if s.snap.paused { ico::PLAY } else { ico::PAUSE };
+        let hint = if s.snap.paused { "Go on recording" } else { "Pause the recording" };
+        let pause = row.right(34.0);
+        card(ui, pause, PANEL);
+        if icon_button(ui, pause, "pause", glyph).on_hover_text(hint).clicked() {
+            s.actions.push(Action::Pause);
+        }
     }
     let clip = format!("Clip {}", mmss(s.clip().as_secs() as u32));
     if button(ui, row.right(button_w(ui, ico::HISTORY, &clip, false)), "clip", ico::HISTORY, &clip, false, Kind::Plain).clicked() {
         s.actions.push(Action::Clip);
     }
     if button(ui, row.right(button_w(ui, ico::CAMERA, "Screenshot", false)), "shot", ico::CAMERA, "Screenshot", false, Kind::Plain).clicked() {
-        s.actions.push(Action::Screenshot);
+        s.actions.push(Action::Screenshot { window: false });
     }
     let views = ["Settings", "Files"];
     if let Some(i) = segmented(ui, row.right(seg_w(ui, &views)), "side", &views, s.side) {
@@ -82,7 +95,13 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
         x += badge(ui, pos2(x, view.top() + 10.0), TEXT, &format!("REPLAY {}", mmss(s.kept() as u32))) + GAP;
     }
     if let Some(time) = s.snap.recording {
-        badge(ui, pos2(x, view.top() + 10.0), ACCENT, &format!("REC {}", mmss(time.as_secs() as u32)));
+        let word = if s.snap.paused { "PAUSED" } else { "REC" };
+        badge(ui, pos2(x, view.top() + 10.0), if s.snap.paused { DIM } else { ACCENT }, &format!("{word} {}", mmss(time.as_secs() as u32)));
+    }
+    // The countdown, large, over the middle of the picture.
+    if let Some(at) = s.countdown {
+        p.circle_filled(view.center(), 46.0, Color32::from_black_alpha(190));
+        digits(ui, view.center(), Align2::CENTER_CENTER, &format!("{}", (at - s.t).ceil().max(1.0) as u32), 6.0, TEXT);
     }
 
     // The transport is the replay buffer. The red part is what "Clip" saves:

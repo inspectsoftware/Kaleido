@@ -1,0 +1,55 @@
+# Makes a release: sets the version, runs the tests, builds, compiles the installer
+# into installers\, starts the built app once to see that it runs, and commits.
+#
+#   tools\release.ps1 0.9.0 "feat: pause and resume" "What changed, in a sentence or two."
+#   tools\release.ps1 0.9.0 "feat: ..." "..." -Hardware    # also the tests that need this PC's display and GPUs
+#
+# It stops at the first step that fails, before anything is committed.
+param(
+    [Parameter(Mandatory)][string]$Version,
+    [Parameter(Mandatory)][string]$Message,
+    [string]$Body = "",
+    [switch]$Hardware
+)
+$root = Split-Path $PSScriptRoot
+Set-Location $root
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+
+function Step($name, [scriptblock]$run) {
+    $lines = & $run 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -ne 0) {
+        $lines | Select-Object -Last 40
+        throw "$name failed"
+    }
+    "ok: $name"
+    $lines
+}
+
+$toml = "$root\Cargo.toml"
+$text = [IO.File]::ReadAllText($toml, $utf8)
+[IO.File]::WriteAllText($toml, [regex]::Replace($text, '(?m)^version = "[^"]+"', "version = `"$Version`""), $utf8)
+
+Step "tests" { cargo test --workspace } | Where-Object { $_ -match '^ok:|test result: ok\. [1-9]' }
+if ($Hardware) {
+    Step "hardware tests" { cargo test -p glassview-engine --test hardware -- --ignored --test-threads=1 } | Where-Object { $_ -match '^ok:|test result' }
+}
+Step "release build" { cargo build --release -p glassview } | Where-Object { $_ -match '^ok:' }
+Step "installer" { & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Q installer\glassview.iss } | Where-Object { $_ -match '^ok:' }
+
+# Run the built app once, hidden, with its own data folder (CLAUDE.md says why),
+# and close it through its tray window.
+Add-Type -Namespace Glassview -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string cls, string title); [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);'
+$env:GLASSVIEW_DATA = Join-Path $env:TEMP "glassview-release-check"
+$app = Start-Process -FilePath "$root\target\release\glassview.exe" -ArgumentList "--hidden" -PassThru
+Start-Sleep -Seconds 6
+$tray = [Glassview.Native]::FindWindowW("GlassviewTrayTest", "Glassview tray")
+if ($app.HasExited -or $tray -eq [IntPtr]::Zero) { $env:GLASSVIEW_DATA = $null; throw "the built app did not stay up" }
+[Glassview.Native]::PostMessageW($tray, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+if (-not $app.WaitForExit(10000)) { Stop-Process -Id $app.Id -Force; $env:GLASSVIEW_DATA = $null; throw "the built app did not quit when asked" }
+$env:GLASSVIEW_DATA = $null
+"ok: the built app starts and quits"
+
+git add -A
+git -c core.safecrlf=false commit -q -m $Message -m $Body 2>$null
+"committed " + (git log --oneline -1)
+Get-Item "$root\installers\Glassview-$Version-setup.exe" | ForEach-Object { "installer: $($_.FullName) ($([Math]::Round($_.Length / 1MB, 1)) MB)" }

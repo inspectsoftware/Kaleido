@@ -69,14 +69,14 @@ wait until the engine is competitive.
 ### Recording controls
 
 - [x] Start/stop recording
-- [ ] Pause/resume recording
+- [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay
 - [x] Configurable replay duration: 15 s to 60 min
 - [x] Save replay without stopping the buffer
 - [ ] Manual bookmarks during recording
 - [ ] Automatic recording when a game launches
 - [ ] Automatic recording when a specific application launches
-- [ ] Recording countdown
+- [x] Recording countdown: off, 3 s or 5 s, for the Record button
 - [~] Recording status overlay: badges in the window only
 - [x] Background recording: closing the window keeps Glassview in the tray with replay
       and hotkeys running; it can start with Windows, straight to the tray
@@ -85,8 +85,8 @@ wait until the engine is competitive.
       killed mid-way plays up to its last moment (tested by killing the process)
 - [ ] Recording session history
 - [x] Automatic file naming
-- [~] Configurable recording directories: one folder for everything
-- [ ] Automatic storage cleanup
+- [x] Configurable recording directories: one folder, with a folder per game or program inside it
+- [x] Automatic storage cleanup: optional limit; the oldest Glassview files go first
 
 ### Video configuration
 
@@ -115,7 +115,7 @@ wait until the engine is competitive.
 - [x] Save multiple replays without restarting the buffer
 - [ ] Replay bookmarks
 - [ ] Automatic replay segmentation
-- [ ] Automatic game-specific replay folders
+- [x] Automatic game-specific replay folders
 - [~] Replay storage limits: automatic. 1 GB in memory; on disk it always leaves 4 GB
       free. Not yet a setting
 - [x] Storage usage indicator
@@ -199,12 +199,12 @@ competitive.
 
 - [x] Screenshot hotkey
 - [x] Screenshot current monitor
-- [ ] Screenshot active window
+- [x] Screenshot active window
 - [ ] Screenshot selected region
 - [ ] HDR screenshots
-- [~] PNG, JPEG and WebP: PNG
+- [~] PNG, JPEG and WebP: PNG and JPEG. Windows has no WebP encoder to use
 - [x] Lossless screenshot option
-- [ ] Automatic screenshot organization
+- [x] Automatic screenshot organization: into the folder of the program in front
 - [~] Screenshot history: the Files panel lists them
 - [ ] Screenshot annotations
 - [ ] OCR text extraction
