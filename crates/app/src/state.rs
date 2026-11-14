@@ -137,10 +137,14 @@ pub struct State {
     pub folder: PathBuf,
     /// The two gain knobs, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub knob: [f32; 2],
-    /// The programs that go on the voice chat track and on the music track when
-    /// tracks are separate: names without ".exe". The settings file can change them.
-    pub voice: Vec<String>,
-    pub music: Vec<String>,
+    /// Lists of programs, each as the user types it, with commas between:
+    /// `apps.voice` and `apps.music` (whose sound goes on the voice chat and
+    /// music tracks) and `apps.record` (recorded by themselves).
+    pub words: HashMap<&'static str, String>,
+    /// Each hotkey as its text, such as "Alt + F10", by its setting's key.
+    pub keys: HashMap<&'static str, String>,
+    /// The hotkey setting that is waiting for the user to press its new keys.
+    pub binding: Option<&'static str>,
     pub tab: usize,
     pub side: usize,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
@@ -182,8 +186,9 @@ impl State {
             target: Target::Display(0),
             folder,
             knob: [0.0; 2].map(|_| knob_for(1.0)),
-            voice: VOICE.iter().map(|app| app.to_string()).collect(),
-            music: MUSIC.iter().map(|app| app.to_string()).collect(),
+            words: settings::items().filter_map(|item| if let settings::Ctl::Words(default) = item.ctl { Some((item.key, default.to_owned())) } else { None }).collect(),
+            keys: settings::items().filter_map(|item| if let settings::Ctl::Key(default) = item.ctl { Some((item.key, default.to_owned())) } else { None }).collect(),
+            binding: None,
             tab: 0,
             side: 0,
             scrub: 0.0,
@@ -247,6 +252,19 @@ impl State {
         self.toast = Some((text.into(), self.t, bad));
     }
 
+    /// One of the lists of programs, tidied: names in small letters, without ".exe".
+    pub fn programs(&self, list: &str) -> Vec<String> {
+        programs(self.words.get(list).map_or("", String::as_str))
+    }
+
+    /// The hotkeys in the order of what they set off (clip, record, screenshot,
+    /// pause, screenshot of the window in front, bookmark): each as its text, and
+    /// as Windows needs it.
+    pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
+        let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+    }
+
     /// The length the replay buffer is set to.
     pub fn replay_length(&self) -> Duration {
         Duration::from_secs([15, 30, 60, 120, 300, 600, 1200, 1800, 3600][self.get("replay.keep")])
@@ -282,7 +300,7 @@ impl State {
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
             separate_audio: self.get("audio.tracks") == 1,
-            app_tracks: vec![AppTrack { name: "Voice chat".into(), apps: self.voice.clone() }, AppTrack { name: "Music".into(), apps: self.music.clone() }],
+            app_tracks: vec![AppTrack { name: "Voice chat".into(), apps: self.programs("apps.voice") }, AppTrack { name: "Music".into(), apps: self.programs("apps.music") }],
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
             voice: Voice {
@@ -479,8 +497,8 @@ impl State {
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
-        lines.push(format!("apps.voice={}", self.voice.join(",")));
-        lines.push(format!("apps.music={}", self.music.join(",")));
+        // After the numbers, so that these are the lines that count for their keys.
+        lines.extend(self.words.iter().chain(&self.keys).map(|(key, text)| format!("{key}={text}")));
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -498,16 +516,23 @@ impl State {
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
-                "apps.voice" => self.voice = programs(value),
-                "apps.music" => self.music = programs(value),
+
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
                 _ => {
                     // Only known settings, and only values the control can show.
                     let known = settings::items().find(|item| item.key == key);
-                    if let (Some(item), Ok(value)) = (known, value.parse::<usize>()) {
-                        if value < item.choices() {
-                            self.values.insert(item.key, value);
+                    match (known.map(|item| (item.key, &item.ctl)), value.parse::<usize>()) {
+                        // The list Glassview itself wrote before 0.15 gives way to today's, which knows more programs.
+                        (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
+                        (Some((key, settings::Ctl::Words(_))), _) => drop(self.words.insert(key, value.to_owned())),
+                        // A hotkey that cannot be read (an older file held a number here) keeps its default.
+                        (Some((key, settings::Ctl::Key(_))), _) => {
+                            if crate::hotkey::parse(value).is_some() {
+                                self.keys.insert(key, value.to_owned());
+                            }
                         }
+                        (Some((key, _)), Ok(value)) if value < known.map_or(0, |item| item.choices()) => drop(self.values.insert(key, value)),
+                        _ => {}
                     }
                 }
             }
@@ -524,10 +549,6 @@ const CODECS: [Codec; 2] = [Codec::H264, Codec::Hevc];
 /// buttons of a mouse, right Ctrl, right Alt, Caps Lock, V, and the key left of 1.
 const TALK_KEYS: [u32; 7] = [0x05, 0x06, 0xA3, 0xA5, 0x14, 0x56, 0xC0];
 
-/// Programs whose sound is voice chat, unless the settings file says otherwise.
-const VOICE: [&str; 11] = ["discord", "discordptb", "discordcanary", "teamspeak", "ts3client_win64", "mumble", "skype", "ms-teams", "zoom", "slack", "telegram"];
-/// Programs whose sound is music.
-const MUSIC: [&str; 9] = ["spotify", "itunes", "applemusic", "foobar2000", "musicbee", "aimp", "tidal", "deezer", "winamp"];
 
 /// A comma-separated list of program names, tidied.
 fn programs(list: &str) -> Vec<String> {
@@ -571,7 +592,8 @@ mod tests {
         state.set("replay.on", 0);
         state.knob = [0.25, 0.5];
         state.target = Target::Display(1);
-        state.music = programs("Spotify.exe, VLC ");
+        state.words.insert("apps.music", "Spotify.exe, VLC ".into());
+        state.keys.insert("key.clip", "Ctrl + Shift + F10".into());
         state.favor(Path::new("C:\\Clips\\Best = ever.mp4"));
         state.save(&file);
 
@@ -589,17 +611,21 @@ mod tests {
         assert_eq!(loaded.settings().voice.key, Some((0x14, true)), "Caps Lock mutes while held");
         assert_eq!(loaded.settings().bitrate, Some(16_000_000));
         assert_eq!(loaded.favorites, state.favorites);
+        assert_eq!(loaded.settings().app_tracks[1].apps, ["spotify", "vlc"]);
+        assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
+        assert_eq!(loaded.hotkeys()[1].0, "Alt + F9", "a hotkey that was not changed keeps its default");
     }
 
     #[test]
     fn a_damaged_settings_file_is_ignored() {
         let file = std::env::temp_dir().join(format!("glassview-settings-bad-{}.txt", std::process::id()));
-        std::fs::write(&file, "video.rate=99\nnonsense\nunknown.key=1\nknob.system=abc\nvideo.quality=0").unwrap();
+        std::fs::write(&file, "video.rate=99\nnonsense\nunknown.key=1\nknob.system=abc\nkey.clip=0\nkey.record=Q\nvideo.quality=0").unwrap();
         let mut state = State::new(PathBuf::from("C:\\Clips"));
         state.load(&file);
         let _ = std::fs::remove_file(&file);
         assert_eq!(state.settings().fps, 60, "an out-of-range value must not be taken");
         assert_eq!(state.settings().quality, Quality::Low, "a good line after bad ones is still read");
+        assert_eq!((state.keys["key.clip"].as_str(), state.keys["key.record"].as_str()), ("Alt + F10", "Alt + F9"), "a hotkey that cannot be registered is not taken");
     }
 
     #[test]

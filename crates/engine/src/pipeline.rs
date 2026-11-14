@@ -672,8 +672,8 @@ impl Pipeline {
             Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
         };
         // Just the window in front: cut its rectangle out of the picture of the display.
-        if let Some(front) = window.then(desktop::foreground).flatten().filter(|_| !self.capture.is_window()) {
-            let (origin, area) = (self.capture.origin, front.area);
+        if let Some((_, area)) = window.then(desktop::foreground_area).flatten().filter(|_| !self.capture.is_window()) {
+            let origin = self.capture.origin;
             let (left, top) = ((area.left - origin.x).clamp(0, width as i32) as usize, (area.top - origin.y).clamp(0, height as i32) as usize);
             let (right, bottom) = ((area.right - origin.x).clamp(0, width as i32) as usize, (area.bottom - origin.y).clamp(0, height as i32) as usize);
             if right > left && bottom > top {

@@ -10,7 +10,9 @@ use std::{
     time::Duration,
 };
 
+mod auto;
 mod background;
+mod hotkey;
 mod kit;
 mod library;
 mod settings;
@@ -77,6 +79,9 @@ impl App {
 
         let engine = Arc::new(Engine::start(state.settings()));
         let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), ..Default::default() };
+        *shared.keys.lock().unwrap() = state.hotkeys();
+        shared.auto.store(state.get("rec.auto"), Relaxed);
+        *shared.auto_list.lock().unwrap() = state.programs("apps.record");
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -197,9 +202,15 @@ impl App {
             self.engine.send(Command::Apply(state.settings()));
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
+            *self.shared.keys.lock().unwrap() = state.hotkeys();
+            self.shared.auto.store(state.get("rec.auto"), Relaxed);
+            *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
             win::start_with_windows(state.get("app.startup") == 1);
             state.save(&self.settings_file);
         }
+
+        // While a new hotkey is being pressed, the old ones must not fire.
+        self.shared.keys_paused.store(state.binding.is_some(), Relaxed);
 
         // The preview changes 30 times a second.
         ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -296,6 +307,44 @@ mod shots {
         click(&mut harness, option(0.0));
         assert_eq!(picked.get(), 2, "a click elsewhere should close the list without a pick");
     }
+    /// A hotkey waiting for its new keys takes the next ones pressed. Keys that
+    /// already do something else are refused, so is a bare letter, and Esc keeps
+    /// the old ones.
+    #[test]
+    fn a_hotkey_takes_the_keys_pressed_for_it() {
+        let state = std::rc::Rc::new(std::cell::RefCell::new(State::new(PathBuf::from("C:\\Clips"))));
+        let (shown, mut ready) = (state.clone(), false);
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(420.0, 640.0)).build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                return kit::install(ui.ctx());
+            }
+            // Page 3 is Hotkeys.
+            settings::page(ui, 3, &mut shown.borrow_mut());
+        });
+        harness.run_steps(2);
+        let held = Modifiers::CTRL | Modifiers::SHIFT;
+
+        state.borrow_mut().binding = Some("key.clip");
+        harness.key_press_modifiers(held, Key::F7);
+        harness.run_steps(2);
+        assert_eq!(state.borrow().keys["key.clip"], "Ctrl + Shift + F7");
+        assert!(state.borrow().binding.is_none() && state.borrow().changed);
+        assert_eq!(state.borrow().hotkeys()[0].1, Some((2 | 4, 0x76)));
+
+        state.borrow_mut().binding = Some("key.record");
+        harness.key_press_modifiers(held, Key::F7);
+        harness.run_steps(2);
+        assert_eq!(state.borrow().keys["key.record"], "Alt + F9", "keys that already save a clip cannot also record");
+        harness.key_press(Key::Q);
+        harness.run_steps(2);
+        assert_eq!(state.borrow().keys["key.record"], "Alt + F9", "a bare letter is not a hotkey");
+        assert_eq!(state.borrow().binding, Some("key.record"), "still waiting for keys that can be used");
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(state.borrow().binding.is_none());
+        assert_eq!(state.borrow().keys["key.record"], "Alt + F9");
+    }
+
     /// Renders the window off screen to `target/shots/studio.png` from made-up
     /// engine state, so the look can be checked without a display or an encoder.
     #[test]

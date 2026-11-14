@@ -10,8 +10,10 @@ pub enum Ctl {
     Toggle,
     Seg(&'static [&'static str]),
     Drop(&'static [&'static str]),
-    /// A hotkey, shown as a key cap. Fixed for now.
+    /// A hotkey, shown as a key cap with its default. A click, then the new keys, changes it.
     Key(&'static str),
+    /// A list of program names typed with commas between, with its default.
+    Words(&'static str),
     /// The output folder: shows the path, a click picks another.
     Folder,
 }
@@ -30,7 +32,7 @@ impl Item {
         match self.ctl {
             Ctl::Toggle => 2,
             Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
-            Ctl::Key(_) | Ctl::Folder => 1,
+            Ctl::Key(_) | Ctl::Words(_) | Ctl::Folder => 1,
         }
     }
 }
@@ -53,6 +55,10 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
             item("rec.countdown", "Countdown before recording", "For the Record button. The hotkey always starts at once", Ctl::Seg(&["Off", "3 s", "5 s"]), 0),
         ]),
+        ("Recording by itself", &[
+            item("rec.auto", "Start recording for", "A game is a program that fills the screen, other than a browser or a film player. The recording starts when it comes to the front and stops when it ends", Ctl::Seg(&["Nothing", "Games", "Listed programs"]), 0),
+            item("apps.record", "Listed programs", "Names as in Task Manager, without .exe, with commas between", Ctl::Words(""), 0),
+        ]),
     ]),
     ("Replay", &[
         ("", &[
@@ -71,6 +77,8 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
             item("audio.tracks", "Tracks", "Separate adds four tracks after the mix: games and other programs, the microphone, voice chat, and music. Players play the mix; an editor shows all five", Ctl::Seg(&["One, mixed", "Mix + separate"]), 0),
             item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
+            item("apps.voice", "Voice chat programs", "With separate tracks, their sound goes on the voice chat track. Names without .exe, with commas between", Ctl::Words("discord, discordptb, discordcanary, vesktop, teamspeak, ts3client_win64, mumble, skype, ms-teams, zoom, slack, telegram"), 0),
+            item("apps.music", "Music programs", "Their sound goes on the music track", Ctl::Words("spotify, itunes, applemusic, foobar2000, musicbee, aimp, tidal, deezer, winamp"), 0),
         ]),
         ("Microphone", &[
             item("mic.talk", "Open", "With a key: hold it to talk, or hold it to be silent", Ctl::Seg(&["Always", "Push to talk", "Push to mute"]), 0),
@@ -83,7 +91,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Hotkeys", &[
         ("", &[
-            item("key.clip", "Save clip", "How much it saves is set on the Replay page", Ctl::Key("Alt + F10"), 0),
+            item("key.clip", "Save clip", "How much it saves is set on the Replay page. To change a hotkey, click it and press the new keys", Ctl::Key("Alt + F10"), 0),
             item("key.record", "Start or stop recording", "", Ctl::Key("Alt + F9"), 0),
             item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + F8"), 0),
             item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + F3"), 0),
@@ -111,6 +119,11 @@ pub fn items() -> impl Iterator<Item = &'static Item> {
 
 pub fn reset(s: &mut State, page: usize) {
     for it in PAGES[page].1.iter().flat_map(|g| g.1) {
+        match it.ctl {
+            Ctl::Key(default) => drop(s.keys.insert(it.key, default.to_owned())),
+            Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
+            _ => {}
+        }
         s.set(it.key, it.default);
     }
 }
@@ -166,12 +179,14 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
     let v = s.chosen(it.key);
     let at = offered.iter().position(|&i| i == v).unwrap_or(0);
     let avail = ui.available_width();
+    let waiting = s.binding == Some(it.key);
+    let keys = if waiting { "Press the new keys".to_owned() } else { s.keys.get(it.key).cloned().unwrap_or_default() };
     let (cw, ch) = match it.ctl {
         Ctl::Toggle => (42.0, 24.0),
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
-        Ctl::Key(k) => (kit::chip_w(ui, k), 26.0),
-        Ctl::Folder => (avail, 36.0),
+        Ctl::Key(_) => (kit::chip_w(ui, &keys), 26.0),
+        Ctl::Words(_) | Ctl::Folder => (avail, 36.0),
     };
     // A control too wide to share the line goes under its title, as in the reference.
     let stacked = cw > avail * 0.5;
@@ -197,8 +212,40 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Toggle => kit::toggle(ui, c, it.key, v == 1).then_some(1 - v),
         Ctl::Seg(_) => kit::segmented(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Drop(_) => kit::dropdown(ui, c, it.key, &shown, at).map(|i| offered[i]),
-        Ctl::Key(k) => {
-            kit::chip(ui, c, k, kit::TEXT, kit::RAISED);
+        Ctl::Key(_) => {
+            let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
+            kit::chip(ui, c, &keys, kit::TEXT, if waiting { kit::ACCENT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            if resp.on_hover_text("Click, then press the new keys. Esc keeps the old ones").clicked() {
+                s.binding = (!waiting).then_some(it.key);
+            }
+            // The next key pressed, with whatever is held, becomes the hotkey.
+            let pressed = ui.input(|input| input.events.iter().find_map(|event| if let Event::Key { key, pressed: true, modifiers, .. } = event { Some((*key, *modifiers)) } else { None }));
+            match pressed.filter(|_| waiting) {
+                Some((Key::Escape, _)) => s.binding = None,
+                Some((key, modifiers)) => match crate::hotkey::text(modifiers, key) {
+                    Some(text) if s.keys.iter().any(|(other, taken)| *other != it.key && *taken == text) => s.say(format!("{text} already does something else"), true),
+                    Some(text) => {
+                        s.keys.insert(it.key, text);
+                        s.binding = None;
+                        s.changed = true;
+                    }
+                    None => s.say("That key needs Ctrl, Alt or Shift held with it", true),
+                },
+                None => {}
+            }
+            None
+        }
+        Ctl::Words(_) => {
+            kit::card(ui, c, kit::SUNK);
+            let field = c.shrink2(vec2(12.0, 0.0));
+            let mut line = ui.new_child(UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
+            line.visuals_mut().selection.bg_fill = kit::RAISED;
+            let typed = line.add(TextEdit::singleline(s.words.entry(it.key).or_default()).hint_text(format!("{}: names with commas between", it.title)).frame(Frame::NONE).desired_width(field.width()).font(kit::f(13.5)).text_color(kit::TEXT));
+            // Taken over when the user leaves the field, not at every letter: a
+            // change of tracks starts capture again.
+            if typed.lost_focus() {
+                s.changed = true;
+            }
             None
         }
         Ctl::Folder => {

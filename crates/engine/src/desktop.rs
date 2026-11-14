@@ -9,6 +9,7 @@ use windows::{
         Foundation::{CloseHandle, E_FAIL, GENERIC_WRITE, HWND, LPARAM, RECT},
         Graphics::{
             Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
+            Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow},
             Imaging::*,
         },
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
@@ -78,11 +79,21 @@ pub fn windows() -> Vec<(isize, String, u32, u32)> {
 }
 
 /// The window the user is working in.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Foreground {
     /// The program's name, fit for a folder or file name: "Counter-Strike 2".
     pub name: String,
-    /// Where the window is on the desktop, without its shadow.
-    pub area: RECT,
+    /// Its program file's name without ".exe", in small letters: "cs2".
+    pub program: String,
+    /// Its process, to ask later whether it is still running.
+    pub pid: u32,
+    /// The window covers its whole display, as games do.
+    pub fullscreen: bool,
+}
+
+/// Whether a process is still running.
+pub fn running(pid: u32) -> bool {
+    program_path(pid).is_some()
 }
 
 /// Where a process's program file is.
@@ -99,6 +110,11 @@ pub fn program_path(pid: u32) -> Option<PathBuf> {
 
 /// The program in front, unless that is the desktop itself or Glassview.
 pub fn foreground() -> Option<Foreground> {
+    foreground_area().map(|(front, _)| front)
+}
+
+/// The same, with where its window is on the desktop, without its shadow.
+pub(crate) fn foreground_area() -> Option<(Foreground, RECT)> {
     unsafe {
         let window = GetForegroundWindow();
         let mut pid = 0;
@@ -116,8 +132,12 @@ pub fn foreground() -> Option<Foreground> {
         if DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS, &mut area as *mut _ as _, size_of::<RECT>() as u32).is_err() {
             GetWindowRect(window, &mut area).ok()?;
         }
-        let name = product_name(&path).unwrap_or(stem);
-        Some(Foreground { name: file_name(&name), area })
+        let mut display = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut display);
+        let whole = display.rcMonitor;
+        let fullscreen = whole.right > whole.left && area.left <= whole.left && area.top <= whole.top && area.right >= whole.right && area.bottom >= whole.bottom;
+        let name = product_name(&path).unwrap_or(stem.clone());
+        Some((Foreground { name: file_name(&name), program: stem.to_lowercase(), pid, fullscreen }, area))
     }
 }
 

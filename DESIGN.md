@@ -108,8 +108,13 @@ brings the first one's window up. `GLASSVIEW_DATA=<folder>` moves its settings a
 default output there, which is how test runs stay out of the user's own files.
 
 **Every control in the window works.** A setting that is not implemented yet is not
-shown. Waiting for their feature: AV1, capture method, HDR, rebinding hotkeys,
-presets.
+shown. Waiting for their feature: AV1, HDR, presets.
+
+Hotkeys are the user's: a click on one, then the new keys (`hotkey.rs` turns them
+into text and into what Windows registers). While one waits for its keys, none is
+registered, so the keys reach the window. A recording can start by itself
+(`auto.rs`): the background thread looks once a second at the program in front and
+asks plain, tested logic whether to start or stop.
 
 ### library (`crates/app/src/library.rs`, built in part)
 
@@ -211,6 +216,9 @@ Not built: tags, playing with sound inside the window, batch export.
 - A minimised window gives no new pictures: the last one stands.
 - Windows refuses to capture some windows (tool windows, ones that never take
   focus). They are left out of the list where that can be told.
+- Recording by itself goes by the program in front: one that starts and stays in
+  the background is not noticed. "Games" means "fills its display and is not a
+  browser or a film player", which also catches other full-screen programs.
 - Rotated (portrait) displays and HDR are not handled.
 - AV1: the hardware encoder is there on some GPUs, but neither file writer can hold
   AV1 yet, so it is not offered.

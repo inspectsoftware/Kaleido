@@ -32,7 +32,7 @@ pub use audio::{AppTrack, MICROPHONE, SYSTEM};
 #[doc(hidden)]
 pub use capture::lose_desktop;
 pub use encode::{Codec, codecs};
-pub use desktop::{forget, marks, thumbnail_file};
+pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim};
 pub use voice::Voice;

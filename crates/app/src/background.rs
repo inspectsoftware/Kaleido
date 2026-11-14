@@ -4,22 +4,22 @@ use glassview_engine::{Command, Engine, Event};
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
     },
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, VK_F1, VK_F2, VK_F3, VK_F8, VK_F9, VK_F10},
+            Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
             Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW},
             WindowsAndMessaging::*,
         },
     },
-    core::{PCWSTR, w},
+    core::{HSTRING, PCWSTR, w},
 };
 
 /// The class of the hidden window that owns the tray icon. It is also how a second
@@ -54,6 +54,15 @@ pub struct Shared {
     pub quit: Arc<AtomicBool>,
     /// Set by the window to end the thread.
     pub stop: Arc<AtomicBool>,
+    /// The hotkeys, in the order of what they set off (see `State::hotkeys`):
+    /// each as its text, and as Windows needs it to register it.
+    pub keys: Arc<Mutex<Vec<(String, Option<(u32, u32)>)>>>,
+    /// The window is waiting for the user to press a new hotkey: every key must
+    /// reach it, so none is registered meanwhile.
+    pub keys_paused: Arc<AtomicBool>,
+    /// Recording by itself: off, for games, or for the listed programs.
+    pub auto: Arc<AtomicUsize>,
+    pub auto_list: Arc<Mutex<Vec<String>>>,
 }
 
 /// If Glassview is already running, asks it to show its window and returns true.
@@ -74,8 +83,8 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
-/// The hotkeys are fixed for now: Alt+F10 clip, Alt+F9 record, Alt+F8 pause,
-/// Alt+F1 screenshot, Alt+F2 screenshot of the window in front, Alt+F3 bookmark.
+/// Hotkey numbers are 1 to 6: clip, record, screenshot, pause, screenshot of the
+/// window in front, bookmark. The keys themselves are the user's (`Shared::keys`).
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -91,12 +100,10 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // Explorer announces this when it restarts and has lost every tray icon.
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
 
-        // Hotkeys registered without a window arrive in this thread's message queue.
-        for (id, key, name) in [(1, VK_F10, "F10"), (2, VK_F9, "F9"), (3, VK_F1, "F1"), (4, VK_F8, "F8"), (5, VK_F2, "F2"), (6, VK_F3, "F3")] {
-            if RegisterHotKey(None, id, MOD_ALT | MOD_NOREPEAT, key.0 as u32).is_err() {
-                shared.events.lock().unwrap().push(Event::Failed(format!("Alt + {name} is in use by another program, so that hotkey is off")));
-            }
-        }
+        // The keys as they are registered now; empty while none are.
+        let mut registered: Vec<(String, Option<(u32, u32)>)> = Vec::new();
+        let mut auto = crate::auto::Auto::default();
+        let mut looked = Instant::now();
 
         let act = |action: usize| match action {
             1 => engine.send(Command::SaveClip { last: Duration::from_secs(shared.clip.load(Relaxed)) }),
@@ -108,6 +115,30 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             _ => {}
         };
         while !shared.stop.load(Relaxed) {
+            // Hotkeys registered without a window arrive in this thread's message
+            // queue. They are registered again whenever the user changes one.
+            let wanted = if shared.keys_paused.load(Relaxed) { Vec::new() } else { shared.keys.lock().unwrap().clone() };
+            if wanted != registered {
+                for id in 1..=registered.len() as i32 {
+                    let _ = UnregisterHotKey(None, id);
+                }
+                for (id, (text, key)) in wanted.iter().enumerate() {
+                    let Some((modifiers, code)) = key else { continue };
+                    if RegisterHotKey(None, id as i32 + 1, HOT_KEY_MODIFIERS(*modifiers) | MOD_NOREPEAT, *code).is_err() {
+                        shared.events.lock().unwrap().push(Event::Failed(format!("{text} is in use by another program, so that hotkey is off")));
+                    }
+                }
+                registered = wanted;
+            }
+            // Once a second: should a recording start or stop by itself?
+            if looked.elapsed() >= Duration::from_secs(1) {
+                looked = Instant::now();
+                let (mode, listed) = (shared.auto.load(Relaxed), shared.auto_list.lock().unwrap().clone());
+                let front = glassview_engine::foreground();
+                if let Some(on) = auto.step(mode, &listed, front.as_ref(), engine.snapshot().recording.is_some(), glassview_engine::running) {
+                    engine.send(Command::Record(on));
+                }
+            }
             let mut message = MSG::default();
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 // The low word of lParam says what happened to the icon.
@@ -115,7 +146,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 match message.message {
                     WM_HOTKEY => act(message.wParam.0),
                     TRAY if click == WM_LBUTTONUP => shared.show.store(true, Relaxed),
-                    TRAY if click == WM_RBUTTONUP => match menu(window, engine.snapshot().recording.is_some()) {
+                    TRAY if click == WM_RBUTTONUP => match menu(window, engine.snapshot().recording.is_some(), &registered) {
                         MENU_OPEN => shared.show.store(true, Relaxed),
                         MENU_QUIT => shared.quit.store(true, Relaxed),
                         action => act(action),
@@ -153,15 +184,17 @@ const MENU_QUIT: usize = 11;
 
 /// Shows the tray menu at the pointer and returns what was picked: a hotkey
 /// action number, `MENU_OPEN`, `MENU_QUIT`, or 0 for nothing.
-unsafe fn menu(window: HWND, recording: bool) -> usize {
+unsafe fn menu(window: HWND, recording: bool, keys: &[(String, Option<(u32, u32)>)]) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Glassview"));
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Save clip\tAlt+F10"));
-        let _ = AppendMenuW(menu, MF_STRING, 2, if recording { w!("Stop recording\tAlt+F9") } else { w!("Start recording\tAlt+F9") });
-        let _ = AppendMenuW(menu, MF_STRING, 3, w!("Screenshot\tAlt+F1"));
+        // Each with its hotkey beside it, as the user has set it.
+        for (action, name) in [(1, "Save clip"), (2, if recording { "Stop recording" } else { "Start recording" }), (3, "Screenshot")] {
+            let key = keys.get(action - 1).map_or("", |(text, _)| text.as_str());
+            let _ = AppendMenuW(menu, MF_STRING, action, &HSTRING::from(format!("{name}\t{key}")));
+        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
         let mut at = POINT::default();

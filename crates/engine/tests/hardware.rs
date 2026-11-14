@@ -335,7 +335,9 @@ fn a_long_replay_buffer_lives_on_disk() {
     let Some(Event::ClipSaved(clip)) = events.first() else { panic!("no clip: {events:?}") };
     let frames = readable_frames(clip).unwrap();
     println!("the clip has {frames} readable frames");
-    assert!(frames >= 220, "the clip from the disk buffer is short: {frames} frames");
+    // Never shorter than the 2.5 s asked for (150 frames, less the few still in
+    // the encoder), and up to 2 s longer: it starts on a keyframe.
+    assert!((142..=280).contains(&frames), "the clip from the disk buffer is not the part asked for: {frames} frames");
     assert_eq!(files(), 0, "temporary files were left behind");
 }
 /// A paused stretch is left out of the file, and the file has no hole where it was.

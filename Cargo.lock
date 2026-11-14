@@ -1278,7 +1278,7 @@ dependencies = [
 
 [[package]]
 name = "glassview"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "glassview-engine"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "windows",
  "windows-core",

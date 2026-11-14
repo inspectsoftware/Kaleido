@@ -85,8 +85,12 @@ wait until the engine is competitive.
 - [x] Save replay without stopping the buffer
 - [x] Manual bookmarks during recording: Alt+F3 or the flag button. Kept with the
       recording and shown on the trim view's track
-- [ ] Automatic recording when a game launches
-- [ ] Automatic recording when a specific application launches
+- [~] Automatic recording when a game launches: a setting. A game is a program that
+      fills its display, other than a browser or a film player; the recording starts
+      when it comes to the front and stops when it ends. The deciding is tested; a
+      real game was not tried
+- [~] Automatic recording when a specific application launches: for programs the
+      user lists, from the moment one comes to the front (not while it runs unseen)
 - [x] Recording countdown: off, 3 s or 5 s, for the Record button
 - [~] Recording status overlay: badges in the window only
 - [x] Background recording: closing the window keeps Glassview in the tray with replay
@@ -150,9 +154,9 @@ on separate tracks.
 
 - [x] System audio capture
 - [x] Microphone capture
-- [~] Application-specific audio capture: each program's sound is captured on its own
+- [x] Application-specific audio capture: each program's sound is captured on its own
       and sorted onto tracks by program name. The lists of voice chat and music
-      programs can be changed in the settings file, not yet in the window
+      programs are on the Audio page
 - [~] Multiple simultaneous audio devices: system output plus one microphone
 - [~] Independent audio tracks: optional. Track 1 everything mixed, 2 games and other
       programs, 3 microphone, 4 voice chat, 5 music. A track for the game alone needs
@@ -212,7 +216,8 @@ competitive.
 
 ## 2.5 Screenshots and visual capture
 
-- [x] Screenshot hotkey
+- [x] Screenshot hotkey: like every hotkey, the user's to change (click it, press
+      the new keys)
 - [x] Screenshot current monitor
 - [x] Screenshot active window
 - [ ] Screenshot selected region
