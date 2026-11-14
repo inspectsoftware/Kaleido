@@ -135,6 +135,7 @@ impl App {
                 }
                 Event::RecordingSaved(_) => state.say("Recording saved", false),
                 Event::ScreenshotSaved(_) => state.say("Screenshot saved", false),
+                Event::Bookmarked => state.say("Bookmark set", false),
                 Event::Failed(why) => state.say(why, true),
             }
             // A new file may have taken the folder over its limit.
@@ -180,7 +181,8 @@ impl App {
                         state.say("Windows could not delete that file. Is it still being recorded?", true);
                     }
                 }
-                Action::Look { path, thumbnail } => drop(self.reader.0.send((path, thumbnail))),
+                Action::Bookmark => self.engine.send(Command::Bookmark),
+                Action::Ask(ask) => drop(self.reader.0.send(ask)),
             }
         }
         if std::mem::take(&mut state.changed) {
@@ -361,7 +363,7 @@ mod shots {
             let modified = SystemTime::now() - Duration::from_secs(minutes_old * 60);
             let video = kind != FileKind::Screenshot;
             let info = glassview_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: 5 };
-            state.details.insert(path.clone(), Detail { stamp: (modified, 0), info: Some(info), thumb: None, thumb_asked: n == 4, seen: 0.0 });
+            state.details.insert(path.clone(), Detail { stamp: (modified, 0), info: Some(info), marks: Vec::new(), thumb: None, thumb_asked: n == 4, seen: 0.0 });
             state.items.push(Item { path, name: name.into(), app: app.into(), kind, bytes: (seconds + 1) * (3 << 20), modified });
         }
         state.selected = Some(state.items[0].path.clone());
@@ -411,8 +413,8 @@ mod shots {
             library::take(&reader, &mut state, ui.ctx());
             draw(ui, &mut state);
             for action in std::mem::take(&mut state.actions) {
-                if let Action::Look { path, thumbnail } = action {
-                    reader.0.send((path, thumbnail)).unwrap();
+                if let Action::Ask(ask) = action {
+                    reader.0.send(ask).unwrap();
                 }
             }
             if state.selected.is_none() {
@@ -430,5 +432,72 @@ mod shots {
             let detail = &state.details[&item.path];
             assert!(detail.info.is_some() && detail.thumb.is_some(), "{} was not read", item.name);
         }
+    }
+
+    /// The trim view on a real recording (the one the engine's hardware test
+    /// leaves in target\hardware-test-trim): its picture arrives, its bookmarks
+    /// show, and the Save button writes a copy that the library then selects.
+    /// To `target/shots/trim.png`.
+    /// cargo test -p glassview the_trim_view -- --ignored
+    #[test]
+    #[ignore]
+    fn the_trim_view_shows_a_picture_and_saves_a_copy() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
+        let mut state = State::new(root.join("hardware-test-trim"));
+        state.thumbs = Some(root.join("hardware-test-trim-data"));
+        state.side = 1;
+        state.scan();
+        let before: Vec<PathBuf> = state.items.iter().map(|item| item.path.clone()).collect();
+        let whole = state.items.iter().find(|item| item.kind == state::FileKind::Recording && !item.name.contains("trim")).expect("run the engine's hardware tests first").path.clone();
+        let reader = library::reader(state.thumbs.clone(), || {});
+        let (mut step, mut opened) = (0, false);
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            library::take(&reader, &mut state, ui.ctx());
+            // Once the recording has been read: pick it, open it, and pick a part.
+            if !opened && state.details.get(&whole).is_some_and(|detail| detail.info.is_some()) {
+                opened = true;
+                state.selected = Some(whole.clone());
+                state.start_trim(&whole);
+                let trim = state.trim.as_mut().expect("the trim view did not open");
+                assert_eq!(trim.marks.len(), 2, "the recording's two bookmarks");
+                (trim.from, trim.to, trim.at) = (2.5, 5.0, 2.5);
+            }
+            draw(ui, &mut state);
+            for action in std::mem::take(&mut state.actions) {
+                if let Action::Ask(ask) = action {
+                    reader.0.send(ask).unwrap();
+                }
+            }
+        });
+        let run = |harness: &mut egui_kittest::Harness<'_>, tenths: u32| {
+            for _ in 0..tenths {
+                harness.run_steps(2);
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        run(&mut harness, 30);
+        harness.render().unwrap().save(root.join("shots\\trim.png")).unwrap();
+        // The Save button: right end of the row under the track.
+        let save = pos2(800.0, 739.0);
+        harness.hover_at(save);
+        harness.drag_at(save);
+        harness.drop_at(save);
+        run(&mut harness, 30);
+        drop(harness);
+
+        let made: Vec<&state::Item> = state.items.iter().filter(|item| !before.contains(&item.path)).collect();
+        assert_eq!(made.len(), 1, "one new file was expected");
+        assert!(state.trim.is_none(), "the trim view should close when the copy is saved");
+        assert_eq!(state.selected.as_ref(), Some(&made[0].path));
+        let copy = glassview_engine::probe(&made[0].path).expect("the copy cannot be read");
+        println!("{}: {copy:?}", made[0].name);
+        // From the keyframe at or before 2.5 s (they are 2 s apart) to 5 s.
+        assert!((2.4..4.8).contains(&copy.length.as_secs_f32()), "{copy:?}");
+        std::fs::remove_file(&made[0].path).unwrap();
     }
 }

@@ -169,6 +169,8 @@ enum ToFile {
     /// The video format and each audio track's: sent once, before any packet.
     Formats(Formats),
     Packet(Packet),
+    /// A bookmark, as the time in the file it falls at.
+    Mark(i64),
 }
 
 /// The format of the video and of each audio track. Media types are thread-safe,
@@ -206,6 +208,8 @@ struct Recording {
     last_end: i64,
     /// Sound from before this stream time was already written or was paused out.
     sound_from: i64,
+    /// The stream time the file starts at: its first picture's.
+    first: Option<i64>,
 }
 
 impl Recording {
@@ -226,9 +230,20 @@ impl Recording {
             return true;
         }
         if video {
+            self.first.get_or_insert(packet.pts - self.shift);
             self.last_end = packet.pts + packet.duration;
         }
         self.to_file.send(ToFile::Packet(Packet { pts: packet.pts - self.shift, ..packet.clone() })).is_ok()
+    }
+}
+
+impl Recording {
+    /// Passes a bookmark set at stream time `at` on to the file. One set during
+    /// a pause marks nothing that is in the file, and is left out.
+    fn mark(&self, at: i64) {
+        if let (Some(first), None, false) = (self.first, self.paused, self.resuming) {
+            let _ = self.to_file.send(ToFile::Mark((at - self.shift - first).max(0)));
+        }
     }
 }
 
@@ -260,6 +275,8 @@ struct Pipeline {
     encoder: Option<(Encoder, Audio)>,
     replay: Option<ReplayBuffer>,
     recording: Option<Recording>,
+    /// The stream times of the bookmarks of the last hour.
+    marks: Vec<i64>,
     epoch: Instant,
     tick: u64,
     packets: Vec<Packet>,
@@ -328,6 +345,7 @@ impl Pipeline {
             encoder: None,
             replay: None,
             recording: None,
+            marks: Vec::new(),
             epoch: Instant::now(),
             tick: 0,
             packets: Vec::new(),
@@ -493,9 +511,9 @@ impl Pipeline {
                 Ok(path) => {
                     let (to_file, inbox) = channel();
                     let shared = shared.clone();
-                    let thumbnail = self.thumbnail(settings);
-                    writers.push(std::thread::spawn(move || record(path, inbox, shared, thumbnail)));
-                    let mut recording = Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN };
+                    let (beside, thumbnail) = (settings.library_data.clone(), self.thumbnail(settings));
+                    writers.push(std::thread::spawn(move || record(path, inbox, shared, beside, thumbnail)));
+                    let mut recording = Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN, first: None };
                     // A file must start on a keyframe. With instant replay on, the
                     // newest one is already in the buffer, at most two seconds
                     // back: start from it instead of waiting for the next.
@@ -527,6 +545,19 @@ impl Pipeline {
                     (false, None) => {}
                 }
             }
+            Command::Bookmark => {
+                if self.encoder.is_none() {
+                    return shared.fail("Nothing is being recorded to bookmark: instant replay is off");
+                }
+                let now = self.tick as i64 * SECOND / self.fps as i64;
+                // Kept for as long as instant replay could still reach back to it.
+                self.marks.retain(|mark| now - mark < 3600 * SECOND);
+                self.marks.push(now);
+                if let Some(recording) = &self.recording {
+                    recording.mark(now);
+                }
+                shared.emit(Event::Bookmarked);
+            }
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             Command::Record(true) | Command::Apply(_) => {}
@@ -549,7 +580,10 @@ impl Pipeline {
         // The packets are shared with the buffer, not copied, so taking them is
         // instant, and the file is written off the capture thread.
         let shared = shared.clone();
-        let thumbnail = self.thumbnail(settings);
+        let (beside, thumbnail) = (settings.library_data.clone(), self.thumbnail(settings));
+        // The bookmarks the clip reaches back to, as times in the clip.
+        let start = packets.iter().find(|stored| stored.track == Track::Video && stored.key).map_or(0, |stored| stored.pts);
+        let marks: Vec<i64> = self.marks.iter().filter(|&&mark| mark >= start).map(|mark| mark - start).collect();
         writers.push(std::thread::spawn(move || {
             let formats = formats;
             let written = (|| {
@@ -562,8 +596,11 @@ impl Pipeline {
                 }
                 mux.finish()
             })();
-            if let (Ok(()), Some((folder, picture))) = (&written, &thumbnail) {
-                desktop::keep_thumbnail(folder, &path, picture);
+            if let (Ok(()), Some(folder)) = (&written, &beside) {
+                if let Some(picture) = &thumbnail {
+                    desktop::keep_thumbnail(folder, &path, picture);
+                }
+                desktop::keep_marks(folder, &path, &marks);
             }
             match written {
                 Ok(()) => shared.emit(Event::ClipSaved(path)),
@@ -572,11 +609,11 @@ impl Pipeline {
         }));
     }
 
-    /// What is on screen now, small, and the folder it is to be kept in: the
-    /// thumbnail of a clip saved now or a recording started now. `None` if the
-    /// settings ask for none, or the picture could not be read.
-    fn thumbnail(&mut self, settings: &Settings) -> Option<(PathBuf, (u32, u32, Vec<u8>))> {
-        let folder = settings.thumbnails.clone()?;
+    /// What is on screen now, small: the thumbnail of a clip saved now or a
+    /// recording started now. `None` if the settings ask for none, or the
+    /// picture could not be read.
+    fn thumbnail(&mut self, settings: &Settings) -> Option<(u32, u32, Vec<u8>)> {
+        settings.library_data.as_ref()?;
         self.to_preview.convert(&self.preview.1).ok()?;
         let staging = capture::staging_like(&self.capture.device, &self.preview.0).ok()?;
         let (width, height, rgba) = capture::read_rgba(&self.capture.context, &staging, &self.preview.0).ok()?;
@@ -584,7 +621,7 @@ impl Pipeline {
         let step = width.div_ceil(480).max(1) as usize;
         let rows = rgba.chunks_exact(width as usize * 4).step_by(step);
         let small: Vec<u8> = rows.flat_map(|row| row.chunks_exact(4).step_by(step).flatten().copied()).collect();
-        Some((folder, (width.div_ceil(step as u32), height.div_ceil(step as u32), small)))
+        Some((width.div_ceil(step as u32), height.div_ceil(step as u32), small))
     }
 
     fn screenshot(&mut self, window: bool, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
@@ -652,17 +689,19 @@ fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
 
 /// The thread that owns one recording's file. It ends, and completes the file,
 /// when the engine drops its end of the channel.
-fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, thumbnail: Option<(PathBuf, (u32, u32, Vec<u8>))>) {
+fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: Option<PathBuf>, thumbnail: Option<(u32, u32, Vec<u8>)>) {
+    let mut marks = Vec::new();
     let written = (|| -> std::io::Result<bool> {
         let mut file = None;
         for message in inbox {
             match (message, &mut file) {
                 (ToFile::Formats(formats), _) => {
                     file = Some(Fmp4::create(&path, &formats.video, formats.sink.1.len())?);
-                    if let Some((folder, picture)) = &thumbnail {
+                    if let (Some(folder), Some(picture)) = (&beside, &thumbnail) {
                         desktop::keep_thumbnail(folder, &path, picture);
                     }
                 }
+                (ToFile::Mark(at), _) => marks.push(at),
                 (ToFile::Packet(packet), Some(file)) => file.write(&packet)?,
                 (ToFile::Packet(_), None) => {}
             }
@@ -672,6 +711,9 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, thumbnail
             None => Ok(false),
         }
     })();
+    if let (Ok(true), Some(folder)) = (&written, &beside) {
+        desktop::keep_marks(folder, &path, &marks);
+    }
     match written {
         Ok(true) => shared.emit(Event::RecordingSaved(path)),
         Ok(false) => shared.fail("The recording was too short to save"),

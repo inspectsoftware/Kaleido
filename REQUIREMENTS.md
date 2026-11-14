@@ -73,7 +73,8 @@ wait until the engine is competitive.
 - [x] Instant Replay
 - [x] Configurable replay duration: 15 s to 60 min
 - [x] Save replay without stopping the buffer
-- [ ] Manual bookmarks during recording
+- [x] Manual bookmarks during recording: Alt+F3 or the flag button. Kept with the
+      recording and shown on the trim view's track
 - [ ] Automatic recording when a game launches
 - [ ] Automatic recording when a specific application launches
 - [x] Recording countdown: off, 3 s or 5 s, for the Record button
@@ -113,7 +114,7 @@ wait until the engine is competitive.
 - [x] Save the previous 30 seconds, minute, 5 minutes, etc.: a setting says how much
       the hotkey saves; the handle under the preview picks the length for the button
 - [x] Save multiple replays without restarting the buffer
-- [ ] Replay bookmarks
+- [x] Replay bookmarks: a clip carries every bookmark it reaches back to
 - [ ] Automatic replay segmentation
 - [x] Automatic game-specific replay folders
 - [~] Replay storage limits: automatic. 1 GB in memory; on disk it always leaves 4 GB
@@ -122,7 +123,7 @@ wait until the engine is competitive.
 - [~] Buffer health monitoring: encoded frame rate and dropped frames
 - [x] Automatic buffer recovery
 - [ ] Replay preview
-- [ ] Replay trimming
+- [x] Replay trimming: the library's trim view
 - [ ] Save replay as GIF
 - [ ] Save replay as WebM
 - [x] Save replay as MP4
@@ -218,7 +219,9 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Video thumbnail generation: Glassview keeps a small picture of each clip and
       recording as it makes it, and uses Windows' thumbnail for other files. Its own
       is needed for HEVC, which Windows cannot decode without an extra codec
-- [ ] Timeline previews
+- [~] Timeline previews: the trim view shows the picture at any moment of a video
+      Windows can decode (H.264 always; HEVC only with Windows' extra codec). No
+      preview while hovering over a card
 - [x] Search by filename
 - [x] Search by application/game: the folder a file is in is searched
 - [x] Search by recording date: written as 2026-11-14
@@ -231,8 +234,11 @@ Users should not have to dig through Windows folders to find their clips.
 - [ ] Collections
 - [x] Clip metadata: kind, program, date, size, length, picture size, frame rate,
       codec, audio tracks
-- [~] Video playback: a click opens the file in the user's own player
-- [ ] Basic trimming
+- [~] Video playback: picture by picture in the trim view; playing with sound opens
+      the file in the user's own player
+- [x] Basic trimming: a copy of the part between two marks, with every audio track,
+      nothing encoded again. It starts on the keyframe at or before the start mark,
+      up to 2 s earlier
 - [x] Clip deletion: to the Recycle Bin
 - [ ] Batch export
 - [ ] File integrity verification

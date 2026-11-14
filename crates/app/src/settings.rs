@@ -60,7 +60,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("replay.hotkey", "The clip hotkey saves", "The Clip button uses the handle under the preview instead", Ctl::Drop(&["Everything kept", "The last 15 seconds", "The last 30 seconds", "The last minute", "The last 2 minutes", "The last 5 minutes"]), 0),
         ]),
         ("When a clip is saved", &[
-            item("replay.sound", "Play a sound", "", Ctl::Toggle, 1),
+            item("replay.sound", "Play a sound", "Also when a bookmark is set", Ctl::Toggle, 1),
             item("replay.after", "Then", "", Ctl::Seg(&["Nothing", "Show in folder"]), 0),
         ]),
     ]),
@@ -77,6 +77,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.clip", "Save clip", "How much it saves is set on the Replay page", Ctl::Key("Alt + F10"), 0),
             item("key.record", "Start or stop recording", "", Ctl::Key("Alt + F9"), 0),
             item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + F8"), 0),
+            item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + F3"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
         ]),

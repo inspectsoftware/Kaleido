@@ -48,6 +48,14 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     if button(ui, row.right(button_w(ui, ico::HISTORY, &clip, false)), "clip", ico::HISTORY, &clip, false, Kind::Plain).clicked() {
         s.actions.push(Action::Clip);
     }
+    // A bookmark needs something running to mark: a recording or instant replay.
+    if s.snap.recording.is_some() || s.snap.replay.is_some() {
+        let mark = row.right(34.0);
+        card(ui, mark, PANEL);
+        if icon_button(ui, mark, "mark", ico::FLAG).on_hover_text("Bookmark this moment (Alt + F3)").clicked() {
+            s.actions.push(Action::Bookmark);
+        }
+    }
     if button(ui, row.right(button_w(ui, ico::CAMERA, "Screenshot", false)), "shot", ico::CAMERA, "Screenshot", false, Kind::Plain).clicked() {
         s.actions.push(Action::Screenshot { window: false });
     }

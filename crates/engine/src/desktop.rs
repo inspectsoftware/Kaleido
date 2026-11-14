@@ -1,6 +1,9 @@
 //! What the engine asks Windows about the desktop: which program is in front and
 //! where its window is, a program's proper name, and writing a picture file.
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, E_FAIL, GENERIC_WRITE, RECT},
@@ -111,6 +114,34 @@ pub fn keep_thumbnail(folder: &Path, of: &Path, (width, height, rgba): &(u32, u3
     let _ = save_picture(&thumbnail_file(folder, of), *width, *height, rgba, true);
 }
 
+/// Deletes what is kept beside a file that has itself been deleted.
+pub fn forget(folder: &Path, of: &Path) {
+    let _ = std::fs::remove_file(thumbnail_file(folder, of));
+    let _ = std::fs::remove_file(marks_file(folder, of));
+}
+
+/// Where a file's bookmarks are kept: beside its thumbnail.
+fn marks_file(folder: &Path, of: &Path) -> PathBuf {
+    thumbnail_file(folder, of).with_extension("marks")
+}
+
+/// Keeps the bookmarks set while the file `of` was made: times in the file, in
+/// 100 ns steps, written as one count of milliseconds a line.
+pub fn keep_marks(folder: &Path, of: &Path, marks: &[i64]) {
+    if marks.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(folder);
+    let lines: Vec<String> = marks.iter().map(|mark| (mark / 10_000).to_string()).collect();
+    let _ = std::fs::write(marks_file(folder, of), lines.join("\n"));
+}
+
+/// The bookmarks set while a file was made, as times in the file.
+pub fn marks(folder: &Path, of: &Path) -> Vec<Duration> {
+    let kept = std::fs::read_to_string(marks_file(folder, of)).unwrap_or_default();
+    kept.lines().filter_map(|line| line.trim().parse().ok()).map(Duration::from_millis).collect()
+}
+
 /// Writes tightly packed RGBA pixels as a PNG or a JPEG, with Windows' own codecs.
 pub fn save_picture(path: &Path, width: u32, height: u32, rgba: &[u8], jpeg: bool) -> Result<()> {
     // Both formats take 24-bit BGR; neither would keep the alpha, which is all 255.
@@ -140,6 +171,17 @@ pub fn save_picture(path: &Path, width: u32, height: u32, rgba: &[u8], jpeg: boo
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bookmarks_are_kept_beside_the_thumbnail_and_read_back() {
+        let folder = std::env::temp_dir().join(format!("glassview-marks-test-{}", std::process::id()));
+        let film = std::path::Path::new("D:\\Videos\\Starfall\\Starfall Clip 2026-11-14 20-15-02.mp4");
+        assert_eq!(super::thumbnail_file(&folder, film), folder.join("Starfall Clip 2026-11-14 20-15-02.mp4.jpg"));
+        assert!(super::marks(&folder, film).is_empty(), "a file without bookmarks has none");
+        super::keep_marks(&folder, film, &[25_000_000, 615_000_000]);
+        assert_eq!(super::marks(&folder, film), [std::time::Duration::from_millis(2500), std::time::Duration::from_millis(61_500)]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[test]
     fn names_are_made_safe_for_files() {
         assert_eq!(super::file_name("Half-Life 2: Episode One"), "Half-Life 2 Episode One");

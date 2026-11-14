@@ -54,7 +54,7 @@ fn records_clips_and_takes_a_screenshot() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: false,
-        thumbnails: Some(folder.with_file_name("hardware-test-thumbnails")),
+        library_data: Some(folder.with_file_name("hardware-test-thumbnails")),
         system_audio: true,
         microphone: true,
         separate_audio: true,
@@ -169,7 +169,7 @@ fn child_records_until_killed() {
         folder: folder.into(),
         per_app_folders: false,
         jpeg_screenshots: false,
-        thumbnails: None,
+        library_data: None,
         system_audio: true,
         microphone: false,
         separate_audio: false,
@@ -244,7 +244,7 @@ fn a_program_gets_its_own_track() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: false,
-        thumbnails: None,
+        library_data: None,
         system_audio: true,
         microphone: false,
         separate_audio: true,
@@ -298,7 +298,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: false,
-        thumbnails: None,
+        library_data: None,
         system_audio: true,
         microphone: false,
         separate_audio: false,
@@ -313,7 +313,7 @@ fn a_long_replay_buffer_lives_on_disk() {
     println!("fps history {:?}, dropped {}, work {} ms, encode {} ms", snapshot.fps_history, snapshot.dropped, snapshot.work_ms, snapshot.encode_ms);
     assert!(snapshot.replay_on_disk, "an hour-long buffer should be on disk");
     assert!(files() >= 1, "no temporary file was written");
-    engine.send(Command::SaveClip { last: Duration::from_secs(4) });
+    engine.send(Command::SaveClip { last: Duration::from_millis(2500) });
     let mut events = Vec::new();
     for _ in 0..50 {
         events.extend(engine.events());
@@ -347,7 +347,7 @@ fn a_pause_is_left_out_of_the_recording() {
         folder: folder.clone(),
         per_app_folders: false,
         jpeg_screenshots: true,
-        thumbnails: None,
+        library_data: None,
         system_audio: true,
         microphone: false,
         separate_audio: false,
@@ -381,4 +381,149 @@ fn a_pause_is_left_out_of_the_recording() {
     // The screenshot was asked for as a JPEG.
     let picture = files.iter().find(|p| p.extension().is_some_and(|e| e == "jpg")).expect("no JPEG screenshot");
     assert_eq!(&std::fs::read(picture).unwrap()[..3], &[0xFF, 0xD8, 0xFF], "not a JPEG file");
+}
+/// Bookmarks set while recording are kept with the file at the right moments, a
+/// clip carries the ones it reaches back to, and a trimmed copy is the part
+/// asked for: it starts on the keyframe before the start, keeps every track,
+/// and its pictures can be looked at one by one.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-trim");
+    let beside = folder.with_file_name("hardware-test-trim-data");
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&beside);
+    let settings = Settings {
+        source: 0,
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        replay: Some(Duration::from_secs(30)),
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: Some(beside.clone()),
+        system_audio: true,
+        microphone: true,
+        separate_audio: true,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(2));
+    engine.send(Command::Bookmark);
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::Bookmark);
+    std::thread::sleep(Duration::from_secs(2));
+    engine.send(Command::SaveClip { last: Duration::from_millis(2500) });
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_secs(2));
+    let events = engine.events();
+    drop(engine);
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::Bookmarked)).count(), 2, "{events:?}");
+    let saved = |clip: bool| events.iter().find_map(|event| match event {
+        Event::ClipSaved(path) if clip => Some(path.clone()),
+        Event::RecordingSaved(path) if !clip => Some(path.clone()),
+        _ => None,
+    });
+    let (recording, clip) = (saved(false).expect("no recording"), saved(true).expect("no clip"));
+
+    // The recording starts on a keyframe up to 2 s before Record, so its marks
+    // fall 2 to 4 s and 5 to 7 s in.
+    let marks = glassview_engine::marks(&beside, &recording);
+    println!("recording marks: {marks:?}");
+    assert_eq!(marks.len(), 2);
+    assert!((1.8..4.3).contains(&marks[0].as_secs_f32()) && (4.8..7.3).contains(&marks[1].as_secs_f32()), "{marks:?}");
+    assert!((2.8..3.2).contains(&(marks[1] - marks[0]).as_secs_f32()), "the marks were set 3 s apart: {marks:?}");
+    // The clip of the last 2.5 s starts on a keyframe up to 2 s earlier: after the
+    // first mark, set 5 s before it, and before the second, set 2 s before it.
+    let clip_marks = glassview_engine::marks(&beside, &clip);
+    println!("clip marks: {clip_marks:?}");
+    assert_eq!(clip_marks.len(), 1);
+    assert!((0.0..2.6).contains(&clip_marks[0].as_secs_f32()), "{clip_marks:?}");
+
+    // Trim both kinds of file: the recording is fragmented, the clip is not.
+    let whole = glassview_engine::probe(&recording).unwrap();
+    for (source, from, to) in [(&recording, 2.5, 5.0), (&clip, 1.0, 3.0f32)] {
+        let cut = source.with_file_name(format!("{} trim.mp4", source.file_stem().unwrap().to_string_lossy()));
+        glassview_engine::trim(source, Duration::from_secs_f32(from), Duration::from_secs_f32(to), &cut).expect("the copy failed");
+        let part = glassview_engine::probe(&cut).expect("the copy cannot be read back");
+        println!("trimmed {from} to {to} s: {part:?}");
+        // From the keyframe at or before `from` (they are 2 s apart) to `to`.
+        let length = part.length.as_secs_f32();
+        assert!(length >= to - from - 0.1 && length <= to - from + 2.2, "{part:?}");
+        assert_eq!((part.size, part.audio_tracks, &part.codec), (whole.size, whole.audio_tracks, &whole.codec));
+        assert!(readable_frames(&cut).unwrap() as f32 >= (to - from) * 55.0);
+
+        // Windows decodes H.264 everywhere; HEVC only with an extra codec.
+        match glassview_engine::Viewer::open(&cut) {
+            Some(mut viewer) => {
+                for at in [1.0, 1.5, 0.2] {
+                    let (width, height, rgba) = viewer.frame(Duration::from_secs_f32(at)).expect("no picture");
+                    assert_eq!((width, height, rgba.len()), (1280, 720, 1280 * 720 * 4));
+                    assert!(rgba.chunks_exact(4).any(|pixel| pixel[..3] != rgba[..3]), "the picture at {at} s is one flat colour");
+                }
+                assert!(viewer.frame(part.length).is_some(), "at the very end, the last picture should stand");
+            }
+            None => assert_eq!(codec(), Codec::Hevc, "an H.264 file could not be opened for viewing"),
+        }
+    }
+    assert!(glassview_engine::trim(&recording, Duration::from_secs(50), Duration::from_secs(60), &folder.join("nothing.mp4")).is_err(), "a part past the end is no file");
+    assert!(!folder.join("nothing.mp4").exists());
+}
+/// A look at how steady capture is on this PC right now: every time capture
+/// stops with a reason, and every time instant replay starts afresh (which is
+/// what a reopened capture does), over twenty seconds. It asserts nothing, and
+/// only runs when asked for by name: set `GLASSVIEW_WATCH=1`.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn watch_capture_for_twenty_seconds() {
+    if std::env::var_os("GLASSVIEW_WATCH").is_none() {
+        return;
+    }
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-watch");
+    let settings = Settings {
+        source: std::env::var("GLASSVIEW_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        replay: Some(Duration::from_secs(60)),
+        folder,
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    let started = Instant::now();
+    let (mut problem, mut kept, mut restarts, mut stops) = (None, Duration::ZERO, 0, 0);
+    while started.elapsed() < Duration::from_secs(20) {
+        let state = engine.snapshot();
+        if state.problem != problem {
+            println!("{:6.2} s: problem {:?}", started.elapsed().as_secs_f32(), state.problem);
+            stops += state.problem.is_some() as u32;
+            problem = state.problem.clone();
+        }
+        let now = state.replay.map_or(Duration::ZERO, |(kept, _)| kept);
+        if now + Duration::from_millis(500) < kept {
+            println!("{:6.2} s: instant replay started afresh (it held {kept:?})", started.elapsed().as_secs_f32());
+            restarts += 1;
+        }
+        kept = now;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let state = engine.snapshot();
+    println!("after 20 s: {stops} stops, {restarts} restarts, replay holds {:?}, {} dropped, {:.1} fps", state.replay.map(|(kept, _)| kept), state.dropped, state.encoded_fps);
 }

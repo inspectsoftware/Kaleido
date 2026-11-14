@@ -14,7 +14,7 @@ use windows::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
         System::LibraryLoader::GetModuleHandleW,
         UI::{
-            Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, VK_F1, VK_F2, VK_F8, VK_F9, VK_F10},
+            Input::KeyboardAndMouse::{MOD_ALT, MOD_NOREPEAT, RegisterHotKey, VK_F1, VK_F2, VK_F3, VK_F8, VK_F9, VK_F10},
             Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW},
             WindowsAndMessaging::*,
         },
@@ -75,7 +75,7 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 }
 
 /// The hotkeys are fixed for now: Alt+F10 clip, Alt+F9 record, Alt+F8 pause,
-/// Alt+F1 screenshot, Alt+F2 screenshot of the window in front.
+/// Alt+F1 screenshot, Alt+F2 screenshot of the window in front, Alt+F3 bookmark.
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -92,7 +92,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
 
         // Hotkeys registered without a window arrive in this thread's message queue.
-        for (id, key, name) in [(1, VK_F10, "F10"), (2, VK_F9, "F9"), (3, VK_F1, "F1"), (4, VK_F8, "F8"), (5, VK_F2, "F2")] {
+        for (id, key, name) in [(1, VK_F10, "F10"), (2, VK_F9, "F9"), (3, VK_F1, "F1"), (4, VK_F8, "F8"), (5, VK_F2, "F2"), (6, VK_F3, "F3")] {
             if RegisterHotKey(None, id, MOD_ALT | MOD_NOREPEAT, key.0 as u32).is_err() {
                 shared.events.lock().unwrap().push(Event::Failed(format!("Alt + {name} is in use by another program, so that hotkey is off")));
             }
@@ -104,6 +104,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             3 => engine.send(Command::Screenshot { window: false }),
             4 => engine.send(Command::Pause(!engine.snapshot().paused)),
             5 => engine.send(Command::Screenshot { window: true }),
+            6 => engine.send(Command::Bookmark),
             _ => {}
         };
         while !shared.stop.load(Relaxed) {
@@ -134,7 +135,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             }
             let events = engine.events();
             if !events.is_empty() {
-                if shared.sound.load(Relaxed) && events.iter().any(|e| matches!(e, Event::ClipSaved(_))) {
+                if shared.sound.load(Relaxed) && events.iter().any(|e| matches!(e, Event::ClipSaved(_) | Event::Bookmarked)) {
                     crate::win::beep();
                 }
                 shared.events.lock().unwrap().extend(events);

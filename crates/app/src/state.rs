@@ -24,8 +24,41 @@ pub enum Action {
     Reveal(PathBuf),
     /// Move a file to the Recycle Bin.
     Delete(PathBuf),
-    /// Read what a file holds, or its thumbnail, off the window's thread.
-    Look { path: PathBuf, thumbnail: bool },
+    /// Mark this moment in the recording and in instant replay.
+    Bookmark,
+    /// Work for the thread that reads saved files.
+    Ask(Ask),
+}
+
+/// What the thread that reads saved files can be asked.
+pub enum Ask {
+    /// What the file holds, and its bookmarks.
+    Info(PathBuf),
+    Thumbnail(PathBuf),
+    /// The picture a video shows at a moment, for the trim view.
+    Frame(PathBuf, Duration),
+    /// Save the part of a video between two moments as a new file beside it.
+    Trim(PathBuf, Duration, Duration),
+    /// The trim view has closed: let go of its file.
+    Close,
+}
+
+/// A video open in the trim view. Times are seconds into the video.
+pub struct Trim {
+    pub path: PathBuf,
+    pub length: f32,
+    /// The part picked.
+    pub from: f32,
+    pub to: f32,
+    /// The moment the picture shows, and the one last asked for.
+    pub at: f32,
+    pub asked: f32,
+    pub frame: Option<TextureHandle>,
+    /// False once it is known that Windows cannot decode this video.
+    pub viewable: bool,
+    pub marks: Vec<f32>,
+    /// The copy is being written.
+    pub saving: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -53,11 +86,10 @@ impl Item {
     /// The name without Glassview's time stamp: "Starfall Clip", or "Recording"
     /// for a recording of the desktop, whose name is nothing but the stamp.
     pub fn title(&self) -> String {
-        match stamp(&self.name).map(|at| self.name[..at].trim()) {
-            None => self.name.clone(),
-            Some("") => "Recording".to_owned(),
-            Some(front) => front.to_owned(),
-        }
+        let Some(at) = stamp(&self.name) else { return self.name.clone() };
+        let front = self.name[..at].trim();
+        // What follows the stamp says which of several it is: "(2)", "trim".
+        format!("{} {}", if front.is_empty() { "Recording" } else { front }, self.name[at + STAMP.len()..].trim()).trim().to_owned()
     }
 
     /// Everything the search box looks through, in small letters: the name, the
@@ -83,6 +115,8 @@ pub struct Detail {
     pub stamp: (SystemTime, u64),
     /// `None` until it is read, and for a file Windows cannot open.
     pub info: Option<Info>,
+    /// The bookmarks set while it was made, in seconds into the file.
+    pub marks: Vec<f32>,
     pub thumb: Option<TextureHandle>,
     pub thumb_asked: bool,
     /// When the window last showed its thumbnail, in `State::t` seconds.
@@ -125,7 +159,8 @@ pub struct State {
     pub selected: Option<PathBuf>,
     pub favorites: BTreeSet<PathBuf>,
     pub details: HashMap<PathBuf, Detail>,
-    /// Where the engine keeps its own thumbnails. `None`, as in tests: none are made.
+    pub trim: Option<Trim>,
+    /// Where the engine keeps each file's thumbnail and bookmarks. `None`, as in tests: it keeps none.
     pub thumbs: Option<PathBuf>,
     /// Bytes free on the drive the output folder is on.
     pub free: Option<u64>,
@@ -160,6 +195,7 @@ impl State {
             selected: None,
             favorites: BTreeSet::new(),
             details: HashMap::new(),
+            trim: None,
             thumbs: None,
             free: None,
             preview: None,
@@ -235,7 +271,7 @@ impl State {
             folder: self.folder.clone(),
             per_app_folders: self.get("out.games") == 1,
             jpeg_screenshots: self.get("shot.format") == 1,
-            thumbnails: self.thumbs.clone(),
+            library_data: self.thumbs.clone(),
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
             separate_audio: self.get("audio.tracks") == 1,
@@ -278,6 +314,10 @@ impl State {
         if self.selected.as_ref().is_some_and(|path| !stamps.contains_key(path.as_path())) {
             self.selected = None;
         }
+        // The video in the trim view changed or went: what the view shows is stale.
+        if self.trim.as_ref().is_some_and(|trim| !self.details.contains_key(&trim.path)) {
+            self.end_trim();
+        }
         // Thumbnails are kept only while they are on screen.
         let now = self.t;
         self.details.values_mut().filter(|detail| now - detail.seen > 10.0).for_each(|detail| (detail.thumb, detail.thumb_asked) = (None, false));
@@ -290,8 +330,8 @@ impl State {
         for item in &self.items {
             let settled = item.modified.elapsed().is_ok_and(|age| age > Duration::from_secs(3));
             if settled && !self.details.contains_key(&item.path) {
-                self.details.insert(item.path.clone(), Detail { stamp: (item.modified, item.bytes), info: None, thumb: None, thumb_asked: false, seen: 0.0 });
-                self.actions.push(Action::Look { path: item.path.clone(), thumbnail: false });
+                self.details.insert(item.path.clone(), Detail { stamp: (item.modified, item.bytes), info: None, marks: Vec::new(), thumb: None, thumb_asked: false, seen: 0.0 });
+                self.actions.push(Action::Ask(Ask::Info(item.path.clone())));
             }
         }
     }
@@ -302,7 +342,7 @@ impl State {
         let detail = self.details.get_mut(path)?;
         detail.seen = self.t;
         if detail.thumb.is_none() && !std::mem::replace(&mut detail.thumb_asked, true) {
-            self.actions.push(Action::Look { path: path.to_owned(), thumbnail: true });
+            self.actions.push(Action::Ask(Ask::Thumbnail(path.to_owned())));
         }
         detail.thumb.clone()
     }
@@ -312,18 +352,33 @@ impl State {
     pub fn forget(&mut self, path: &Path) {
         self.changed |= self.favorites.remove(path);
         if let Some(thumbs) = &self.thumbs {
-            let _ = std::fs::remove_file(glassview_engine::thumbnail_file(thumbs, path));
+            glassview_engine::forget(thumbs, path);
         }
     }
 
-    /// Deletes the thumbnails of files that are no longer in the library: the
-    /// ones deleted in Explorer. Does nothing while the library is empty, which
-    /// may only mean its drive is not plugged in.
+    /// Opens a video in the trim view, with the whole of it picked. Its length
+    /// must be known, and worth cutting.
+    pub fn start_trim(&mut self, path: &Path) {
+        let Some(detail) = self.details.get(path) else { return };
+        let Some(length) = detail.info.as_ref().map(|info| info.length.as_secs_f32()).filter(|&length| length >= 1.0) else { return };
+        self.trim = Some(Trim { path: path.to_owned(), length, from: 0.0, to: length, at: 0.0, asked: -1.0, frame: None, viewable: true, marks: detail.marks.clone(), saving: false });
+    }
+
+    pub fn end_trim(&mut self) {
+        if self.trim.take().is_some() {
+            self.actions.push(Action::Ask(Ask::Close));
+        }
+    }
+
+    /// Deletes the thumbnails and bookmarks of files that are no longer in the
+    /// library: the ones deleted in Explorer. Does nothing while the library is
+    /// empty, which may only mean its drive is not plugged in.
     pub fn prune_thumbnails(&self) {
         let Some(thumbs) = self.thumbs.as_ref().filter(|_| !self.items.is_empty()) else { return };
-        let wanted: std::collections::HashSet<PathBuf> = self.items.iter().map(|item| glassview_engine::thumbnail_file(thumbs, &item.path)).collect();
+        let wanted: std::collections::HashSet<&std::ffi::OsStr> = self.items.iter().filter_map(|item| item.path.file_name()).collect();
         for kept in std::fs::read_dir(thumbs).into_iter().flatten().flatten().map(|entry| entry.path()) {
-            if kept.extension().is_some_and(|ending| ending == "jpg") && !wanted.contains(&kept) {
+            // "name.mp4.jpg" and "name.mp4.marks" belong to "name.mp4".
+            if kept.file_stem().is_some_and(|of| !wanted.contains(of)) {
                 let _ = std::fs::remove_file(kept);
             }
         }
@@ -459,9 +514,12 @@ fn programs(list: &str) -> Vec<String> {
 pub fn stamped(name: &str) -> bool {
     stamp(name).is_some()
 }
+/// The shape of the time stamp in a file name: a digit for each `d`.
+const STAMP: &str = "dddd-dd-dd dd-dd-dd";
+
 /// Where in a name the time stamp starts.
 fn stamp(name: &str) -> Option<usize> {
-    let shape = "dddd-dd-dd dd-dd-dd".as_bytes();
+    let shape = STAMP.as_bytes();
     name.as_bytes().windows(shape.len()).position(|part| part.iter().zip(shape).all(|(have, want)| if *want == b'd' { have.is_ascii_digit() } else { have == want }))
 }
 
@@ -556,6 +614,9 @@ mod tests {
             titles
         };
         assert_eq!(titles(&state), ["My holiday film", "Screenshot", "Starfall", "Starfall Clip"]);
+        let named = |name: &str| Item { name: name.into(), ..state.items[0].clone() }.title();
+        assert_eq!(named("2026-11-14 15-00-10"), "Recording");
+        assert_eq!(named("Starfall Clip 2026-11-14 15-00-10 trim (2)"), "Starfall Clip trim (2)");
 
         // Words: every one must be found, in the name, the program, the day or the kind.
         state.search = "STARFALL clip".into();
@@ -572,7 +633,7 @@ mod tests {
         assert!(state.actions.is_empty());
         let clip = state.items.iter().find(|item| item.kind == FileKind::Clip).unwrap().clone();
         let read = Info { length: Duration::from_secs(20), size: (2560, 1440), fps: 60.0, codec: "HEVC".into(), audio_tracks: 1 };
-        state.details.insert(clip.path.clone(), Detail { stamp: (clip.modified, clip.bytes), info: Some(read), thumb: None, thumb_asked: false, seen: 0.0 });
+        state.details.insert(clip.path.clone(), Detail { stamp: (clip.modified, clip.bytes), info: Some(read), marks: vec![4.0], thumb: None, thumb_asked: false, seen: 0.0 });
         assert_eq!(titles(&state), ["Starfall Clip"]);
         state.search = "60 fps".into();
         assert_eq!(titles(&state), ["Starfall Clip"]);
@@ -590,10 +651,19 @@ mod tests {
         state.length = 3;
         assert!(titles(&state).is_empty());
 
+        // The trim view opens on a video whose length is known, all of it picked.
+        state.start_trim(&state.items[0].path.clone());
+        assert!(state.trim.is_none(), "a file not read yet cannot be trimmed");
+        state.start_trim(&clip.path);
+        let trim = state.trim.as_ref().unwrap();
+        assert_eq!((trim.from, trim.to, trim.marks.as_slice()), (0.0, 20.0, [4.0].as_slice()));
+
         // A file that changes is read again; one that goes is forgotten.
         std::fs::write(&clip.path, b"longer now").unwrap();
+        state.actions.clear();
         state.scan();
         assert!(state.details.is_empty());
+        assert!(state.trim.is_none() && matches!(state.actions[..], [Action::Ask(Ask::Close)]), "the trim view closes when its file changes");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

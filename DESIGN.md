@@ -85,6 +85,7 @@ holds up capture.
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
 | Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. |
+| Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
 
 Not built: the `Devices` seam with fake capture and a fake encoder. There is one real
@@ -127,7 +128,14 @@ are lines in the settings file.
 - The search box matches every word against the name, the program's folder, the
   day, the kind, and what the file holds ("1080p", "60 fps", "hevc").
 
-Not built: trimming, tags, playing inside the window, batch export.
+- The trim view takes the cards' place: the video's picture at the moment picked,
+  and a track with the part to keep and the file's bookmarks. The reader thread
+  keeps one `Viewer` open for it and answers only the newest moment asked for.
+- Bookmarks (`Command::Bookmark`) are kept by the engine beside the thumbnail,
+  as times in the file: with the running recording, and with each clip that
+  reaches back to them.
+
+Not built: tags, playing with sound inside the window, batch export.
 
 ## Testing
 
@@ -179,6 +187,11 @@ Not built: trimming, tags, playing inside the window, batch export.
   AV1 yet, so it is not offered.
 - A recording's pieces reach the file through Windows' cache. A crash of Glassview
   loses at most the last second; a power cut can lose the few seconds not yet on disk.
+- A trimmed copy does not carry the original's bookmarks, and its thumbnail is the
+  original's.
+- The trim view decodes on the CPU, and going backwards decodes from the keyframe
+  before: fine for looking, too slow to play. Without a decoder for the codec
+  (HEVC on most PCs) it shows no picture, and trimming still works.
 - The frame rate the library shows is the file's average: a clip with a stall in it
   reads lower than it was recorded at.
 - The first frame after capture starts can be followed by a third of a second

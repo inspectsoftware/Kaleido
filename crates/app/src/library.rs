@@ -1,42 +1,91 @@
 //! The library: every saved file as a card with its thumbnail, a search box and
-//! two filters above them, and the picked file's details on the right.
+//! two filters above them, and the picked file's details on the right. A video
+//! can be opened in the trim view, which takes the cards' place.
 use crate::{
     kit::*,
-    state::{Action, FileKind, Item, State},
+    state::{Action, Ask, FileKind, Item, State},
     win,
 };
 use eframe::egui::*;
-use glassview_engine::Info;
+use glassview_engine::{Info, Viewer};
 use std::{
-    path::PathBuf,
+    collections::VecDeque,
+    path::{Path, PathBuf},
     sync::mpsc::{Receiver, Sender, channel},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
+
+/// A picture: width, height and RGBA pixels.
+type Picture = (usize, usize, Vec<u8>);
 
 /// What the reader thread got out of a file.
 pub enum Found {
-    Info(Option<Info>),
-    /// Width, height and RGBA pixels.
-    Thumbnail(Option<(usize, usize, Vec<u8>)>),
+    /// What it holds, and its bookmarks.
+    Info(Option<Info>, Vec<Duration>),
+    Thumbnail(Option<Picture>),
+    /// The picture a video shows at the moment asked for. `None`: Windows cannot decode it.
+    Frame(Option<Picture>),
+    /// The trimmed copy, or why there is none, in words for the user.
+    Trimmed(Result<PathBuf, String>),
 }
 
-/// Asks go in as a file and whether its thumbnail is wanted (or else what it
-/// holds); answers come out.
-pub type Reader = (Sender<(PathBuf, bool)>, Receiver<(PathBuf, Found)>);
+/// Asks go in; what was found comes out, with the file it is about.
+pub type Reader = (Sender<Ask>, Receiver<(PathBuf, Found)>);
 
 /// Starts the thread that reads files, so that a slow disk or a large file never
-/// holds up the window. It ends when the sender is dropped. A thumbnail is the
-/// one the engine kept in `thumbs` when it made the file, or else Windows' own.
-pub fn reader(thumbs: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Reader {
-    let (ask, asked) = channel::<(PathBuf, bool)>();
+/// holds up the window. It ends when the sender is dropped. `beside` is where the
+/// engine keeps each file's own thumbnail and bookmarks.
+pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Reader {
+    let (ask, asked) = channel::<Ask>();
     let (tell, told) = channel();
     std::thread::spawn(move || {
-        for (path, thumbnail) in asked {
-            let found = if thumbnail {
-                let own = thumbs.as_ref().map(|thumbs| glassview_engine::thumbnail_file(thumbs, &path)).filter(|own| own.exists());
-                Found::Thumbnail(own.and_then(|own| win::thumbnail(&own, 384, 216)).or_else(|| win::thumbnail(&path, 384, 216)))
-            } else {
-                Found::Info(glassview_engine::probe(&path))
+        // The video open in the trim view.
+        let mut viewer: Option<(PathBuf, Viewer)> = None;
+        let mut waiting = VecDeque::new();
+        loop {
+            if waiting.is_empty() {
+                match asked.recv() {
+                    Ok(ask) => waiting.push_back(ask),
+                    Err(_) => break,
+                }
+            }
+            waiting.extend(asked.try_iter());
+            let Some(ask) = waiting.pop_front() else { continue };
+            // Of several pictures asked for while the user drags, only the newest is still wanted.
+            if matches!(ask, Ask::Frame(..)) && waiting.iter().any(|later| matches!(later, Ask::Frame(..))) {
+                continue;
+            }
+            let (path, found) = match ask {
+                Ask::Info(path) => {
+                    let marks = beside.as_ref().map_or(Vec::new(), |beside| glassview_engine::marks(beside, &path));
+                    (path.clone(), Found::Info(glassview_engine::probe(&path), marks))
+                }
+                // The engine's own thumbnail if it kept one, else Windows'.
+                Ask::Thumbnail(path) => {
+                    let own = beside.as_ref().map(|beside| glassview_engine::thumbnail_file(beside, &path)).filter(|own| own.exists());
+                    let picture = own.and_then(|own| win::thumbnail(&own, 384, 216)).or_else(|| win::thumbnail(&path, 384, 216));
+                    (path, Found::Thumbnail(picture))
+                }
+                Ask::Frame(path, at) => {
+                    if viewer.as_ref().is_none_or(|(open, _)| *open != path) {
+                        viewer = Viewer::open(&path).map(|viewer| (path.clone(), viewer));
+                    }
+                    let picture = viewer.as_mut().and_then(|(_, viewer)| viewer.frame(at));
+                    (path, Found::Frame(picture))
+                }
+                Ask::Trim(path, from, to) => {
+                    let copy = unused(&path);
+                    let done = glassview_engine::trim(&path, from, to, &copy).map_err(|e| format!("The trimmed copy could not be saved: {}", e.message()));
+                    // The copy looks like the original until it has a thumbnail of its own.
+                    if let (Ok(()), Some(beside)) = (&done, &beside) {
+                        let _ = std::fs::copy(glassview_engine::thumbnail_file(beside, &path), glassview_engine::thumbnail_file(beside, &copy));
+                    }
+                    (path, Found::Trimmed(done.map(|()| copy)))
+                }
+                Ask::Close => {
+                    viewer = None;
+                    continue;
+                }
             };
             if tell.send((path, found)).is_err() {
                 break;
@@ -47,30 +96,152 @@ pub fn reader(thumbs: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
     (ask, told)
 }
 
+/// A name for a trimmed copy of `source`, beside it, that no file has yet.
+fn unused(source: &Path) -> PathBuf {
+    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+    let names = (1..).map(|n| if n == 1 { format!("{stem} trim.mp4") } else { format!("{stem} trim ({n}).mp4") });
+    names.map(|name| source.with_file_name(name)).find(|path| !path.exists()).unwrap()
+}
+
 /// Puts what the reader has found into the state the window draws.
 pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
+    let texture = |name: &str, (width, height, rgba): Picture| ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([width, height], &rgba), TextureOptions::LINEAR);
     for (path, found) in reader.1.try_iter() {
-        // A file that changed or went while it was being read: the answer is stale.
-        let Some(detail) = s.details.get_mut(&path) else { continue };
         match found {
-            Found::Info(info) => detail.info = info,
-            Found::Thumbnail(Some((width, height, rgba))) => {
-                let picture = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
-                detail.thumb = Some(ctx.load_texture("thumbnail", picture, TextureOptions::LINEAR));
+            // For a file that changed or went while it was being read, the answer is stale.
+            Found::Info(info, marks) => {
+                if let Some(detail) = s.details.get_mut(&path) {
+                    (detail.info, detail.marks) = (info, marks.iter().map(Duration::as_secs_f32).collect());
+                }
             }
-            Found::Thumbnail(None) => {}
+            Found::Thumbnail(picture) => {
+                if let (Some(detail), Some(picture)) = (s.details.get_mut(&path), picture) {
+                    detail.thumb = Some(texture("thumbnail", picture));
+                }
+            }
+            Found::Frame(picture) => {
+                let Some(trim) = s.trim.as_mut().filter(|trim| trim.path == path) else { continue };
+                match picture {
+                    Some(picture) => trim.frame = Some(texture("frame", picture)),
+                    // No picture at the first try: Windows cannot decode this video.
+                    None => trim.viewable = trim.frame.is_some(),
+                }
+            }
+            Found::Trimmed(Ok(copy)) => {
+                s.say("Trimmed copy saved", false);
+                s.end_trim();
+                s.scan();
+                s.selected = Some(copy);
+            }
+            Found::Trimmed(Err(why)) => {
+                s.say(why, true);
+                if let Some(trim) = &mut s.trim {
+                    trim.saving = false;
+                }
+            }
         }
     }
 }
 
 pub fn show(ui: &mut Ui, main: Rect, side: Rect, s: &mut State) {
     s.read_new();
-    let bar = Rect::from_min_size(main.min, vec2(main.width(), 34.0));
-    toolbar(ui, bar, s);
-    cards(ui, Rect::from_min_max(pos2(main.left(), bar.bottom() + GAP), main.max), s);
+    if s.trim.is_some() {
+        trim_view(ui, main, s);
+    } else {
+        let bar = Rect::from_min_size(main.min, vec2(main.width(), 34.0));
+        toolbar(ui, bar, s);
+        cards(ui, Rect::from_min_max(pos2(main.left(), bar.bottom() + GAP), main.max), s);
+    }
     details(ui, side, s);
 }
 
+/// A time in a video, to a tenth of a second: "1:02.5".
+fn clock(seconds: f32) -> String {
+    let tenths = (seconds * 10.0).round() as u32;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+/// One video, large, and under it a track on which the part to keep is picked.
+/// Drag either end of the red part; click or drag elsewhere to look around.
+fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
+    let Some(mut trim) = s.trim.take() else { return };
+    card(ui, r, PANEL);
+    let inner = r.shrink(10.0);
+    // Said plainly under everything, because it is not what the handles suggest.
+    let note = "The copy starts on the keyframe at or before From, up to 2 s earlier. Nothing is encoded again, and the original stays.";
+    ui.painter().text(pos2(inner.left() + 10.0, inner.bottom() - 8.0), Align2::LEFT_CENTER, elide(ui, note, f(12.0), inner.width() - 20.0), f(12.0), FAINT);
+    let controls = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 56.0), pos2(inner.right(), inner.bottom() - 22.0));
+    let track = Rect::from_min_max(pos2(inner.left() + 10.0, controls.top() - 42.0), pos2(inner.right() - 10.0, controls.top() - 8.0));
+    let view = Rect::from_min_max(inner.min, pos2(inner.right(), track.top() - 4.0));
+    let p = ui.painter();
+    p.rect_filled(view, R - 2.0, Color32::BLACK);
+    match (&trim.frame, trim.viewable) {
+        (Some(texture), _) => drop(picture(ui, view.shrink(1.0), texture)),
+        (None, true) => drop(p.text(view.center(), Align2::CENTER_CENTER, "Reading the video", f(13.5), FAINT)),
+        (None, false) => {
+            let why = "Windows has no decoder for this video on this PC, so there is no picture to show. The part between the two ends is still copied exactly.";
+            let text = p.layout(why.to_owned(), f(13.5), DIM, (view.width() * 0.6).min(460.0));
+            p.galley(view.center() - text.size() / 2.0, text, DIM);
+        }
+    }
+
+    // The shortest part that can be kept.
+    let least = 0.5f32.min(trim.length);
+    let x = |time: f32| lerp(track.left()..=track.right(), (time / trim.length).clamp(0.0, 1.0));
+    let (from_x, to_x) = (x(trim.from), x(trim.to));
+    let id = ui.scope_id().with("trim-track");
+    let resp = ui.interact(track.expand2(vec2(10.0, 0.0)), id, Sense::click_and_drag());
+    // What a drag holds: an end of the part if it started within reach of one, else the moment shown.
+    if resp.drag_started() {
+        let origin = ui.input(|i| i.pointer.press_origin()).map_or(0.0, |at| at.x);
+        let ends = [(1u8, (from_x - origin).abs()), (2, (to_x - origin).abs())];
+        let held = ends.into_iter().filter(|(_, away)| *away <= 10.0).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(end, _)| end);
+        ui.data_mut(|data| data.insert_temp(id, held));
+    }
+    if let Some(pointer) = resp.interact_pointer_pos() {
+        let time = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) * trim.length;
+        match if resp.dragged() { ui.data(|data| data.get_temp::<u8>(id)).unwrap_or(0) } else { 0 } {
+            1 => (trim.from, trim.at) = (time.min(trim.to - least), time.min(trim.to - least)),
+            2 => (trim.to, trim.at) = (time.max(trim.from + least), time.max(trim.from + least)),
+            _ => trim.at = time,
+        }
+    }
+    let x = |time: f32| lerp(track.left()..=track.right(), (time / trim.length).clamp(0.0, 1.0));
+    let y = track.center().y;
+    p.hline(track.x_range(), y, Stroke::new(2.0, SUNK));
+    p.hline(x(trim.from)..=x(trim.to), y, Stroke::new(2.0, ACCENT));
+    for &mark in &trim.marks {
+        p.vline(x(mark), (y - 12.0)..=(y - 5.0), Stroke::new(1.5, TEXT));
+    }
+    for end in [trim.from, trim.to] {
+        p.rect_filled(Rect::from_center_size(pos2(x(end), y), vec2(4.0, 20.0)), 1.0, TEXT);
+    }
+    p.circle_filled(pos2(x(trim.at), y), 5.5, Color32::BLACK);
+    p.circle_filled(pos2(x(trim.at), y), 4.0, TEXT);
+
+    let mut row = Row(controls);
+    let save = if trim.saving { "Saving" } else { "Save trimmed copy" };
+    if button(ui, row.right(button_w(ui, ico::CUT, save, false)), "trim-save", ico::CUT, save, false, Kind::Plain).clicked() && !trim.saving {
+        trim.saving = true;
+        s.actions.push(Action::Ask(Ask::Trim(trim.path.clone(), Duration::from_secs_f32(trim.from), Duration::from_secs_f32(trim.to))));
+    }
+    let cancel = button(ui, row.right(button_w(ui, "", "Cancel", false)), "trim-cancel", "", "Cancel", false, Kind::Ghost).clicked();
+    let mut left = row.0.left() + 10.0;
+    for (label, time) in [("From", trim.from), ("To", trim.to), ("Keeps", trim.to - trim.from)] {
+        p.text(pos2(left, controls.center().y), Align2::LEFT_CENTER, label, f(12.0), DIM);
+        left += text_w(ui, label, f(12.0)) + 8.0;
+        left = digits(ui, pos2(left, controls.center().y), Align2::LEFT_CENTER, &clock(time), 2.0, TEXT).right() + 18.0;
+    }
+
+    if trim.viewable && (trim.at - trim.asked).abs() > 0.004 {
+        trim.asked = trim.at;
+        s.actions.push(Action::Ask(Ask::Frame(trim.path.clone(), Duration::from_secs_f32(trim.at))));
+    }
+    s.trim = Some(trim);
+    if cancel {
+        s.end_trim();
+    }
+}
 fn toolbar(ui: &mut Ui, r: Rect, s: &mut State) {
     let mut row = Row(r);
     let lengths = ["Any length", "Under 30 s", "30 s to 5 min", "Over 5 min"];
@@ -248,6 +419,9 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
             rows.push(("Audio tracks", info.audio_tracks.to_string()));
         }
     }
+    if let Some(marks) = s.details.get(&item.path).map(|detail| detail.marks.len()).filter(|&marks| marks > 0) {
+        rows.push(("Bookmarks", marks.to_string()));
+    }
     for (key, value) in &rows {
         kv(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 22.0)), key, &elide(ui, value, mono(12.0), inner.width() - 110.0));
         y += 22.0;
@@ -258,7 +432,14 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     if button(ui, row.left(button_w(ui, ico::PLAY, play, false)), "play", ico::PLAY, play, false, Kind::Plain).clicked() {
         s.actions.push(Action::Open(item.path.clone()));
     }
-    if button(ui, row.left(button_w(ui, ico::FOLDER, "Show in folder", false)), "reveal", ico::FOLDER, "Show in folder", false, Kind::Plain).clicked() {
+    // A video whose length is known can be trimmed.
+    let detail = s.details.get(&item.path);
+    let trimmable = detail.and_then(|detail| detail.info.as_ref()).is_some_and(|info| info.length.as_secs_f32() >= 1.0) && item.kind != FileKind::Screenshot;
+    if trimmable && button(ui, row.left(button_w(ui, ico::CUT, "Trim", false)), "trim", ico::CUT, "Trim", false, Kind::Plain).clicked() {
+        s.end_trim();
+        s.start_trim(&item.path);
+    }
+    if icon_button(ui, row.right(34.0), "reveal", ico::FOLDER).on_hover_text("Show in folder").clicked() {
         s.actions.push(Action::Reveal(item.path.clone()));
     }
     if icon_button(ui, row.right(34.0), "delete", ico::DELETE).on_hover_text("Move to the Recycle Bin").clicked() {
