@@ -107,7 +107,7 @@ wait until the engine is competitive.
 
 - [~] 15 seconds to 60 minutes configurable replay duration: 30 s to 5 min, in memory
 - [~] Adjustable replay buffer quality: shares the recording quality
-- [~] Independent audio tracks: the mix, system sound and the microphone; not per application
+- [x] Independent audio tracks: the same five tracks as recordings
 - [~] Replay buffer pause/resume: on and off only
 - [~] Save the previous 30 seconds, minute, 5 minutes, etc.: the handle under the
       preview picks the length; the hotkey saves the whole buffer
@@ -133,10 +133,13 @@ on separate tracks.
 
 - [x] System audio capture
 - [x] Microphone capture
-- [ ] Application-specific audio capture
+- [~] Application-specific audio capture: each program's sound is captured on its own
+      and sorted onto tracks by program name. The lists of voice chat and music
+      programs can be changed in the settings file, not yet in the window
 - [~] Multiple simultaneous audio devices: system output plus one microphone
-- [~] Independent audio tracks: optional. Track 1 everything mixed, track 2 system
-      sound, track 3 microphone. Per-application tracks need per-application capture
+- [~] Independent audio tracks: optional. Track 1 everything mixed, 2 games and other
+      programs, 3 microphone, 4 voice chat, 5 music. A track for the game alone needs
+      game detection
 - [ ] Microphone monitoring
 - [x] Audio gain control
 - [ ] Noise suppression

@@ -17,7 +17,7 @@ mod mux;
 mod pipeline;
 pub mod replay;
 
-pub use audio::{MICROPHONE, SYSTEM};
+pub use audio::{AppTrack, MICROPHONE, SYSTEM};
 
 use std::{
     path::PathBuf,
@@ -67,10 +67,13 @@ pub struct Settings {
     /// Record what the PC plays, and the microphone.
     pub system_audio: bool,
     pub microphone: bool,
-    /// Write three audio tracks instead of one: everything mixed, then system
-    /// sound alone, then the microphone alone. Players play the first; editors
-    /// see all three.
+    /// Write several audio tracks instead of one. The first is always everything
+    /// mixed, which is what a player plays; editors see them all. With no
+    /// `app_tracks` the others are system sound alone and the microphone alone.
     pub separate_audio: bool,
+    /// With `separate_audio`: programs that get a track of their own. The tracks
+    /// are then the mix, every other program, the microphone, and one per entry.
+    pub app_tracks: Vec<AppTrack>,
     /// Volume of each as a multiplier, 1.0 for unchanged: `[SYSTEM, MICROPHONE]`.
     pub gain: [f32; 2],
     /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.
@@ -119,6 +122,10 @@ pub struct Snapshot {
     pub megabits: f32,
     /// Loudest recent sample of each input after gain, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub levels: [f32; 2],
+    /// With app tracks: the programs whose sound is being captured, and the
+    /// index in `Settings::app_tracks` of the track each goes to. `None` is
+    /// the track for every other program.
+    pub audio_apps: Vec<(String, Option<usize>)>,
     pub encoded_fps: f32,
     /// `encoded_fps` over the last minute, oldest first, two values a second.
     pub fps_history: Vec<f32>,

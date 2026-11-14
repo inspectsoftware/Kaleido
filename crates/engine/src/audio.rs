@@ -6,7 +6,7 @@ use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         mpsc::{Receiver, Sender, channel},
     },
@@ -15,10 +15,15 @@ use std::{
 };
 use windows::{
     Win32::{
+        Foundation::{CloseHandle, E_FAIL},
         Media::{Audio::*, MediaFoundation::*},
-        System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
+        System::{
+            Com::{BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, StructuredStorage::PROPVARIANT},
+            Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
+            Variant::VT_BLOB,
+        },
     },
-    core::Result,
+    core::{Interface, Result, implement},
 };
 
 /// Everything is brought to this rate and to stereo before mixing.
@@ -31,6 +36,37 @@ const PATIENCE: Duration = Duration::from_millis(60);
 pub const SYSTEM: usize = 0;
 pub const MICROPHONE: usize = 1;
 
+/// A track that holds the sound of some programs and nothing else.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AppTrack {
+    /// What the track is for, such as "Voice chat".
+    pub name: String,
+    /// Program names without ".exe", such as "discord". Case does not matter.
+    pub apps: Vec<String>,
+}
+
+/// Which audio tracks a file gets.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Layout {
+    /// One track: everything.
+    Mixed,
+    /// Three: everything, system sound alone, the microphone alone.
+    Separate,
+    /// Everything, then the programs with no track of their own, then the
+    /// microphone, then one track for each `AppTrack`.
+    Apps(Vec<AppTrack>),
+}
+
+impl Layout {
+    fn tracks(&self) -> usize {
+        match self {
+            Layout::Mixed => 1,
+            Layout::Separate => 3,
+            Layout::Apps(named) => 3 + named.len(),
+        }
+    }
+}
+
 /// Live controls and meters, shared with the capture thread.
 pub struct Mixer {
     pub enabled: [AtomicBool; 2],
@@ -38,6 +74,8 @@ pub struct Mixer {
     pub gain: [AtomicU32; 2],
     /// Loudest sample of the last moment, after gain, as the bits of an `f32`.
     pub level: [AtomicU32; 2],
+    /// The programs being captured on their own, and the app track each is in.
+    pub apps: Mutex<Vec<(String, Option<usize>)>>,
     stop: AtomicBool,
 }
 
@@ -53,13 +91,11 @@ pub struct Audio {
 
 impl Audio {
     /// `epoch` is the moment video time zero refers to, so sound and picture share
-    /// a clock. With `separate`, there are three tracks instead of one: everything
-    /// mixed (what a player plays), then system sound alone, then the microphone
-    /// alone, so an editor can rebalance or drop either.
-    pub fn start(epoch: Instant, kilobits: u32, separate: bool) -> Result<Self> {
+    /// a clock. The first track is always everything mixed: what a player plays.
+    pub fn start(epoch: Instant, kilobits: u32, layout: Layout) -> Result<Self> {
         let mut encoders = Vec::new();
         let mut kind = None;
-        for _ in 0..if separate { 3 } else { 1 } {
+        for _ in 0..layout.tracks() {
             let (encoder, format, size) = aac_encoder(kilobits)?;
             encoders.push((encoder, size));
             kind = Some(format);
@@ -68,11 +104,12 @@ impl Audio {
             enabled: [AtomicBool::new(true), AtomicBool::new(true)],
             gain: [AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())],
             level: [AtomicU32::new(0), AtomicU32::new(0)],
+            apps: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
         });
         let (sender, chunks) = channel();
         let for_thread = mixer.clone();
-        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread, sender, separate)).ok();
+        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread, sender, layout)).ok();
         Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap() })
     }
 
@@ -212,6 +249,38 @@ impl Input {
         }
     }
 
+    /// Opens the sound of one process and the processes it started, with Windows'
+    /// process loopback (Windows 10 version 2004 and later).
+    fn open_process(pid: u32) -> Result<Self> {
+        unsafe {
+            let mut target = AUDIOCLIENT_ACTIVATION_PARAMS {
+                ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+                Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                    ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
+                },
+            };
+            // The parameters travel as a blob that points at `target`. Never let
+            // the variant free it: it is not the variant's to free.
+            let mut variant = ManuallyDrop::new(PROPVARIANT::default());
+            (*variant.Anonymous.Anonymous).vt = VT_BLOB;
+            (*variant.Anonymous.Anonymous).Anonymous.blob = BLOB { cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: &mut target as *mut _ as *mut u8 };
+            let (opened, wait) = channel();
+            let handler: IActivateAudioInterfaceCompletionHandler = Opened(opened).into();
+            let operation = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &handler)?;
+            wait.recv_timeout(Duration::from_secs(2)).map_err(|_| windows::core::Error::from(E_FAIL))?;
+            let (mut status, mut made) = (windows::core::HRESULT(0), None);
+            operation.GetActivateResult(&mut status, &mut made)?;
+            status.ok()?;
+            let client: IAudioClient = made.ok_or_else(|| windows::core::Error::from(E_FAIL))?.cast()?;
+            // This kind of client has no format of its own: it gives what is asked for.
+            let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 2_000_000, 0, &format, None)?;
+            let reader = client.GetService()?;
+            client.Start()?;
+            Ok(Self { client, reader, channels: 2, float: true, bytes_per_sample: 4, step: 1.0, phase: 0.0, previous: [0.0; 2] })
+        }
+    }
+
     /// Moves what the device has into `queue` as 48 kHz stereo.
     // shortcut: rates other than 48 kHz are converted by straight-line
     // interpolation. Good enough for speech and game sound; use a filtered
@@ -309,15 +378,74 @@ impl Line {
     }
 }
 
-/// The capture thread. Every 10 ms it sends the next piece of the mixed track,
-/// stamped on the video's clock. The track never has holes: where a device gave
-/// nothing in time (nothing was playing, or it was unplugged) there is silence.
-fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>)>, separate: bool) {
+/// One program's sound, captured on its own.
+struct App {
+    pid: u32,
+    /// The program's file name without ".exe", in lower case.
+    name: String,
+    /// Which of the layout's app tracks it belongs to; `None` is "the others".
+    track: Option<usize>,
+    line: Line,
+}
+
+/// Tells `open_process` that Windows has finished opening a program's sound.
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct Opened(Sender<()>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Opened_Impl {
+    fn ActivateCompleted(&self, _operation: windows::core::Ref<IActivateAudioInterfaceAsyncOperation>) -> Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+/// The processes that have a sound stream on the default output right now,
+/// playing or paused. Glassview itself is left out.
+fn playing(devices: &IMMDeviceEnumerator) -> Vec<u32> {
+    let mut found = Vec::new();
+    unsafe {
+        let sessions = (|| devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator())();
+        let Ok(sessions) = sessions else { return found };
+        for index in 0..sessions.GetCount().unwrap_or(0) {
+            let Ok(session) = sessions.GetSession(index).and_then(|s| s.cast::<IAudioSessionControl2>()) else { continue };
+            let pid = session.GetProcessId().unwrap_or(0);
+            let live = session.GetState().is_ok_and(|state| state != AudioSessionStateExpired);
+            if live && pid != 0 && pid != std::process::id() && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+    }
+    found
+}
+
+/// A process's program name: its file name without ".exe", in lower case.
+fn program(pid: u32) -> String {
+    unsafe {
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return String::new() };
+        let (mut path, mut length) = ([0u16; 1024], 1024);
+        let named = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut length);
+        let _ = CloseHandle(process);
+        if named.is_err() {
+            return String::new();
+        }
+        let path = std::path::PathBuf::from(String::from_utf16_lossy(&path[..length as usize]));
+        path.file_stem().map_or(String::new(), |stem| stem.to_string_lossy().to_lowercase())
+    }
+}
+
+/// The capture thread. Every 10 ms it sends the next piece of every track,
+/// stamped on the video's clock. A track never has holes: where a device or a
+/// program gave nothing in time (nothing was playing, it was unplugged, it
+/// closed) there is silence.
+fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>)>, layout: Layout) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let devices: Option<IMMDeviceEnumerator> = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
     let mut lines = [Line::default(), Line::default()];
+    let mut apps: Vec<App> = Vec::new();
+    // Programs whose sound Windows would not hand over. Not asked again.
+    let mut refused: Vec<u32> = Vec::new();
     let mut fresh = VecDeque::new();
     let mut retry = Instant::now();
     let started = Instant::now();
@@ -325,17 +453,37 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
     let mut sent: u64 = 0;
     while !mixer.stop.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
-        // A device that is missing or was unplugged is tried again once a second.
+        // Once a second: retry a device that is missing or was unplugged, and
+        // see which programs have started or stopped making sound.
         if let (Some(devices), true) = (&devices, Instant::now() >= retry) {
             for (which, line) in lines.iter_mut().enumerate() {
                 if line.input.is_none() {
                     line.input = Input::open(devices, which).ok();
                 }
             }
+            if let Layout::Apps(tracks) = &layout {
+                let playing = playing(devices);
+                apps.retain(|app| playing.contains(&app.pid));
+                refused.retain(|pid| playing.contains(pid));
+                for pid in playing {
+                    if apps.iter().any(|app| app.pid == pid) || refused.contains(&pid) {
+                        continue;
+                    }
+                    match Input::open_process(pid) {
+                        Ok(input) => {
+                            let name = program(pid);
+                            let track = tracks.iter().position(|track| track.apps.iter().any(|app| app.eq_ignore_ascii_case(&name)));
+                            apps.push(App { pid, name, track, line: Line { input: Some(input), ..Default::default() } });
+                        }
+                        Err(_) => refused.push(pid),
+                    }
+                }
+                *mixer.apps.lock().unwrap() = apps.iter().map(|app| (app.name.clone(), app.track)).collect();
+            }
             retry = Instant::now() + Duration::from_secs(1);
         }
         let now = (started.elapsed().as_secs_f64() * RATE as f64) as u64;
-        for line in &mut lines {
+        for line in lines.iter_mut().chain(apps.iter_mut().map(|app| &mut app.line)) {
             if line.input.as_mut().is_some_and(|input| input.read(&mut fresh).is_err()) {
                 line.input = None;
             }
@@ -364,9 +512,34 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
         }
         let pcm = |frames: &mut dyn Iterator<Item = [f32; 2]>| -> Vec<i16> { frames.flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect() };
         let mut tracks = vec![pcm(&mut heard[SYSTEM].iter().zip(&heard[MICROPHONE]).map(|(a, b)| [a[0] + b[0], a[1] + b[1]]))];
-        if separate {
-            tracks.push(pcm(&mut heard[SYSTEM].iter().copied()));
-            tracks.push(pcm(&mut heard[MICROPHONE].iter().copied()));
+        match &layout {
+            Layout::Mixed => {}
+            Layout::Separate => {
+                tracks.push(pcm(&mut heard[SYSTEM].iter().copied()));
+                tracks.push(pcm(&mut heard[MICROPHONE].iter().copied()));
+            }
+            Layout::Apps(named) => {
+                // Group 0 is every program without a track of its own.
+                let on = mixer.enabled[SYSTEM].load(Relaxed);
+                let gain = f32::from_bits(mixer.gain[SYSTEM].load(Relaxed));
+                let mut groups = vec![vec![[0f32; 2]; frames]; named.len() + 1];
+                for app in &mut apps {
+                    for (i, slot) in groups[app.track.map_or(0, |track| track + 1)].iter_mut().enumerate() {
+                        let frame = app.line.at(sent + i as u64);
+                        if on {
+                            *slot = [slot[0] + frame[0] * gain, slot[1] + frame[1] * gain];
+                        }
+                    }
+                }
+                // With no program captured on its own (none is playing, or this
+                // Windows cannot do it), "the others" is simply all system sound.
+                let others = if apps.is_empty() { &heard[SYSTEM] } else { &groups[0] };
+                tracks.push(pcm(&mut others.iter().copied()));
+                tracks.push(pcm(&mut heard[MICROPHONE].iter().copied()));
+                for group in &groups[1..] {
+                    tracks.push(pcm(&mut group.iter().copied()));
+                }
+            }
         }
         let pts = offset + (sent as i64) * SECOND / RATE as i64;
         sent += frames as u64;

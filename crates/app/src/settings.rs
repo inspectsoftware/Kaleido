@@ -65,7 +65,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
             item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
-            item("audio.tracks", "Tracks", "Separate adds two tracks after the mix: system sound alone and the microphone alone. Players play the mix; an editor shows all three", Ctl::Seg(&["One, mixed", "Mix + separate"]), 0),
+            item("audio.tracks", "Tracks", "Separate adds four tracks after the mix: games and other programs, the microphone, voice chat, and music. Players play the mix; an editor shows all five", Ctl::Seg(&["One, mixed", "Mix + separate"]), 0),
             item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
         ]),
     ]),
@@ -111,6 +111,29 @@ pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
         });
         ui.add_space(10.0);
     }
+    if PAGES[page].0 == "Audio" && s.get("audio.tracks") == 1 {
+        heard(ui, s);
+    }
+}
+
+/// Which program's sound is going to which track, live. It answers "is my voice
+/// chat really on its own track?" before the recording, not after.
+fn heard(ui: &mut Ui, s: &State) {
+    let on = |track: Option<usize>| -> String {
+        let names: Vec<&str> = s.snap.audio_apps.iter().filter(|(_, to)| *to == track).map(|(name, _)| name.as_str()).collect();
+        if names.is_empty() { "-".to_owned() } else { names.join(", ") }
+    };
+    Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Heard right now", kit::f(13.5), kit::DIM);
+        ui.add_space(4.0);
+        for (track, programs) in [("2 · Games and others", on(None)), ("4 · Voice chat", on(Some(0))), ("5 · Music", on(Some(1)))] {
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, track, kit::f(13.0), kit::DIM);
+            let programs = kit::elide(ui, &programs, kit::f(13.0), line.width() - 150.0);
+            ui.painter().text(line.right_center(), Align2::RIGHT_CENTER, programs, kit::f(13.0), kit::TEXT);
+        }
+    });
 }
 
 fn row(ui: &mut Ui, it: &Item, s: &mut State) {

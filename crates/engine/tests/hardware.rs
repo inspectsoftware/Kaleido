@@ -1,11 +1,13 @@
 //! Runs the real engine on this PC's display, sound devices and encoder. Not part
 //! of the normal test run, because it needs a desktop session and hardware:
 //!
-//!   cargo test -p glassview-engine --test hardware -- --ignored --nocapture
+//!   cargo test -p glassview-engine --test hardware -- --ignored --test-threads=1 --nocapture
+//!
+//! One at a time: several engines capturing at once starve each other.
 //!
 //! It leaves its files in `target/hardware-test/` so they can be checked with
 //! other tools (ffprobe, a player).
-use glassview_engine::{Command, Engine, Event, Quality, Settings, sources};
+use glassview_engine::{AppTrack, Command, Engine, Event, Quality, Settings, sources};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -44,6 +46,7 @@ fn records_clips_and_takes_a_screenshot() {
         system_audio: true,
         microphone: true,
         separate_audio: true,
+        app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
     };
@@ -141,6 +144,7 @@ fn child_records_until_killed() {
         system_audio: true,
         microphone: false,
         separate_audio: false,
+        app_tracks: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
     };
@@ -173,4 +177,64 @@ fn a_killed_recording_still_plays() {
     println!("{}: {bytes} bytes, {frames} readable frames after the kill", recording.display());
     // About five seconds were recorded. Losing the last fragment is expected; losing more is not.
     assert!(frames >= 180, "only {frames} frames survived the kill");
+}
+/// How loud the 440 Hz band of one audio track of `file` is, in dB, by ffmpeg.
+fn tone_level(file: &std::path::Path, track: usize) -> f32 {
+    let run = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-nostats", "-i"])
+        .arg(file)
+        .args(["-map", &format!("0:a:{track}"), "-af", "bandpass=f=440:width_type=h:w=30,volumedetect", "-f", "null", "-"])
+        .output()
+        .expect("ffmpeg is needed for this test");
+    let report = String::from_utf8_lossy(&run.stderr).into_owned();
+    let level = report.split("mean_volume: ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|number| number.parse().ok());
+    level.unwrap_or_else(|| panic!("ffmpeg gave no level for track {track}: {report}"))
+}
+
+/// Per-program capture: a tone played by ffplay must land on the track made for
+/// ffplay, be in the mix, and be absent from the track for every other program.
+#[test]
+#[ignore = "needs a display, a hardware encoder, ffmpeg and ffplay; plays a quiet tone for a few seconds"]
+fn a_program_gets_its_own_track() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-apps");
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut tone = std::process::Command::new("ffplay")
+        .args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", "sine=frequency=440", "-volume", "15"])
+        .spawn()
+        .expect("ffplay is needed for this test");
+    let settings = Settings {
+        source: 0,
+        height: Some(720),
+        fps: 60,
+        quality: Quality::Medium,
+        cursor: true,
+        replay: None,
+        folder: folder.clone(),
+        system_audio: true,
+        microphone: false,
+        separate_audio: true,
+        app_tracks: vec![AppTrack { name: "Tone".into(), apps: vec!["FFplay".into()] }],
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(1));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(6));
+    let heard = engine.snapshot().audio_apps;
+    engine.send(Command::Record(false));
+    drop(engine);
+    let _ = tone.kill();
+    let _ = tone.wait();
+
+    println!("programs heard: {heard:?}");
+    assert!(heard.contains(&("ffplay".to_owned(), Some(0))), "ffplay was not picked up for its track");
+    let recording = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "mp4")).expect("no recording");
+    // Tracks: the mix, every other program, the microphone, then "Tone".
+    assert_eq!(streams(&recording).unwrap(), 5);
+    let (mix, others, own) = (tone_level(&recording, 0), tone_level(&recording, 1), tone_level(&recording, 3));
+    println!("440 Hz: mix {mix} dB, other programs {others} dB, its own track {own} dB");
+    assert!(own > -60.0, "the tone is missing from its own track");
+    assert!(mix > -60.0, "the tone is missing from the mix");
+    assert!(others < own - 20.0, "the tone leaked into the track for other programs");
 }

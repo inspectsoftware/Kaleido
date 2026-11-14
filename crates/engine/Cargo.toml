@@ -8,6 +8,8 @@ description = "Glassview: capture, encode, the replay buffer and writing files"
 [dependencies]
 # Screenshots.
 png = "0.18"
+# The code that windows' `implement` macro writes names this crate directly.
+windows-core = "0.62"
 
 [dependencies.windows]
 version = "0.62"

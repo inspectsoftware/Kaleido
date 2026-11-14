@@ -229,11 +229,15 @@ mod shots {
             encode_ms: 5.5,
             megabits: 21.4,
             levels: [0.32, 0.02],
+            audio_apps: vec![("starfall".into(), None), ("chrome".into(), None), ("discord".into(), Some(0)), ("spotify".into(), Some(1))],
             encoded_fps: 59.9,
             fps_history: (0..120).map(|i| 60.0 - if i > 96 { 1.5 * ((i * 7 % 5) as f32 / 4.0) } else { 0.0 }).collect(),
             dropped: 0,
             problem: None,
         };
+        // Show the page with the most on it: audio, with separate tracks.
+        state.tab = 2;
+        state.set("audio.tracks", 1);
         let mut step = 0;
         let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
             step += 1;

@@ -2,7 +2,7 @@
 //! packets to the replay buffer and the recording.
 use crate::{
     Command, Event, Preview, Quality, Settings, Snapshot,
-    audio::Audio,
+    audio::{Audio, Layout},
     capture::{self, Capture},
     convert::Converter,
     encode::Encoder,
@@ -69,11 +69,20 @@ pub(crate) enum Message {
     Quit,
 }
 
+/// Which audio tracks the settings ask for.
+fn layout(settings: &Settings) -> Layout {
+    match (settings.separate_audio, settings.app_tracks.is_empty()) {
+        (false, _) => Layout::Mixed,
+        (true, true) => Layout::Separate,
+        (true, false) => Layout::Apps(settings.app_tracks.clone()),
+    }
+}
+
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (usize, Option<u32>, u32, Quality, u32, bool);
+type Fixed = (usize, Option<u32>, u32, Quality, u32, Layout);
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.quality, settings.audio_kilobits, settings.separate_audio)
+    (settings.source, settings.height, settings.fps, settings.quality, settings.audio_kilobits, layout(settings))
 }
 
 pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: Settings) {
@@ -86,6 +95,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
         timeBeginPeriod(1);
     }
     let mut pipeline: Option<Pipeline> = None;
+    let mut wanted = fixed(&settings);
     // Threads still writing a file. They are joined before the engine ends.
     let mut writers: Vec<JoinHandle<()>> = Vec::new();
     let mut retry = Instant::now();
@@ -94,6 +104,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             match inbox.try_recv() {
                 Ok(Message::Command(Command::Apply(new))) => {
                     settings = new;
+                    wanted = fixed(&settings);
                     if let Some(running) = &mut pipeline {
                         running.apply(&settings);
                     }
@@ -110,7 +121,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
 
         // A change of source, size, rate or quality needs a new pipeline. It waits
         // for the recording to end, so one file never mixes two formats.
-        if pipeline.as_ref().is_some_and(|p| p.fixed != fixed(&settings) && p.recording.is_none()) {
+        if pipeline.as_ref().is_some_and(|p| p.fixed != wanted && p.recording.is_none()) {
             pipeline = None;
         }
         let Some(running) = &mut pipeline else {
@@ -334,7 +345,7 @@ impl Pipeline {
         } else {
             if self.encoder.is_none() {
                 let encoder = Encoder::new(&self.manager, self.output, self.fps, self.bitrate)?;
-                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, settings.separate_audio)?));
+                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, layout(settings))?));
                 self.apply(settings);
             }
             let (encoder, audio) = self.encoder.as_mut().unwrap();
@@ -403,6 +414,7 @@ impl Pipeline {
         self.shown.encoder = running.map_or(String::new(), |(encoder, _)| encoder.name.clone());
         self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency * 1000.0);
         self.shown.levels = running.map_or([0.0; 2], |(_, audio)| [0, 1].map(|i| f32::from_bits(audio.mixer.level[i].load(Relaxed))));
+        self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
         self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed());
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         *shared.snapshot.lock().unwrap() = self.shown.clone();

@@ -79,7 +79,7 @@ holds up capture.
 | Display capture | `capture.rs` | Desktop Duplication. The device is created on the GPU that drives the display. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264. Tries each hardware encoder until one accepts the capture device. |
-| Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or three: the mix, system sound, microphone. |
+| Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a memory budget. |
 | File writer | `mux.rs` | Media Foundation sink writer, copying packets. Fragmented MP4 for recordings. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
@@ -116,7 +116,8 @@ player. There is no database: the folder is the truth.
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p glassview` draws the real window from made-up engine
   state, off screen, to `target/shots/studio.png`.
-- **Engine on real hardware**: `cargo test -p glassview-engine -- --ignored`. It
+- **Engine on real hardware**:
+  `cargo test -p glassview-engine -- --ignored --test-threads=1`. It
   records, clips and takes a screenshot on this PC's display, checks 60 fps is held
   with the preview running, and leaves the files in `target/hardware-test/` for
   ffprobe. Set `GLASSVIEW_SOURCE=1` to run it on the second display.
@@ -148,6 +149,10 @@ player. There is no database: the folder is the truth.
 - Sound from devices that do not run at 48 kHz is resampled by straight-line
   interpolation.
 - A recording's sound ends about 0.15 s before its picture.
+- With separate tracks, a program's first second of sound can miss its own track
+  (it is always in the mix): programs are looked for once a second.
+- If a program and one it started both play sound, the second is heard twice on
+  its track.
 - Rotated (portrait) displays and HDR are not handled.
 - Started with `--hidden` (Start with Windows), the window shows for one frame
   before it hides: eframe shows it after its first paint whatever it is told.

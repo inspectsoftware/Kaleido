@@ -1,7 +1,7 @@
 //! What the window shows and what the user has set: plain data. The window draws
 //! it and queues `Action`s; `main` carries those out on the engine.
 use crate::settings;
-use glassview_engine::{MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
+use glassview_engine::{AppTrack, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -38,6 +38,10 @@ pub struct State {
     pub folder: PathBuf,
     /// The two gain knobs, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub knob: [f32; 2],
+    /// The programs that go on the voice chat track and on the music track when
+    /// tracks are separate: names without ".exe". The settings file can change them.
+    pub voice: Vec<String>,
+    pub music: Vec<String>,
     pub tab: usize,
     pub side: usize,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
@@ -62,6 +66,8 @@ impl State {
             source: 0,
             folder,
             knob: [0.0; 2].map(|_| knob_for(1.0)),
+            voice: VOICE.iter().map(|app| app.to_string()).collect(),
+            music: MUSIC.iter().map(|app| app.to_string()).collect(),
             tab: 0,
             side: 0,
             scrub: 0.0,
@@ -111,6 +117,7 @@ impl State {
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
             separate_audio: self.get("audio.tracks") == 1,
+            app_tracks: vec![AppTrack { name: "Voice chat".into(), apps: self.voice.clone() }, AppTrack { name: "Music".into(), apps: self.music.clone() }],
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
         }
@@ -141,6 +148,8 @@ impl State {
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
+        lines.push(format!("apps.voice={}", self.voice.join(",")));
+        lines.push(format!("apps.music={}", self.music.join(",")));
         if let Some(parent) = file.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -157,6 +166,8 @@ impl State {
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
+                "apps.voice" => self.voice = programs(value),
+                "apps.music" => self.music = programs(value),
                 _ => {
                     // Only known settings, and only values the control can show.
                     let known = settings::items().find(|item| item.key == key);
@@ -169,6 +180,16 @@ impl State {
             }
         }
     }
+}
+
+/// Programs whose sound is voice chat, unless the settings file says otherwise.
+const VOICE: [&str; 11] = ["discord", "discordptb", "discordcanary", "teamspeak", "ts3client_win64", "mumble", "skype", "ms-teams", "zoom", "slack", "telegram"];
+/// Programs whose sound is music.
+const MUSIC: [&str; 9] = ["spotify", "itunes", "applemusic", "foobar2000", "musicbee", "aimp", "tidal", "deezer", "winamp"];
+
+/// A comma-separated list of program names, tidied.
+fn programs(list: &str) -> Vec<String> {
+    list.split(',').map(|name| name.trim().trim_end_matches(".exe").to_lowercase()).filter(|name| !name.is_empty()).collect()
 }
 
 /// A gain knob covers -30 dB to +6 dB.
@@ -194,6 +215,7 @@ mod tests {
         state.set("replay.on", 0);
         state.knob = [0.25, 0.5];
         state.source = 1;
+        state.music = programs("Spotify.exe, VLC ");
         state.save(&file);
 
         let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
