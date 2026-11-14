@@ -86,6 +86,22 @@ fn layout(settings: &Settings) -> Layout {
     }
 }
 
+/// The video bit rate for a picture size, a frame rate and a quality, in bits a
+/// second. At 1080p60 it is about 9, 17 and 35 Mb/s. Up to 60 fps it grows with
+/// the frame rate; above that more slowly, because frames that close together
+/// differ less: four times the frames (240 fps) get about two and a half times
+/// the bits, not four.
+fn automatic_bitrate(size: (u32, u32), fps: u32, quality: Quality) -> u32 {
+    // Bits per pixel per frame at 60 fps.
+    let density = match quality {
+        Quality::Low => 0.07,
+        Quality::Medium => 0.14,
+        Quality::High => 0.28,
+    };
+    let frames = if fps <= 60 { fps as f64 } else { 60.0 * (fps as f64 / 60.0).powf(0.65) };
+    (size.0 as f64 * size.1 as f64 * frames * density) as u32
+}
+
 /// The settings that cannot change while the pipeline runs.
 type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>);
 
@@ -349,13 +365,7 @@ impl Pipeline {
         let scale = (PREVIEW.0 as f64 / width as f64).min(PREVIEW.1 as f64 / height as f64).min(1.0);
         let small = ((width as f64 * scale) as u32 & !1, (height as f64 * scale) as u32 & !1);
         let fps = settings.fps.clamp(1, 240);
-        // Bits per pixel per frame. At 1080p60 this gives about 9, 17 and 35 Mb/s.
-        let density = match settings.quality {
-            Quality::Low => 0.07,
-            Quality::Medium => 0.14,
-            Quality::High => 0.28,
-        };
-        let bitrate = settings.bitrate.unwrap_or((output.0 as f64 * output.1 as f64 * fps as f64 * density) as u32);
+        let bitrate = settings.bitrate.unwrap_or(automatic_bitrate(output, fps, settings.quality));
 
         let (device, context) = (&capture.device, &capture.context);
         let manager = unsafe {
@@ -880,5 +890,20 @@ fn explain(error: &Error) -> String {
         "No hardware H.264 encoder was found for this display's graphics card".to_owned()
     } else {
         format!("Capture stopped: {} ({code:?})", error.message())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_automatic_bit_rate_grows_slower_than_the_frame_rate_above_60() {
+        let megabits = |fps| automatic_bitrate((1920, 1080), fps, Quality::High) as f64 / 1e6;
+        assert!((megabits(60) - 34.8).abs() < 0.2);
+        assert!((megabits(30) - 17.4).abs() < 0.1, "half the frames, half the bits");
+        assert!((megabits(120) - 54.7).abs() < 0.5);
+        assert!((megabits(240) - 85.8).abs() < 0.5, "not the 139 Mb/s that four times 60 fps would be");
+        assert!((automatic_bitrate((1280, 720), 60, Quality::Low) as f64 / 1e6 - 3.9).abs() < 0.1);
     }
 }

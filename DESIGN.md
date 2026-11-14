@@ -223,6 +223,9 @@ Not built: playing with sound inside the window.
 ## Known limits
 
 - An animated pointer (the busy ring) is drawn as its first picture.
+- The automatic bit rate grows with the frame rate up to 60 fps and with its power
+  0.65 above (1080p High: 35 Mb/s at 60, 55 at 120, 86 at 240). A judgment, not a
+  measurement of picture quality.
 - 240 fps leaves 4 ms a frame. This PC's NVIDIA encoder holds it at 720p and falls
   to about 215 at 1080p when the GPU is shared with a game; the AMD integrated
   GPU's encoder stops near 200.
