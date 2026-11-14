@@ -244,8 +244,10 @@ impl State {
         let source = source.as_ref();
         let fits = |test: &dyn Fn(usize, &Source) -> bool, count: usize| (0..count).filter(|&i| source.is_none_or(|source| test(i, source))).collect();
         match key {
-            // Never faster than the display, though 60 is always there.
-            "video.rate" => Some(fits(&|i, source| RATES[i] <= source.refresh.max(60), RATES.len())),
+            // Every rate, on any display. Above the display's own rate the extra
+            // frames are repeats, which the setting says; the owner asked for 240
+            // to be there whatever the display.
+            "video.rate" => Some((0..RATES.len()).collect()),
             // Never larger than the display.
             "video.size" => Some(fits(&|i, source| SIZES[i].is_none_or(|height| height < source.height), SIZES.len())),
             "video.codec" => Some((0..CODECS.len()).filter(|&i| self.codecs.contains(&CODECS[i])).collect()),
@@ -795,8 +797,8 @@ mod tests {
             Source { name: "A 1080p display".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) },
             Source { name: "A small window".into(), width: 800, height: 600, refresh: 144, target: Target::Window(7) },
         ];
-        // 24 to 144 fps, not 165 or 240.
-        assert_eq!(state.offered("video.rate").unwrap(), [0, 1, 2, 3, 4, 5]);
+        // Every frame rate, up to 240 fps, whatever the display's own rate.
+        assert_eq!(state.offered("video.rate").unwrap(), [0, 1, 2, 3, 4, 5, 6, 7]);
         // The display's own size and 720p; nothing as large as the display or larger.
         assert_eq!(state.offered("video.size").unwrap(), [0, 4]);
         // This PC, in the test, only has H.264.
@@ -807,7 +809,7 @@ mod tests {
         state.set("video.size", 2);
         state.set("video.codec", 1);
         let settings = state.settings();
-        assert_eq!((settings.fps, settings.height, settings.codec), (144, None, Codec::H264));
+        assert_eq!((settings.fps, settings.height, settings.codec), (240, None, Codec::H264));
 
         // A window is offered no size as large as itself, and is not kept for the next run.
         state.target = Target::Window(7);

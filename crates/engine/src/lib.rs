@@ -23,6 +23,7 @@ mod encode;
 mod fmp4;
 mod mux;
 mod pipeline;
+mod pointer;
 mod probe;
 mod reader;
 pub mod replay;

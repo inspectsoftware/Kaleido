@@ -155,6 +155,10 @@ pub struct Capture {
     cursor: (HCURSOR, POINT),
     /// The newest mouse click: when, and whether it was the right button.
     clicked: Option<(Instant, bool)>,
+    /// Draws the pointer and click rings on the GPU, onto `frame` through
+    /// `target`. `None` where that could not be set up: GDI draws them then.
+    pointer: Option<crate::pointer::Pointer>,
+    target: Option<ID3D11RenderTargetView>,
     /// A desktop image has arrived.
     seen: bool,
 }
@@ -174,7 +178,10 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
-            let mut capture = Self { device, context, output: Some(display.output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
+            let pointer = crate::pointer::Pointer::new(&device).ok();
+            let mut target = None;
+            let _ = device.CreateRenderTargetView(&frame, None, Some(&mut target));
+            let mut capture = Self { pointer, target, device, context, output: Some(display.output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -209,7 +216,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let feed = WindowFeed { handle: window, pool, session, cursor: true, resized: None, border };
-            let mut capture = Self { device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
+            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
                 capture.poll(Duration::from_millis(100))?;
@@ -342,10 +349,7 @@ impl Capture {
         }
     }
 
-    /// Builds `frame` from the newest desktop image.
-    // shortcut: the cursor is drawn through GDI, which costs a GPU round trip per
-    // frame. Fine at 60 fps on one display; move it to a shader if it shows up in
-    // the Pipeline timings.
+    /// Builds `frame` from the newest desktop image, with the pointer on it.
     ///
     /// With `clicks`, a ring is drawn round the pointer while a mouse button is
     /// down and for a moment after: yellow for the left button, red for the right.
@@ -378,10 +382,18 @@ impl Capture {
                     let _ = DeleteObject(shape.hbmColor.into());
                 }
             }
-            let (x, y) = (info.ptScreenPos.x - self.origin.x - self.cursor.1.x, info.ptScreenPos.y - self.origin.y - self.cursor.1.y);
-            if x < -256 || y < -256 || x >= self.width as i32 || y >= self.height as i32 {
+            let shown = cursor && info.flags.0 & CURSOR_SHOWING.0 != 0;
+            let at = POINT { x: info.ptScreenPos.x - self.origin.x, y: info.ptScreenPos.y - self.origin.y };
+            // Nowhere near this display: nothing of it would show.
+            if at.x < -300 || at.y < -300 || at.x >= self.width as i32 + 300 || at.y >= self.height as i32 + 300 {
                 return;
             }
+            if let (Some(pointer), Some(target)) = (&mut self.pointer, &self.target) {
+                pointer.draw(&self.device, &self.context, target, shown.then_some(info.hCursor), at, ring.map(|(_, right)| right));
+                return;
+            }
+            // The slow way, through GDI: a round trip to the GPU for every frame.
+            let (x, y) = (at.x - self.cursor.1.x, at.y - self.cursor.1.y);
             let Ok(surface) = self.frame.cast::<IDXGISurface1>() else { return };
             if let Ok(dc) = surface.GetDC(false) {
                 if let Some((_, right)) = ring {
@@ -441,6 +453,7 @@ pub fn staging_like(device: &ID3D11Device, source: &ID3D11Texture2D) -> Result<I
 /// Copies a BGRA texture to system memory as tightly packed RGBA rows, through
 /// a texture from `staging_like`. Waits for the GPU, which can take tens of
 /// milliseconds: fine for a screenshot, not for every frame.
+#[cfg(test)]
 pub fn read_rgba(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, source: &ID3D11Texture2D) -> Result<(u32, u32, Vec<u8>)> {
     unsafe { context.CopyResource(staging, source) };
     mapped(context, staging, 0)
@@ -464,6 +477,42 @@ fn mapped(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, flags: u32) 
         }
         context.Unmap(staging, 0);
         Ok((desc.Width, desc.Height, rgba))
+    }
+}
+
+/// A copy of a texture on its way from the GPU to memory, to be collected on
+/// another thread: waiting for the GPU on the capture thread costs frames (a
+/// screenshot at 240 fps cost five of them).
+pub struct Grab {
+    context: ID3D11DeviceContext,
+    staging: ID3D11Texture2D,
+}
+
+// The device is set up for use from several threads (`device_on`).
+unsafe impl Send for Grab {}
+
+impl Grab {
+    /// Asks the GPU for a copy of `source` as it is now. Does not wait.
+    pub fn of(device: &ID3D11Device, context: &ID3D11DeviceContext, source: &ID3D11Texture2D) -> Result<Self> {
+        let staging = staging_like(device, source)?;
+        unsafe {
+            context.CopyResource(&staging, source);
+            context.Flush();
+        }
+        Ok(Self { context: context.clone(), staging })
+    }
+
+    /// Waits for the copy and returns it as tightly packed RGBA rows. It asks
+    /// again every millisecond instead of blocking inside the GPU's lock, which
+    /// the capture thread needs meanwhile.
+    pub fn wait(self) -> Result<(u32, u32, Vec<u8>)> {
+        let patience = Instant::now() + Duration::from_secs(2);
+        loop {
+            match mapped(&self.context, &self.staging, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING && Instant::now() < patience => std::thread::sleep(Duration::from_millis(1)),
+                done => return done,
+            }
+        }
     }
 }
 

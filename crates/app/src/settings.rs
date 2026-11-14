@@ -48,7 +48,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ("Video", &[
         ("", &[
             item("video.size", "Output resolution", "Scaled on the GPU before encoding. Sizes above the display's are not offered", Ctl::Drop(&["Source", "2160p", "1440p", "1080p", "720p"]), 0),
-            item("video.rate", "Frame rate", "Up to what the display shows", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
+            item("video.rate", "Frame rate", "A rate above the display's own records repeated pictures: Windows shows no more than the display does. What is really encoded is under the preview", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
             item("video.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
             item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60", Ctl::Seg(&["Low", "Medium", "High"]), 2),
             item("video.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),

@@ -175,6 +175,11 @@ impl Encoder {
                 // No B-frames, so packets leave in the order they are shown.
                 let _ = options.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &number(0));
                 let _ = options.SetValue(&CODECAPI_AVLowLatencyMode, &flag(true));
+                // Above 120 fps there are under 8 ms for a frame: ask for the
+                // encoder's fastest work (0 on a scale to 100) rather than its finest.
+                if fps > 120 {
+                    let _ = options.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &number(0));
+                }
             }
 
             let output = video_type(codec.format(), size, fps)?;

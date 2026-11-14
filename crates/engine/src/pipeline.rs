@@ -437,9 +437,10 @@ impl Pipeline {
 
         let work_started = Instant::now();
         self.capture.compose(settings.cursor, settings.clicks);
-        // Half rate is plenty for the preview, and only while a window shows it.
+        // About thirty pictures a second is plenty for the preview, whatever the
+        // frame rate, and only while a window shows it.
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_secs(1);
-        if watched && (self.fps < 50 || self.tick % 2 == 0) {
+        if watched && self.tick % (self.fps as u64 / 30).max(1) == 0 {
             // Collect the picture asked for a tick or two ago, then ask for the
             // next. Waiting for the GPU here would stall the whole loop.
             if let Some((width, height, rgba)) = self.preview_reader.collect(&self.capture.context)? {
@@ -660,8 +661,8 @@ impl Pipeline {
                 mux.finish()
             })();
             if let (Ok(()), Some(folder)) = (&written, &beside) {
-                if let Some(picture) = &thumbnail {
-                    desktop::keep_thumbnail(folder, &path, picture);
+                if let Some(grab) = thumbnail {
+                    keep_small(folder, &path, grab);
                 }
                 desktop::keep_marks(folder, &path, &marks);
             }
@@ -672,25 +673,18 @@ impl Pipeline {
         }));
     }
 
-    /// What is on screen now, small: the thumbnail of a clip saved now or a
-    /// recording started now. `None` if the settings ask for none, or the
-    /// picture could not be read.
-    fn thumbnail(&mut self, settings: &Settings) -> Option<(u32, u32, Vec<u8>)> {
+    /// What is on screen now, on its way from the GPU: the thumbnail of a clip
+    /// saved now or a recording started now, for the thread that writes the
+    /// file to collect (`small`). `None` if the settings ask for none.
+    fn thumbnail(&mut self, settings: &Settings) -> Option<capture::Grab> {
         settings.library_data.as_ref()?;
         self.to_preview.convert(&self.preview.1).ok()?;
-        let staging = capture::staging_like(&self.capture.device, &self.preview.0).ok()?;
-        let (width, height, rgba) = capture::read_rgba(&self.capture.context, &staging, &self.preview.0).ok()?;
-        // Every second or third pixel: about 480 across is plenty for a card.
-        let step = width.div_ceil(480).max(1) as usize;
-        let rows = rgba.chunks_exact(width as usize * 4).step_by(step);
-        let small: Vec<u8> = rows.flat_map(|row| row.chunks_exact(4).step_by(step).flatten().copied()).collect();
-        Some((width.div_ceil(step as u32), height.div_ceil(step as u32), small))
+        capture::Grab::of(&self.capture.device, &self.capture.context, &self.preview.0).ok()
     }
 
     fn screenshot(&mut self, window: bool, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
-        let picture = capture::staging_like(&self.capture.device, &self.capture.frame).and_then(|staging| capture::read_rgba(&self.capture.context, &staging, &self.capture.frame));
-        let (mut width, mut height, mut rgba) = match picture {
-            Ok(picture) => picture,
+        let grab = match capture::Grab::of(&self.capture.device, &self.capture.context, &self.capture.frame) {
+            Ok(grab) => grab,
             Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
         };
         // Just the window in front: cut its rectangle out of the picture of the display.
@@ -704,24 +698,26 @@ impl Pipeline {
             (None, Some([left, top, width, height])) => Some((left as i32, top as i32, (left + width) as i32, (top + height) as i32)),
             (None, None) => None,
         };
-        if let Some((left, top, right, bottom)) = cut {
-            let (left, top) = (left.clamp(0, width as i32) as usize, top.clamp(0, height as i32) as usize);
-            let (right, bottom) = (right.clamp(0, width as i32) as usize, bottom.clamp(0, height as i32) as usize);
-            if right > left && bottom > top {
-                let rows = rgba.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
-                rgba = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
-                (width, height) = ((right - left) as u32, (bottom - top) as u32);
-            }
-        }
         let jpeg = settings.jpeg_screenshots;
         let path = match file(settings, "Screenshot ", if jpeg { "jpg" } else { "png" }) {
             Ok(path) => path,
             Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
         };
         let shared = shared.clone();
+        // Waiting for the picture, cutting it and writing it all happen off the capture thread.
         writers.push(std::thread::spawn(move || {
             let written = (|| {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+                let (mut width, mut height, mut rgba) = grab.wait()?;
+                if let Some((left, top, right, bottom)) = cut {
+                    let (left, top) = (left.clamp(0, width as i32) as usize, top.clamp(0, height as i32) as usize);
+                    let (right, bottom) = (right.clamp(0, width as i32) as usize, bottom.clamp(0, height as i32) as usize);
+                    if right > left && bottom > top {
+                        let rows = rgba.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
+                        rgba = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
+                        (width, height) = ((right - left) as u32, (bottom - top) as u32);
+                    }
+                }
                 desktop::save_picture(&path, width, height, &rgba, jpeg)
             })();
             match written {
@@ -732,6 +728,15 @@ impl Pipeline {
     }
 }
 
+/// Collects a thumbnail from the GPU and thins it out: every second or third
+/// pixel, since about 480 across is plenty for a card. Then keeps it beside `of`.
+fn keep_small(folder: &std::path::Path, of: &std::path::Path, grab: capture::Grab) {
+    let Ok((width, height, rgba)) = grab.wait() else { return };
+    let step = width.div_ceil(480).max(1) as usize;
+    let rows = rgba.chunks_exact(width as usize * 4).step_by(step);
+    let small: Vec<u8> = rows.flat_map(|row| row.chunks_exact(4).step_by(step).flatten().copied()).collect();
+    desktop::keep_thumbnail(folder, of, &(width.div_ceil(step as u32), height.div_ceil(step as u32), small));
+}
 /// A replay buffer for `keep` that is expected to weigh `weight` bytes: in memory
 /// if that is modest, else in temporary files, as far as the disk has room.
 fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
@@ -761,7 +766,7 @@ fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
 
 /// The thread that owns one recording's file. It ends, and completes the file,
 /// when the engine drops its end of the channel.
-fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: Option<PathBuf>, thumbnail: Option<(u32, u32, Vec<u8>)>) {
+fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: Option<PathBuf>, mut thumbnail: Option<capture::Grab>) {
     let mut marks = Vec::new();
     let written = (|| -> std::io::Result<bool> {
         let mut file = None;
@@ -769,8 +774,8 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: O
             match (message, &mut file) {
                 (ToFile::Formats(formats), _) => {
                     file = Some(Fmp4::create(&path, &formats.video, &formats.names)?);
-                    if let (Some(folder), Some(picture)) = (&beside, &thumbnail) {
-                        desktop::keep_thumbnail(folder, &path, picture);
+                    if let (Some(folder), Some(grab)) = (&beside, thumbnail.take()) {
+                        keep_small(folder, &path, grab);
                     }
                 }
                 (ToFile::Mark(at), _) => marks.push(at),

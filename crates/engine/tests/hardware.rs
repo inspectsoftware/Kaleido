@@ -47,9 +47,11 @@ fn records_clips_and_takes_a_screenshot() {
     let source = std::env::var("GLASSVIEW_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
     // 60 fps unless `GLASSVIEW_FPS` asks for another rate.
     let fps = std::env::var("GLASSVIEW_FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    // 720p unless `GLASSVIEW_HEIGHT` asks for another height; 0 is the display's own.
+    let height = std::env::var("GLASSVIEW_HEIGHT").ok().and_then(|s| s.parse().ok()).map_or(Some(720), |height: u32| (height > 0).then_some(height));
     let settings = Settings {
         source: Target::Display(source),
-        height: Some(720),
+        height,
         fps,
         codec: codec(),
         quality: Quality::Medium,
@@ -878,4 +880,60 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
         assert_eq!(held.size, (1280, 720));
     }
     assert_eq!(events.len(), 2, "{events:?}");
+}
+/// A picture of the pointer as the engine draws it, for a person to look at: a
+/// small part of the display round the pointer, saved as a screenshot. Only runs
+/// when asked for by name: set `GLASSVIEW_WATCH=1`.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_picture_of_the_pointer() {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
+        UI::WindowsAndMessaging::GetCursorPos,
+    };
+    if std::env::var_os("GLASSVIEW_WATCH").is_none() {
+        return;
+    }
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-pointer");
+    let _ = std::fs::remove_dir_all(&folder);
+    let mut pointer = POINT::default();
+    let mut display = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        GetCursorPos(&mut pointer).unwrap();
+        let _ = GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTONEAREST), &mut display);
+    }
+    let area = display.rcMonitor;
+    let index = if (area.left, area.top) == (0, 0) { 0 } else { 1 };
+    let (left, top) = ((pointer.x - area.left - 80).clamp(0, area.right - area.left - 160) as u32, (pointer.y - area.top - 60).clamp(0, area.bottom - area.top - 120) as u32);
+    let settings = Settings {
+        source: Target::Region(index, [left, top, 160, 120]),
+        height: None,
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: true,
+        replay: None,
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: false,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+    };
+    let engine = Engine::start(settings);
+    watch(&engine, Duration::from_secs(1));
+    glassview_engine::pretend_click(true);
+    watch(&engine, Duration::from_millis(300));
+    engine.send(Command::Screenshot { window: false });
+    watch(&engine, Duration::from_millis(800));
+    glassview_engine::pretend_click(false);
+    println!("{:?}", engine.events());
 }

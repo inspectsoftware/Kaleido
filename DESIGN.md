@@ -76,6 +76,7 @@ holds up capture.
 
 | Part | File | Notes |
 |---|---|---|
+| Pointer | `pointer.rs` | The mouse pointer and click rings, drawn onto the frame on the GPU. The pointer's picture is read from Windows once per shape, with its see-through and its inverting pixels. |
 | Capture | `capture.rs` | A display, with Desktop Duplication: the device is created on the GPU that drives the display. Or one window, with Windows Graphics Capture. Both end in the same texture, so nothing after capture knows which it is. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. It can take just a part of the source, which is how a part of a display is captured: capture itself still takes the whole display. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264, HEVC or AV1. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
@@ -204,13 +205,19 @@ Not built: playing with sound inside the window, batch export.
     one picture and then stalls while it sets itself up (0.35 s here, seconds under
     load). The pipeline drops that picture and forces a keyframe, so files and the
     replay buffer start where the encoder runs steadily.
+13. **Nothing waits for the GPU on the capture thread.** The pointer and click
+    rings are drawn there by a shader (`pointer.rs`): through GDI they cost 2 ms a
+    frame, half of a frame at 240 fps. Screenshots and thumbnails are copied on
+    the GPU and collected by the thread that writes the file (`capture::Grab`).
 9. **A two-second keyframe interval, no B-frames.** That is the grain at which a clip
    or a recording can start, and it keeps packets in display order.
 
 ## Known limits
 
-- The cursor is drawn through GDI, about 2 ms a frame, and on a busy GPU now and
-  then 15 to 40 ms, which costs a frame. Drawing it on the GPU would end that.
+- An animated pointer (the busy ring) is drawn as its first picture.
+- 240 fps leaves 4 ms a frame. This PC's NVIDIA encoder holds it at 720p and falls
+  to about 215 at 1080p when the GPU is shared with a game; the AMD integrated
+  GPU's encoder stops near 200.
 - Sound from devices that do not run at 48 kHz is resampled by straight-line
   interpolation.
 - A recording's sound ends about 0.15 s before its picture.
