@@ -134,6 +134,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.stage0", "Back to the program in front", "", Ctl::Key("Ctrl + Alt + 0"), 0),
         ]),
     ]),
+    ("Discord", &[
+        ("", &[
+            item("stage.on", "Output window", "Opens a window named Glassview Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
+            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
+            item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
+        ]),
+    ]),
     ("Alerts", &[
         ("", &[
             item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File(Media::Picture), 0),
@@ -176,11 +183,6 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("out.limit", "Keep at most", "Past this, Glassview deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
             item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
         ]),
-        ("Window for Discord", &[
-            item("stage.on", "Output window", "Opens a window named Glassview Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
-            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
-            item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
-        ]),
         ("Glassview itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),
             item("app.mark", "A mark on screen", "A small sign in a corner that Glassview is recording. It is seen but never recorded, and clicks go through it. Not shown over games that take the whole screen for themselves", Ctl::Seg(&["Never", "While recording", "Also for replay"]), 1),
@@ -189,6 +191,15 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ]),
     ]),
 ];
+
+/// Pages that are kept, with their settings, but not shown: streaming to a
+/// service is not wanted for now (the owner, 2026-11-19).
+pub const HIDDEN: &[&str] = &["Stream"];
+
+/// The pages shown, as their places in `PAGES`.
+pub fn shown_pages() -> Vec<usize> {
+    (0..PAGES.len()).filter(|&page| !HIDDEN.contains(&PAGES[page].0)).collect()
+}
 
 pub fn items() -> impl Iterator<Item = &'static Item> {
     PAGES.iter().flat_map(|p| p.1).flat_map(|g| g.1)

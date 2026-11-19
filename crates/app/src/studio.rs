@@ -146,6 +146,10 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
             (None, false) => (format!("+ {name} · {:.0} fps", state.encoded_fps), DIM),
         });
     }
+    if s.get("stage.on") == 1 {
+        let shows = if s.get("stage.show") == 1 { "listed programs" } else { "what is recorded" };
+        chips.push((format!("Discord window · {shows}"), DIM));
+    }
     for (text, colour) in chips {
         let w = chip_w(ui, &text);
         if w <= row.0.width() {
@@ -357,11 +361,14 @@ fn instruments(ui: &Ui, r: Rect, s: &mut State) {
 fn side_panel(ui: &mut Ui, r: Rect, s: &mut State) {
     card(ui, r, PANEL);
     let inner = r.shrink(10.0);
-    let names: Vec<&str> = settings::PAGES.iter().map(|p| p.0).collect();
+    let shown = settings::shown_pages();
+    let names: Vec<&str> = shown.iter().map(|&page| settings::PAGES[page].0).collect();
     let tab_row = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
     card(ui, tab_row, SUNK);
-    if let Some(i) = tabs(ui, tab_row.shrink(3.0), "tab", &names, s.tab) {
-        s.tab = i;
+    let at = shown.iter().position(|&page| page == s.tab).unwrap_or(0);
+    s.tab = shown[at];
+    if let Some(i) = tabs(ui, tab_row.shrink(3.0), "tab", &names, at) {
+        s.tab = shown[i];
     }
     let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 56.0), inner.max);
     let page = Rect::from_min_max(pos2(inner.left() + 4.0, tab_row.bottom() + 8.0), pos2(inner.right() - 4.0, foot.top() - 8.0));

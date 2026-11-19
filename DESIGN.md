@@ -139,6 +139,8 @@ it to the tray; Quit is in the tray menu. Only one Glassview runs: starting it a
 brings the first one's window up. `GLASSVIEW_DATA=<folder>` moves its settings and
 default output there, which is how test runs stay out of the user's own files.
 
+The settings pages: Video, Replay, Audio, Hotkeys, Discord (the output window), Alerts, Output. The Stream page is kept with its settings but not shown (`settings::HIDDEN`): streaming to a service is not wanted for now. The tabs are as wide as their names, and their type gets smaller before a name would be cut.
+
 **Every control in the window works.** A setting that is not implemented yet is not
 shown. Waiting for their feature: HDR, presets.
 
