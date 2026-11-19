@@ -123,6 +123,9 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("out.limit", "Keep at most", "Past this, Glassview deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
             item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
         ]),
+        ("Window for Discord", &[
+            item("stage.on", "Output window", "Opens a window named Glassview Output that shows what is being captured: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
+        ]),
         ("Glassview itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),
             item("app.mark", "A mark on screen", "A small sign in a corner that Glassview is recording. It is seen but never recorded, and clicks go through it. Not shown over games that take the whole screen for themselves", Ctl::Seg(&["Never", "While recording", "Also for replay"]), 1),

@@ -79,6 +79,7 @@ impl App {
         state.prune_thumbnails();
 
         let engine = Arc::new(Engine::start(state.settings()));
+        engine.send(Command::Stage(state.get("stage.on") == 1));
         let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), ..Default::default() };
         *shared.keys.lock().unwrap() = state.hotkeys();
         shared.auto.store(state.get("rec.auto"), Relaxed);
@@ -211,6 +212,7 @@ impl App {
         }
         if std::mem::take(&mut state.changed) {
             self.engine.send(Command::Apply(state.settings()));
+            self.engine.send(Command::Stage(state.get("stage.on") == 1));
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
             *self.shared.keys.lock().unwrap() = state.hotkeys();

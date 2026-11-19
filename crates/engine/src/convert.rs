@@ -67,6 +67,15 @@ impl Converter {
         Ok(view.unwrap())
     }
 
+    /// Draw the picture into `rect` of the output only, the rest black.
+    pub fn place(&self, rect: RECT) {
+        let black = D3D11_VIDEO_COLOR { Anonymous: D3D11_VIDEO_COLOR_0 { RGBA: D3D11_VIDEO_COLOR_RGBA { R: 0.0, G: 0.0, B: 0.0, A: 1.0 } } };
+        unsafe {
+            self.video_context.VideoProcessorSetStreamDestRect(&self.processor, 0, true, Some(&rect));
+            self.video_context.VideoProcessorSetOutputBackgroundColor(&self.processor, false, &black);
+        }
+    }
+
     pub fn convert(&self, target: &ID3D11VideoProcessorOutputView) -> Result<()> {
         // The stream struct borrows the input view: a copy of the pointer that is
         // never released, so the reference count stays right.

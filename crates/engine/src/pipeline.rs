@@ -11,6 +11,7 @@ use crate::{
     mux::Mux,
     replay::{Packet, ReplayBuffer, SECOND, Track},
     rtmp::Stream,
+    stage::{Stage, StageWindow},
 };
 use std::{
     path::PathBuf,
@@ -128,6 +129,9 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     // So does a live stream.
     let mut resume = false;
     let mut resume_stream: Option<StreamTo> = None;
+    // The stage window, when it is wanted. It outlives pipelines.
+    let mut stage: Option<StageWindow> = None;
+    let mut stage_on = false;
     'engine: loop {
         loop {
             match inbox.try_recv() {
@@ -136,6 +140,20 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                     wanted = fixed(&settings);
                     if let Some(running) = &mut pipeline {
                         running.apply(&settings);
+                    }
+                }
+                Ok(Message::Command(Command::Stage(on))) => {
+                    if on != stage_on {
+                        stage_on = on;
+                        // The swap chain goes before the window it draws into.
+                        if let Some(running) = &mut pipeline {
+                            running.stage = None;
+                            running.stage_failed = false;
+                        }
+                        stage = if on { StageWindow::open() } else { None };
+                        if on && stage.is_none() {
+                            shared.fail("The output window could not be opened");
+                        }
                     }
                 }
                 Ok(Message::Command(command)) => match (&mut pipeline, command) {
@@ -177,7 +195,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             }
             continue;
         };
-        if let Err(e) = running.tick(&settings, &shared) {
+        if let Err(e) = running.tick(&settings, &shared, stage.as_ref()) {
             // The display changed size, the GPU reset, or the encoder gave up.
             // Dropping the pipeline completes the recording; say why, start again,
             // and go on recording in a new file.
@@ -194,6 +212,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     // Dropping the pipeline closes the recording's channel; its thread then
     // completes the file, and the join below waits for that.
     drop(pipeline);
+    drop(stage);
     for writer in writers {
         let _ = writer.join();
     }
@@ -313,6 +332,10 @@ struct Pipeline {
     to_preview: Converter,
     preview: (ID3D11Texture2D, ID3D11VideoProcessorOutputView),
     preview_reader: capture::Readback,
+    /// Drawing into the stage window, while there is one.
+    stage: Option<Stage>,
+    /// Drawing into it failed; not tried again until it is turned off and on.
+    stage_failed: bool,
     /// The encoder and the sound that goes with it. They run only while
     /// something wants their packets.
     encoder: Option<(Encoder, Audio)>,
@@ -403,6 +426,8 @@ impl Pipeline {
             to_preview,
             preview: (preview, preview_view),
             preview_reader,
+            stage: None,
+            stage_failed: false,
             encoder: None,
             warming: false,
             replay: None,
@@ -447,7 +472,7 @@ impl Pipeline {
     }
 
     /// One frame: wait for its moment, then capture, convert, encode, route.
-    fn tick(&mut self, settings: &Settings, shared: &Arc<Shared>) -> Result<()> {
+    fn tick(&mut self, settings: &Settings, shared: &Arc<Shared>, stage: Option<&StageWindow>) -> Result<()> {
         let period = Duration::from_secs_f64(1.0 / self.fps as f64);
         let deadline = self.epoch + period.mul_f64(self.tick as f64);
         // Waiting on the display paces the loop and keeps the newest image at hand.
@@ -461,6 +486,7 @@ impl Pipeline {
 
         let work_started = Instant::now();
         self.capture.compose(settings.cursor, settings.clicks);
+        self.show_stage(stage, shared);
         // About thirty pictures a second is plenty for the preview, whatever the
         // frame rate, and only while a window shows it.
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_secs(1);
@@ -571,6 +597,33 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Draws the picture into the stage window, if there is one. Trouble there is
+    /// said once and leaves the recording alone.
+    fn show_stage(&mut self, window: Option<&StageWindow>, shared: &Shared) {
+        let Some(window) = window else {
+            self.stage = None;
+            return;
+        };
+        if self.stage_failed {
+            return;
+        }
+        if self.stage.as_ref().map(|stage| stage.handle) != Some(window.handle) {
+            let from = (self.capture.width, self.capture.height);
+            match Stage::new(&self.capture.device, &self.capture.context, &self.capture.frame, from, self.part, self.fps, window.handle) {
+                Ok(opened) => self.stage = Some(opened),
+                Err(e) => {
+                    self.stage_failed = true;
+                    return shared.fail(format!("Glassview could not draw into the output window: {}", e.message()));
+                }
+            }
+        }
+        if let Err(e) = self.stage.as_mut().unwrap().show() {
+            self.stage = None;
+            self.stage_failed = true;
+            shared.fail(format!("The output window stopped showing the picture: {}", e.message()));
+        }
+    }
+
     fn publish(&mut self, shared: &Shared) {
         let elapsed = self.window_start.elapsed();
         if elapsed >= Duration::from_millis(500) {
@@ -679,7 +732,8 @@ impl Pipeline {
             Command::Stream(None) => self.stream = None,
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
-            Command::Record(true) | Command::Apply(_) => {}
+            // The engine loop handles the stage itself.
+            Command::Record(true) | Command::Apply(_) | Command::Stage(_) => {}
         }
     }
 
