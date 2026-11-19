@@ -67,6 +67,9 @@ What a caller must know beyond the types:
 - If capture cannot run (the display changed mode, a protected screen is showing, no
   hardware encoder), `Snapshot::problem` says why and the engine keeps retrying. An
   open recording is completed first.
+- Protected video (DRM) is black in the picture where Windows blacks it out, and
+  `Snapshot::protected` names the program most likely showing it. Nothing stops,
+  starts again or loses the replay buffer over it, and nothing tries to get round it.
 - Dropping the engine completes the open recording before it returns.
 
 Inside, one thread runs the loop: wait for the frame's moment, take the newest desktop
@@ -86,7 +89,7 @@ holds up capture.
 | Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. It also writes AV1 clips and the trimmed copies of HEVC and AV1 files. |
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
-| Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. |
+| Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. Which program is showing protected video: a browser or player in front, else the topmost one on screen, else the program in front (`protected_by`, unit tested), looked up on a thread of its own each time the masking starts. |
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
 | Live stream | `rtmp.rs` | One more taker of the encoder's packets: RTMP to a streaming service, on a thread of its own. It skips to the next keyframe when the network falls two seconds behind and makes a lost connection again. H.264 and the first sound track only. |
@@ -217,12 +220,23 @@ Not built: playing with sound inside the window.
     rings are drawn there by a shader (`pointer.rs`): through GDI they cost 2 ms a
     frame, half of a frame at 240 fps. Screenshots and thumbnails are copied on
     the GPU and collected by the thread that writes the file (`capture::Grab`).
+14. **Protected video is told, not fought.** Desktop Duplication says on each
+    picture whether Windows blacked out protected content
+    (`ProtectedContentMaskedOut`). `Capture` keeps that for two seconds, since a
+    picture that only moved the pointer says nothing, and the window says it once
+    and keeps a quiet mark. NVIDIA's recorder turns recording and replay off for
+    it; here only the video itself is black.
 9. **A two-second keyframe interval, no B-frames.** That is the grain at which a clip
    or a recording can start, and it keeps packets in display order.
 
 ## Known limits
 
 - An animated pointer (the busy ring) is drawn as its first picture.
+- Protected video is noticed on displays only: Windows Graphics Capture does not
+  say when it blacks out a captured window's video. The program it is put down to
+  is a guess from the windows on screen; a film playing in a browser behind
+  another browser can be put down to the wrong one. It has not been tried with
+  real protected video on this PC.
 - The automatic bit rate grows with the frame rate up to 60 fps and with its power
   0.65 above (1080p High: 35 Mb/s at 60, 55 at 120, 86 at 240). A judgment, not a
   measurement of picture quality.
