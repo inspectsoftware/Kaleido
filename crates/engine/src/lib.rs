@@ -87,6 +87,21 @@ pub fn sources() -> Vec<Source> {
     displays.chain(windows).collect()
 }
 
+/// What happens when the captured picture changes size while it is being
+/// recorded: a game switching from 2560×1440 to a stretched 1280×960, a window
+/// dragged to another size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Resize {
+    /// The recording goes on in a new file, at the new size.
+    NewFile,
+    /// The file goes on at its size; the new picture is fitted in, with black
+    /// bars where its shape differs.
+    #[default]
+    Fit,
+    /// The file goes on at its size; the new picture is stretched to fill it.
+    Stretch,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
     Low,
@@ -146,6 +161,8 @@ pub struct Settings {
     /// The video bit rate, in bits a second. `None` works it out from the
     /// picture size, the frame rate and `quality`.
     pub bitrate: Option<u32>,
+    /// What a change of the captured picture's size does to what is recorded.
+    pub resize: Resize,
 }
 
 #[derive(Clone, Debug)]

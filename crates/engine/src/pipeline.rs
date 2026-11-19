@@ -2,7 +2,7 @@
 //! packets to the replay buffer and the recording.
 use crate::{
     alert::{self, Board},
-    Command, Event, Preview, Quality, Settings, Snapshot, StreamTo, Target,
+    Command, Event, Preview, Quality, Resize, Settings, Snapshot, StreamTo, Target,
     audio::{Audio, Layout},
     capture::{self, Capture},
     desktop,
@@ -85,6 +85,14 @@ fn layout(settings: &Settings) -> Layout {
         (false, _) => Layout::Mixed,
         (true, true) => Layout::Separate,
         (true, false) => Layout::Apps(settings.app_tracks.clone()),
+    }
+}
+
+/// A display's name with its new size, after it changed; a window keeps its name.
+fn desktop_name(capture: &Capture, was: &str) -> String {
+    match was.split_once(" · ") {
+        Some((display, _)) if !capture.is_window() && display.starts_with("Display") => format!("{display} · {}×{}", capture.width, capture.height),
+        _ => was.to_owned(),
     }
 }
 
@@ -220,7 +228,14 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             }
             continue;
         };
-        if let Err(e) = running.tick(&settings, &shared, stage.as_ref().filter(|_| stage_mode == StageMode::Recorded)) {
+        let ticked = running.tick(&settings, &shared, stage.as_ref().filter(|_| stage_mode == StageMode::Recorded));
+        // The picture changed size: unless the user wants a new file for that,
+        // capture starts again and everything after it goes on as it was.
+        let ticked = match ticked {
+            Err(e) if e.code() == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS && settings.resize != Resize::NewFile => running.resize(&settings),
+            other => other,
+        };
+        if let Err(e) = ticked {
             // The display changed size, the GPU reset, or the encoder gave up.
             // Dropping the pipeline completes the recording; say why, start again,
             // and go on recording in a new file.
@@ -357,6 +372,7 @@ struct Pipeline {
     ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     to_preview: Converter,
     preview: (ID3D11Texture2D, ID3D11VideoProcessorOutputView),
+    preview_size: (u32, u32),
     preview_reader: capture::Readback,
     /// Drawing into the stage window, while there is one.
     stage: Option<Stage>,
@@ -455,6 +471,7 @@ impl Pipeline {
             ring,
             to_preview,
             preview: (preview, preview_view),
+            preview_size: small,
             preview_reader,
             stage: None,
             stage_failed: false,
@@ -629,6 +646,33 @@ impl Pipeline {
             self.shown.dropped += now - self.tick - 1;
         }
         self.tick = (self.tick + 1).max(now);
+        Ok(())
+    }
+
+    /// Captures again after the source changed size, keeping the encoder, the
+    /// recording, instant replay and the stream as they are: the new picture is
+    /// fitted into the old size, or stretched to it. A part of a display is
+    /// not followed: the part means nothing at another size.
+    fn resize(&mut self, settings: &Settings) -> Result<()> {
+        if self.part.is_some() {
+            return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
+        }
+        self.stage = None;
+        self.capture.reopen()?;
+        let (device, context) = (&self.capture.device, &self.capture.context);
+        let from = (self.capture.width, self.capture.height);
+        self.to_encoder = Converter::new(device, context, &self.capture.frame, from, None, self.output, self.fps, true)?;
+        let small = self.preview_size;
+        self.to_preview = Converter::new(device, context, &self.capture.frame, from, None, small, self.fps, false)?;
+        if settings.resize == Resize::Fit {
+            self.to_encoder.place(crate::stage::fit(from, self.output));
+        }
+        self.to_preview.place(crate::stage::fit(from, small));
+        for (texture, view) in &mut self.ring {
+            *view = self.to_encoder.target(texture)?;
+        }
+        self.preview.1 = self.to_preview.target(&self.preview.0)?;
+        self.name = desktop_name(&self.capture, &self.name);
         Ok(())
     }
 

@@ -165,23 +165,42 @@ pub struct Capture {
 
 impl Capture {
     pub fn open(display: &Display) -> Result<Self> {
-        unsafe {
-            // The device must live on the adapter that drives this display, or
-            // Desktop Duplication refuses it. On a laptop that is often the
-            // integrated GPU, not the fast one.
-            let (device, context) = device_on(&display.adapter)?;
+        // The device must live on the adapter that drives this display, or
+        // Desktop Duplication refuses it. On a laptop that is often the
+        // integrated GPU, not the fast one.
+        let (device, context) = unsafe { device_on(&display.adapter)? };
+        Self::display_on(&display.output, device, context)
+    }
 
-            let duplication = display.output.DuplicateOutput(&device)?;
+    /// Captures again what this captures, on the same device, so that an
+    /// encoder fed from it can go on: after the display or the window has
+    /// changed its size. The old capture is let go first, as Windows wants
+    /// one duplication of a display at a time.
+    pub fn reopen(&mut self) -> Result<()> {
+        let (device, context) = (self.device.clone(), self.context.clone());
+        let window = self.window.take().map(|feed| feed.handle.0 as isize);
+        self.duplication = None;
+        *self = match (window, self.output.clone()) {
+            (Some(handle), _) => Self::window_on(handle, device, context)?,
+            (None, Some(output)) => Self::display_on(&output, device, context)?,
+            (None, None) => return Err(E_HANDLE.into()),
+        };
+        Ok(())
+    }
+
+    fn display_on(output: &IDXGIOutput1, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
+        unsafe {
+            let duplication = output.DuplicateOutput(&device)?;
             let desc = duplication.GetDesc();
             let (width, height) = (desc.ModeDesc.Width, desc.ModeDesc.Height);
-            let area = display.output.GetDesc()?.DesktopCoordinates;
+            let area = output.GetDesc()?.DesktopCoordinates;
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
             let pointer = crate::pointer::Pointer::new(&device).ok();
             let mut target = None;
             let _ = device.CreateRenderTargetView(&frame, None, Some(&mut target));
-            let mut capture = Self { pointer, target, device, context, output: Some(display.output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
+            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -197,12 +216,19 @@ impl Capture {
     /// border round a window that is being captured; only Windows 11 lets a
     /// program turn that off.
     pub fn open_window(handle: isize, display: &Display) -> Result<Self> {
+        if !unsafe { IsWindow(Some(HWND(handle as _))) }.as_bool() {
+            return Err(E_HANDLE.into());
+        }
+        let (device, context) = unsafe { device_on(&display.adapter)? };
+        Self::window_on(handle, device, context)
+    }
+
+    fn window_on(handle: isize, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
         unsafe {
             let window = HWND(handle as _);
             if !IsWindow(Some(window)).as_bool() {
                 return Err(E_HANDLE.into());
             }
-            let (device, context) = device_on(&display.adapter)?;
             let item: GraphicsCaptureItem = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)?;
             let size = item.Size()?;
             let (width, height) = (size.Width.max(2) as u32, size.Height.max(2) as u32);

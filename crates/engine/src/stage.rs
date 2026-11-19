@@ -156,7 +156,7 @@ fn client_size(handle: isize) -> (u32, u32) {
 
 /// Where a picture of size `from` goes in `to`: as large as fits, in the middle,
 /// with black bars on the sides that are left over.
-fn fit(from: (u32, u32), to: (u32, u32)) -> RECT {
+pub(crate) fn fit(from: (u32, u32), to: (u32, u32)) -> RECT {
     let scale = (to.0 as f64 / from.0.max(1) as f64).min(to.1 as f64 / from.1.max(1) as f64);
     let (width, height) = ((from.0 as f64 * scale).round() as i32, (from.1 as f64 * scale).round() as i32);
     let (left, top) = ((to.0 as i32 - width) / 2, (to.1 as i32 - height) / 2);

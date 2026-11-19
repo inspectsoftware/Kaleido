@@ -414,6 +414,7 @@ impl State {
                 },
             },
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            resize: [glassview_engine::Resize::Fit, glassview_engine::Resize::Stretch, glassview_engine::Resize::NewFile][self.get("video.resize")],
         }
     }
 

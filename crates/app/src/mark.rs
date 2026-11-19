@@ -147,7 +147,7 @@ mod tests {
     #[test]
     #[ignore]
     fn the_mark_is_not_in_what_the_engine_captures() {
-        use glassview_engine::{Codec, Engine, Quality, Settings, Target};
+        use glassview_engine::{Codec, Engine, Quality, Resize, Settings, Target};
         use std::time::{Duration, Instant};
         let mut mark = Mark::new().unwrap();
         let wide = unsafe { GetSystemMetrics(SM_CXSCREEN) } as u32;
@@ -172,6 +172,7 @@ mod tests {
             audio_kilobits: 128,
             voice: Default::default(),
             bitrate: None,
+            resize: Resize::NewFile,
         };
         let engine = Engine::start(settings);
         // The mark's red dot, as the engine sees that corner. This thread has to

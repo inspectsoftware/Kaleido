@@ -7,7 +7,7 @@
 //!
 //! It leaves its files in `target/hardware-test/` so they can be checked with
 //! other tools (ffprobe, a player).
-use glassview_engine::{AppTrack, Codec, Command, Engine, Event, Quality, Settings, Target, sources};
+use glassview_engine::{AppTrack, Codec, Command, Engine, Event, Quality, Resize, Settings, Target, sources};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -70,6 +70,7 @@ fn records_clips_and_takes_a_screenshot() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
 
@@ -188,6 +189,7 @@ fn child_records_until_killed() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -266,6 +268,7 @@ fn a_program_gets_its_own_track() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -325,6 +328,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(7));
@@ -379,6 +383,7 @@ fn a_pause_is_left_out_of_the_recording() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -441,6 +446,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         // With noise suppression and the tone control running too, so that they are met by real sound.
         voice: glassview_engine::Voice { key: Some((0x91, false)), limiter: true, suppress: Some(18.0), tone: [3.0, 0.0, -3.0], ..Default::default() },
         bitrate: Some(4_000_000),
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -578,6 +584,7 @@ fn watch_capture_for_twenty_seconds() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     let started = Instant::now();
@@ -637,6 +644,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -675,6 +683,61 @@ fn a_lost_desktop_does_not_end_the_recording() {
     assert!(readable_frames(files[0]).unwrap() >= 170);
     assert!(readable_frames(files[1]).unwrap() >= 60, "the second file is short");
 }
+/// With `Resize::Fit`, capture starting again at another size (here the same
+/// size, set off by the test switch) keeps the recording in its one file: the
+/// encoder, the file and the replay buffer never notice.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_change_of_size_keeps_the_recording_in_one_file() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-resize");
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(30)),
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+        resize: Resize::Fit,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(1));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(2));
+    let before = engine.snapshot().replay.map(|(kept, _)| kept).unwrap_or_default();
+    glassview_engine::lose_desktop(true);
+    std::thread::sleep(Duration::from_secs(3));
+    let state = engine.snapshot();
+    println!("after capture started again: recording {:?}, replay {:?} (was {before:?}), problem {:?}", state.recording, state.replay, state.problem);
+    assert!(state.recording.is_some_and(|time| time > Duration::from_secs(4)), "the same recording should have gone on: {:?}", state.recording);
+    assert!(state.replay.is_some_and(|(kept, _)| kept > before), "instant replay should have kept its buffer");
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_millis(1500));
+    let events = engine.events();
+    drop(engine);
+    println!("{events:?}");
+    let files: Vec<&PathBuf> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { Some(path) } else { None }).collect();
+    assert_eq!(files.len(), 1, "one file, through the restart of capture");
+    assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))), "nothing should have failed: {events:?}");
+    let info = glassview_engine::probe(files[0]).expect("the file cannot be read");
+    println!("{info:?}, {} frames", readable_frames(files[0]).unwrap());
+    assert!((4.0..7.0).contains(&info.length.as_secs_f32()), "{info:?}");
+}
+
 /// A stand-in window for capture tests: a plain magenta rectangle. Windows only
 /// captures what a window has painted, and a window only paints what is on a
 /// display, so it has to be on screen. It is kept out of the user's way all the
@@ -770,6 +833,7 @@ fn a_window_is_captured_by_itself() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -855,6 +919,7 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -945,6 +1010,7 @@ fn a_picture_of_the_pointer() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(1));
@@ -992,6 +1058,7 @@ fn a_stream_reaches_a_server() {
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: Some(6_000_000),
+        resize: Resize::NewFile,
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(1));
