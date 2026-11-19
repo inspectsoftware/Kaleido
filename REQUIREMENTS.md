@@ -99,6 +99,12 @@ wait until the engine is competitive.
       time (or, if wanted, that replay is armed). It is seen but not recorded
       (checked on a real display), clicks pass through it, and its corner is a
       setting. A game that takes the whole screen for itself covers it
+- [~] In-game overlay menu, as GeForce Experience's Alt + Z: one hotkey (Alt + Z,
+      the user's to change) brings up a panel over the game with recording, pause,
+      instant replay (save, on and off), screenshot, bookmark, the microphone and
+      the output window's programs. Never recorded; works from the tray. Over
+      borderless and windowed games only: exclusive fullscreen would need hooking
+      the game. Tested off screen; not yet seen on a real screen over a real game
 - [x] Background recording: closing the window keeps Glassview in the tray with replay
       and hotkeys running; it can start with Windows, straight to the tray
 - [~] Automatic recovery after application crashes: Windows is asked to start

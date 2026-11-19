@@ -119,6 +119,39 @@ everything, let through for clicks, and kept out of capture by Windows
 (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 version 2004 and later; on an older Windows
 no mark is shown, because it would be recorded).
 
+The overlay (`overlay.rs`, hotkey Alt + Z by default) is GeForce Experience's
+Alt + Z for Glassview: a panel in the middle of the display in front, with
+recording and its time, pause, instant replay (save a clip, on and off), screenshot,
+bookmark, the microphone on and off, and the output window's five program picks.
+Esc, the hotkey again or a click on another window puts it away. It is a window of
+the background thread's, so it works with the main window in the tray, and it is
+kept out of capture like the mark: never in a recording, the replay buffer or the
+output window. It takes the keyboard while open and hands it back to the game.
+
+- How it is drawn: `overlay::draw` lays it out with egui from plain data (`View`),
+  in the kit's tiles, and returns what was clicked. A `Painter` runs egui for it on
+  its own `Context`, `raster.rs` paints egui's triangles into pixels on the CPU,
+  and `UpdateLayeredWindow` shows them with their own see-through corners. Not a
+  second eframe viewport: eframe runs no egui pass for a hidden main window, so a
+  viewport would depend on drawing the whole studio unseen while in the tray, and
+  eframe does not hand out the window to be kept out of capture. Not a second GPU
+  device either: the CPU takes nothing from the GPU the game is using, and the
+  panel is painted only when what it shows changes (the time, once a second) or
+  the pointer moves on it. The same pixels are painted off screen in a test.
+- A click that makes a file (record, clip, screenshot, bookmark) puts the overlay
+  away first: files are named after the program in front, which must be the game.
+  Switches (pause, replay, microphone, the output window's program) leave it open.
+  Replay and the microphone are settings, which the window owns: the overlay
+  queues the flip (`Shared::switches`) and the window carries it out in `logic`,
+  which eframe runs while the window is hidden.
+- Exclusive fullscreen: nothing can be shown over a game that owns the display
+  without reaching into the game, which the project rules forbid. When Windows
+  reports one (`SHQueryUserNotificationState`), the overlay does not open, since
+  taking the keyboard would knock the game out of fullscreen, and says why.
+  Borderless and windowed games are covered like any window.
+- The program the output window is showing is as last asked for by a hotkey or the
+  overlay: the engine does not report it.
+
 Hotkeys are the user's: a click on one, then the new keys (`hotkey.rs` turns them
 into text and into what Windows registers). While one waits for its keys, none is
 registered, so the keys reach the window. A recording can start by itself
@@ -163,7 +196,10 @@ Not built: playing with sound inside the window.
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p glassview` draws the real window from made-up engine
-  state, off screen, to `target/shots/studio.png` and `library.png`. Two tests
+  state, off screen, to `target/shots/studio.png` and `library.png`, and the
+  overlay to `overlay.png`, which the overlay's own CPU painting
+  (`overlay-cpu.png`) must match. The overlay's window is tested off every
+  display and without taking the keyboard: clicks are posted to it. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
   `cargo test -p glassview -- --ignored --test-threads=1`.
 - **Streaming** is tested against ffmpeg playing the RTMP server on this PC: it
@@ -274,6 +310,9 @@ Not built: playing with sound inside the window.
   decoder; Windows ships none.
 - Started with `--hidden` (Start with Windows), the window shows for one frame
   before it hides: eframe shows it after its first paint whatever it is told.
+- The overlay does not open over a game in exclusive fullscreen. If Windows does not
+  let it take the keyboard (it is allowed to after its own hotkey), Esc and a click
+  elsewhere do not close it; the hotkey always does.
 
 ## Look
 
@@ -310,7 +349,8 @@ accent `#ED3A0C`.
 
 - **Several sources in one picture** (OBS scenes): a compositing stage between capture
   and encoder, inside the engine.
-- **Overlay drawn inside a fullscreen game**, webcam.
+- **Overlay drawn inside a game in exclusive fullscreen**: only by hooking the
+  game's drawing, which the project rules forbid. Webcam.
 
 ## Layout
 

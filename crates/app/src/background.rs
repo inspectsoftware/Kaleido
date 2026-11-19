@@ -69,6 +69,8 @@ pub struct Shared {
     pub mark_corner: Arc<AtomicUsize>,
     /// The programs the output window's four hotkeys show.
     pub stage_programs: Arc<Mutex<Vec<String>>>,
+    /// The switches the overlay shows, and the ones flipped in it.
+    pub switches: Arc<Mutex<crate::overlay::Switches>>,
 }
 
 /// If Glassview is already running, asks it to show its window and returns true.
@@ -91,8 +93,8 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 
 /// Hotkey numbers are 1 to 6: clip, record, screenshot, pause, screenshot of the
 /// window in front, bookmark; then 7 to 10 show programs 1 to 4 in the output
-/// window, and 11 goes back to the program in front. The keys themselves are
-/// the user's (`Shared::keys`).
+/// window, and 11 goes back to the program in front; 12 opens or closes the
+/// overlay. The keys themselves are the user's (`Shared::keys`).
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -113,6 +115,10 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         let mut auto = crate::auto::Auto::default();
         let mut looked = Instant::now();
         let mut mark = crate::mark::Mark::new();
+        let mut overlay = crate::overlay::Overlay::new();
+        // The output window's program as last asked for, for the overlay to
+        // show: the engine does not report it.
+        let pinned = std::cell::RefCell::new(None::<String>);
 
         let act = |action: usize| match action {
             1 => engine.send(Command::SaveClip { last: Duration::from_secs(shared.clip.load(Relaxed)) }),
@@ -126,10 +132,16 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 if program.is_empty() {
                     shared.events.lock().unwrap().push(Event::Failed(format!("Program {} for the output window is not set (Hotkeys page)", action - 6)));
                 } else {
+                    // The same program again goes back to the program in front.
+                    let mut now = pinned.borrow_mut();
+                    *now = if now.as_ref() == Some(&program) { None } else { Some(program.clone()) };
                     engine.send(Command::StageShow(Some(program)));
                 }
             }
-            11 => engine.send(Command::StageShow(None)),
+            11 => {
+                pinned.replace(None);
+                engine.send(Command::StageShow(None));
+            }
             _ => {}
         };
         while !shared.stop.load(Relaxed) {
@@ -174,6 +186,13 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 // The low word of lParam says what happened to the icon.
                 let click = message.lParam.0 as u32 & 0xFFFF;
                 match message.message {
+                    WM_HOTKEY if message.wParam.0 == 12 => {
+                        let failed = match &mut overlay {
+                            Some(overlay) => overlay.toggle().err(),
+                            None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
+                        };
+                        shared.events.lock().unwrap().extend(failed.map(Event::Failed));
+                    }
                     WM_HOTKEY => act(message.wParam.0),
                     TRAY if click == WM_LBUTTONUP => shared.show.store(true, Relaxed),
                     TRAY if click == WM_RBUTTONUP => match menu(window, engine.snapshot().recording.is_some(), &registered) {
@@ -202,7 +221,20 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 shared.events.lock().unwrap().extend(events);
                 wake();
             }
-            std::thread::sleep(Duration::from_millis(30));
+            // The overlay paints again when what it shows changes or it was pointed at.
+            if let Some(overlay) = overlay.as_mut().filter(|overlay| overlay.is_open()) {
+                let view = crate::overlay::view(&engine.snapshot(), &shared, pinned.borrow().clone());
+                match overlay.step(&view) {
+                    Some(crate::overlay::Pick::Hotkey(number)) => act(number),
+                    Some(crate::overlay::Pick::Flip(key)) => {
+                        shared.switches.lock().unwrap().flipped.push(key);
+                        wake();
+                    }
+                    None => {}
+                }
+            }
+            // Up to 30 ms, or until a message comes: the overlay answers the pointer at once.
+            let _ = MsgWaitForMultipleObjects(None, false, 30, QS_ALLINPUT);
         }
         let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
         let _ = DestroyWindow(window);

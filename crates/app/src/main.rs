@@ -16,6 +16,8 @@ mod hotkey;
 mod kit;
 mod library;
 mod mark;
+mod overlay;
+mod raster;
 mod settings;
 mod state;
 mod studio;
@@ -87,6 +89,7 @@ impl App {
         shared.mark.store(state.get("app.mark"), Relaxed);
         shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
         *shared.stage_programs.lock().unwrap() = state.stage_programs();
+        shared.switches.lock().unwrap().follow(&state);
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -110,6 +113,34 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
+        // Switches flipped in the overlay. The window may be hidden, so they
+        // are carried out here and not when it is next drawn.
+        let flipped = std::mem::take(&mut self.shared.switches.lock().unwrap().flipped);
+        for key in flipped {
+            let now = self.state.get(key);
+            self.state.set(key, 1 - now);
+        }
+        self.carry_out();
+    }
+
+    /// Hands changed settings to the engine and the background thread, and saves them.
+    fn carry_out(&mut self) {
+        let state = &mut self.state;
+        if std::mem::take(&mut state.changed) {
+            self.engine.send(Command::Apply(state.settings()));
+            self.engine.send(Command::Stage(state.stage_mode()));
+            *self.shared.stage_programs.lock().unwrap() = state.stage_programs();
+            self.shared.switches.lock().unwrap().follow(state);
+            self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
+            self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
+            *self.shared.keys.lock().unwrap() = state.hotkeys();
+            self.shared.auto.store(state.get("rec.auto"), Relaxed);
+            *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
+            self.shared.mark.store(state.get("app.mark"), Relaxed);
+            self.shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
+            win::start_with_windows(state.get("app.startup") == 1);
+            state.save(&self.settings_file);
         }
     }
 
@@ -211,23 +242,10 @@ impl App {
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
             }
         }
-        if std::mem::take(&mut state.changed) {
-            self.engine.send(Command::Apply(state.settings()));
-            self.engine.send(Command::Stage(state.stage_mode()));
-            *self.shared.stage_programs.lock().unwrap() = state.stage_programs();
-            self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
-            self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
-            *self.shared.keys.lock().unwrap() = state.hotkeys();
-            self.shared.auto.store(state.get("rec.auto"), Relaxed);
-            *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
-            self.shared.mark.store(state.get("app.mark"), Relaxed);
-            self.shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
-            win::start_with_windows(state.get("app.startup") == 1);
-            state.save(&self.settings_file);
-        }
+        self.carry_out();
 
         // While a new hotkey is being pressed, the old ones must not fire.
-        self.shared.keys_paused.store(state.binding.is_some(), Relaxed);
+        self.shared.keys_paused.store(self.state.binding.is_some(), Relaxed);
 
         // The preview changes 30 times a second.
         ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -516,6 +534,53 @@ mod shots {
         });
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("library.png")).unwrap();
+    }
+
+    /// The overlay, off screen, to `target/shots/overlay.png`. The same panel is
+    /// also painted on the CPU, as the overlay's window paints it, to
+    /// `overlay-cpu.png`: the two must look the same.
+    #[test]
+    fn render_overlay() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let view = overlay::sample();
+        let mut step = 0;
+        let mut harness = egui_kittest::Harness::builder().with_size(overlay::SIZE).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            overlay::draw(ui, &view);
+        });
+        harness.run_steps(4);
+        let gpu = harness.render().unwrap();
+        gpu.save(out.join("overlay.png")).unwrap();
+        drop(harness);
+
+        let painted = overlay::Painter::new().paint(&view, Vec::new(), 1.5);
+        let cpu = image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied()));
+        cpu.save(out.join("overlay-cpu.png")).unwrap();
+        // And with nothing running, to `overlay-idle.png`.
+        let idle = overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, pinned: None, problem: Some("A protected screen is showing".into()), ..view.clone() };
+        let painted_idle = overlay::Painter::new().paint(&idle, Vec::new(), 1.5);
+        image::RgbaImage::from_fn(painted_idle.width as u32, painted_idle.height as u32, |x, y| image::Rgba(painted_idle.pixels[y as usize * painted_idle.width + x as usize].to_srgba_unmultiplied())).save(out.join("overlay-idle.png")).unwrap();
+        assert_eq!(gpu.dimensions(), cpu.dimensions());
+        // Inside the rounded corners, colour by colour: the two may part only
+        // where edges are smoothed.
+        let (wide, high) = cpu.dimensions();
+        let (mut total, mut far) = (0u64, 0u64);
+        for y in 16..high - 16 {
+            for x in 16..wide - 16 {
+                let (a, b) = (gpu.get_pixel(x, y), cpu.get_pixel(x, y));
+                let off = (0..3).map(|i| a[i].abs_diff(b[i]) as u64).max().unwrap();
+                total += off;
+                far += (off > 48) as u64;
+            }
+        }
+        let count = ((wide - 32) * (high - 32)) as u64;
+        println!("CPU against GPU: {:.2} apart on average, {far} of {count} pixels far apart", total as f64 / count as f64);
+        assert!(total as f64 / (count as f64) < 2.0 && far * 200 < count, "the CPU painting does not match the GPU's");
     }
 
     /// The library with real files, read by the real reader thread: the ones the
