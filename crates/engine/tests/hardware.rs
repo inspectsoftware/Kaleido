@@ -1326,3 +1326,136 @@ fn a_stream_reaches_a_server() {
     let decoded = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&taken).args(["-f", "null", "-"]).output().unwrap();
     assert!(decoded.stderr.is_empty(), "what arrived does not decode: {}", String::from_utf8_lossy(&decoded.stderr));
 }
+
+/// Writes one second of a 1 kHz tone at half of full scale, 48 kHz stereo, as a WAV.
+fn tone_file(file: &std::path::Path) {
+    let samples: Vec<i16> = (0..48_000).flat_map(|i| [((i as f32 / 48.0 * std::f32::consts::TAU).sin() * 16_384.0) as i16; 2]).collect();
+    let data = samples.len() as u32 * 2;
+    let mut bytes = Vec::new();
+    for part in [&b"RIFF"[..], &(36 + data).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &48_000u32.to_le_bytes(), &192_000u32.to_le_bytes(), &4u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &data.to_le_bytes()] {
+        bytes.extend_from_slice(part);
+    }
+    bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// Where the sound in a file's mix is loud, in frames from its start: the
+/// first and the last loud frame, and the loudest frame outside them.
+fn loud_stretch(mix: &[[f32; 2]]) -> (usize, usize, f32) {
+    let loud = |frame: &[f32; 2]| frame[0].abs().max(frame[1].abs()) > 0.05;
+    let first = mix.iter().position(loud).expect("no sound in the mix");
+    let last = mix.iter().rposition(loud).unwrap();
+    // A coded sound rings a little past its ends: 50 ms either side are not looked at.
+    let outside = mix[..first.saturating_sub(2400)].iter().chain(&mix[(last + 2400).min(mix.len())..]);
+    (first, last, outside.fold(0f32, |most, frame| most.max(frame[0].abs().max(frame[1].abs()))))
+}
+
+/// Records about eight seconds with a one-second sound at half volume played two
+/// seconds after Record, and saves a clip of the last five. System sound and the
+/// microphone are off, so the sound is all the file can hold. Returns the
+/// recording and the clip.
+fn record_a_sound(folder: &std::path::Path, separate: bool) -> (PathBuf, PathBuf) {
+    let _ = std::fs::remove_dir_all(folder);
+    std::fs::create_dir_all(folder).unwrap();
+    let tone = folder.join("tone.wav");
+    tone_file(&tone);
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(30)),
+        folder: folder.to_owned(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: false,
+        microphone: false,
+        separate_audio: separate,
+        app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+        resize: Resize::NewFile,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(2));
+    engine.send(Command::Sound(glassview_engine::Sound { file: tone, volume: 0.5 }));
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::SaveClip { last: Duration::from_secs(5) });
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_secs(2));
+    let events = engine.events();
+    drop(engine);
+    println!("{events:#?}");
+    assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))), "something failed");
+    let saved = |clip: bool| events.iter().find_map(|event| match event {
+        Event::ClipSaved(path) if clip => Some(path.clone()),
+        Event::RecordingSaved(path) if !clip => Some(path.clone()),
+        _ => None,
+    });
+    (saved(false).expect("no recording"), saved(true).expect("no clip"))
+}
+
+/// Sound track `track` of a file, in Windows' numbering.
+fn sound_track(file: &std::path::Path, track: usize) -> Vec<[f32; 2]> {
+    glassview_engine::decode_sound(file, track).unwrap_or_else(|e| panic!("track {track} of {} could not be read back: {e}", file.display()))
+}
+
+fn seconds(frames: usize) -> f32 {
+    frames as f32 / 48_000.0
+}
+
+/// A sound at a hotkey is in the recording and in a clip, at the moment it was
+/// played, as long as the file and at the volume asked for. Nothing is played on
+/// the speakers: the engine has no way to.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_sound_is_in_the_recording_and_not_on_the_speakers() {
+    let (recording, clip) = record_a_sound(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-sound"), false);
+    assert_eq!(streams(&recording).unwrap(), 2, "the video and the mix");
+    let mix = sound_track(&recording, 0);
+    let (first, last, outside) = loud_stretch(&mix);
+    println!("recording: loud from {:.3} s to {:.3} s, the loudest elsewhere {outside}", seconds(first), seconds(last));
+    // The recording starts on a keyframe up to 2 s before Record, and the sound
+    // came 2 s after Record. A keyframe is every 120 pictures at 60 fps: on a PC
+    // that encodes fewer a second (33 on an Iris Xe laptop) they are further apart.
+    assert!((1.8..6.0).contains(&seconds(first)), "the sound starts {} s in", seconds(first));
+    assert!((seconds(last - first) - 1.0).abs() < 0.03, "the one-second sound lasted {} s", seconds(last - first));
+    assert!(outside < 0.01, "the mix is not silent outside the sound: {outside}");
+    // A tone peaking at 0.5, at half volume: its root mean square is 0.25 / √2.
+    let rms = (mix[first..last].iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / (last - first) as f32).sqrt();
+    println!("recording: the sound's level {rms}, 0.177 asked for");
+    assert!((0.16..0.19).contains(&rms), "the sound is at {rms}, not at half volume");
+
+    let (first, last, outside) = loud_stretch(&sound_track(&clip, 0));
+    println!("clip: loud from {:.3} s to {:.3} s, the loudest elsewhere {outside}", seconds(first), seconds(last));
+    assert!((seconds(last - first) - 1.0).abs() < 0.03 && outside < 0.01, "the clip's sound is not whole");
+}
+
+/// With separate tracks the sound is in the mix and on the system sound track,
+/// in the same place, and not on the microphone's. Windows does not number a
+/// file's sound tracks in the file's order, so they are told apart by what
+/// they hold: two carry the sound, one is silent.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_sound_is_on_the_mix_and_the_system_sound_track() {
+    let (recording, _) = record_a_sound(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-sound-tracks"), true);
+    assert_eq!(track_names(&recording), ["Everything", "System sound", "Microphone"]);
+    let tracks: Vec<Vec<[f32; 2]>> = (0..3).map(|track| sound_track(&recording, track)).collect();
+    let loudest = |track: &[[f32; 2]]| track.iter().fold(0f32, |most, frame| most.max(frame[0].abs().max(frame[1].abs())));
+    println!("the loudest on each track: {:?}", tracks.iter().map(|track| loudest(track)).collect::<Vec<_>>());
+    let (silent, heard): (Vec<&Vec<[f32; 2]>>, Vec<&Vec<[f32; 2]>>) = tracks.iter().partition(|track| loudest(track) < 0.001);
+    assert_eq!((silent.len(), heard.len()), (1, 2), "the sound should be on two tracks of three");
+    let (a, b) = (loud_stretch(heard[0]), loud_stretch(heard[1]));
+    assert!(a.0.abs_diff(b.0) < 480 && a.1.abs_diff(b.1) < 480, "the two tracks have it in different places: {a:?} and {b:?}");
+    assert!((seconds(a.1 - a.0) - 1.0).abs() < 0.03 && a.2 < 0.01, "{a:?}");
+}

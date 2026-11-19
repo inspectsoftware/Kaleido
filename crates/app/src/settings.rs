@@ -20,9 +20,16 @@ pub enum Ctl {
     Secret(&'static str),
     /// The output folder: shows the path, a click picks another.
     Folder,
-    /// A picture or GIF file for an alert: shows its name, a click picks
-    /// another, and a button beside it shows it in the video now.
-    File,
+    /// A file for an alert, a picture or a sound: shows its name, a click
+    /// picks another, and a button beside it shows or plays it in the video now.
+    File(Media),
+}
+
+/// What an alert's file holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Media {
+    Picture,
+    Sound,
 }
 
 pub struct Item {
@@ -39,7 +46,7 @@ impl Item {
         match self.ctl {
             Ctl::Toggle => 2,
             Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
-            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File => 1,
+            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => 1,
         }
     }
 }
@@ -129,19 +136,30 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Alerts", &[
         ("", &[
-            item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File, 0),
+            item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File(Media::Picture), 0),
             item("key.alert1", "Show picture 1", "", Ctl::Key("Ctrl + Shift + 1"), 0),
-            item("alert.p2", "Picture 2", "", Ctl::File, 0),
+            item("alert.p2", "Picture 2", "", Ctl::File(Media::Picture), 0),
             item("key.alert2", "Show picture 2", "", Ctl::Key("Ctrl + Shift + 2"), 0),
-            item("alert.p3", "Picture 3", "", Ctl::File, 0),
+            item("alert.p3", "Picture 3", "", Ctl::File(Media::Picture), 0),
             item("key.alert3", "Show picture 3", "", Ctl::Key("Ctrl + Shift + 3"), 0),
-            item("alert.p4", "Picture 4", "", Ctl::File, 0),
+            item("alert.p4", "Picture 4", "", Ctl::File(Media::Picture), 0),
             item("key.alert4", "Show picture 4", "", Ctl::Key("Ctrl + Shift + 4"), 0),
         ]),
         ("How they show", &[
             item("alert.time", "For", "Another picture's hotkey replaces the one on show", Ctl::Seg(&["3 s", "5 s", "10 s"]), 1),
             item("alert.place", "Where", "", Ctl::Drop(&["In the middle", "Top left", "Top right", "Bottom left", "Bottom right"]), 2),
             item("alert.size", "Size", "Its height against the video's: a fifth, a third, or more than half", Ctl::Seg(&["Small", "Medium", "Large"]), 1),
+        ]),
+        ("Sounds", &[
+            item("sound.p1", "Sound 1", "A WAV, MP3 or M4A file played into the video at its hotkey: heard in recordings, instant replay and a live stream, never on your speakers, so only those who watch hear it. For now not in the output window for Discord: Discord takes a shared window's sound from the program it belongs to. Up to a minute of it", Ctl::File(Media::Sound), 0),
+            item("key.sound1", "Play sound 1", "", Ctl::Key("Ctrl + Shift + 5"), 0),
+            item("sound.p2", "Sound 2", "", Ctl::File(Media::Sound), 0),
+            item("key.sound2", "Play sound 2", "", Ctl::Key("Ctrl + Shift + 6"), 0),
+            item("sound.p3", "Sound 3", "", Ctl::File(Media::Sound), 0),
+            item("key.sound3", "Play sound 3", "", Ctl::Key("Ctrl + Shift + 7"), 0),
+            item("sound.p4", "Sound 4", "", Ctl::File(Media::Sound), 0),
+            item("key.sound4", "Play sound 4", "", Ctl::Key("Ctrl + Shift + 8"), 0),
+            item("sound.volume", "Volume", "Against the file as it is. Another sound's hotkey, or the same one again, cuts the one playing short", Ctl::Seg(&["25 %", "50 %", "75 %", "100 %"]), 3),
         ]),
     ]),
     ("Stream", &[
@@ -181,7 +199,7 @@ pub fn reset(s: &mut State, page: usize) {
         match it.ctl {
             Ctl::Key(default) => drop(s.keys.insert(it.key, default.to_owned())),
             Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
-            Ctl::Text(_) | Ctl::Secret(_) | Ctl::File => drop(s.words.insert(it.key, String::new())),
+            Ctl::Text(_) | Ctl::Secret(_) | Ctl::File(_) => drop(s.words.insert(it.key, String::new())),
             _ => {}
         }
         s.set(it.key, it.default);
@@ -258,7 +276,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
         Ctl::Key(_) => (kit::chip_w(ui, &keys), 26.0),
-        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File => (avail, 36.0),
+        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => (avail, 36.0),
     };
     // A control too wide to share the line goes under its title, as in the reference.
     let stacked = cw > avail * 0.5;
@@ -325,17 +343,21 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
             }
             None
         }
-        Ctl::File => {
-            let try_w = kit::button_w(ui, "", "Show now", false);
+        Ctl::File(media) => {
+            let (empty, now) = match media {
+                Media::Picture => ("Pick a picture or GIF", "Show now"),
+                Media::Sound => ("Pick a sound", "Play now"),
+            };
+            let try_w = kit::button_w(ui, "", now, false);
             let file = s.words.get(it.key).map(|path| path.trim().to_owned()).unwrap_or_default();
-            let name = if file.is_empty() { "Pick a picture or GIF".to_owned() } else { kit::elide_front(ui, &file, kit::f(13.5), c.width() - try_w - 40.0) };
+            let name = if file.is_empty() { empty.to_owned() } else { kit::elide_front(ui, &file, kit::f(13.5), c.width() - try_w - 40.0) };
             let pick = Rect::from_min_max(c.min, pos2(c.right() - try_w - kit::GAP, c.bottom()));
             if kit::well_button(ui, pick, it.key, &name).clicked() {
-                s.actions.push(Action::PickFile(it.key));
+                s.actions.push(Action::PickFile(it.key, media));
             }
             let show = Rect::from_min_max(pos2(pick.right() + kit::GAP, c.top()), c.max);
-            if kit::button(ui, show, (it.key, "show"), "", "Show now", false, kit::Kind::Plain).clicked() {
-                s.actions.push(Action::TryAlert(it.key));
+            if kit::button(ui, show, (it.key, "show"), "", now, false, kit::Kind::Plain).clicked() {
+                s.actions.push(if media == Media::Sound { Action::TrySound(it.key) } else { Action::TryAlert(it.key) });
             }
             None
         }

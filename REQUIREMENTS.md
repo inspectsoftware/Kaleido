@@ -235,6 +235,12 @@ this PC (ffmpeg), not yet against Twitch or YouTube themselves.
 - [ ] Webcam overlays
 - [ ] Browser sources
 - [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay and the output window for Discord, not on the user's screen. No video files yet
+- [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
+      files (WAV, MP3, M4A) on Ctrl + Shift + 5 to 8 and a volume, mixed into the
+      mix track (and the system sound track, with separate tracks) of recordings,
+      instant replay and a live stream, never played on the speakers. Not in the
+      output window for Discord yet: Discord takes a window's sound from the
+      program that owns it. Checked by reading a recording back
 - [ ] Text overlays
 - [ ] Chroma key
 - [~] Audio mixer: the stream carries the mix of system sound and microphone, with
