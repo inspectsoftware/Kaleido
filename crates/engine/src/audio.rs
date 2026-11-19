@@ -1,9 +1,9 @@
-//! Sound: what the PC plays and the microphone, mixed into one stereo track and
-//! encoded to AAC. Capture runs on its own thread; `Audio::poll` turns what it
+//! Sound: what the PC plays and the microphone, mixed into one stereo track (and
+//! with separate tracks, laid out on several) and encoded to AAC. Capture runs on its own thread; `Audio::poll` turns what it
 //! has gathered into packets.
 use crate::replay::{Packet, SECOND, Track};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     mem::ManuallyDrop,
     sync::{
         Arc, Mutex,
@@ -16,10 +16,12 @@ use std::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::{
     Win32::{
-        Foundation::E_FAIL,
+        Foundation::{CloseHandle, E_FAIL, FILETIME},
         Media::{Audio::*, MediaFoundation::*},
         System::{
             Com::{BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, StructuredStorage::PROPVARIANT},
+            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
             Variant::VT_BLOB,
         },
     },
@@ -55,17 +57,30 @@ pub enum Layout {
     /// Everything, then the programs with no track of their own, then the
     /// microphone, then one track for each `AppTrack`.
     Apps(Vec<AppTrack>),
+    /// Everything, the microphone, then this many tracks that programs take
+    /// for themselves as they start making sound (see `Slots`). A program that
+    /// finds them all taken is in the mix only.
+    Programs(usize),
 }
 
+/// In `Layout::Programs`, the track the first program track is.
+const FIRST_PROGRAM_TRACK: usize = 2;
+
 impl Layout {
-    /// What each track holds, for players and editors that show track names.
-    pub(crate) fn names(&self) -> Vec<String> {
+    /// What each track holds, for players and editors that show track names. A
+    /// program track is named after the program that took it.
+    pub(crate) fn names(&self, slots: &Slots) -> Vec<String> {
         let fixed: &[&str] = match self {
             Layout::Mixed => &["Everything"],
             Layout::Separate => &["Everything", "System sound", "Microphone"],
             Layout::Apps(_) => &["Everything", "Games and other programs", "Microphone"],
+            Layout::Programs(_) => &["Everything", "Microphone"],
         };
-        let named = if let Layout::Apps(named) = self { named.iter().map(|track| track.name.clone()).collect() } else { Vec::new() };
+        let named = match self {
+            Layout::Apps(named) => named.iter().map(|track| track.name.clone()).collect(),
+            Layout::Programs(count) => (0..*count).map(|slot| slots.holder(slot).map_or_else(|| format!("Program {}", slot + 1), str::to_owned)).collect(),
+            _ => Vec::new(),
+        };
         fixed.iter().map(|name| name.to_string()).chain(named).collect()
     }
 
@@ -74,7 +89,139 @@ impl Layout {
             Layout::Mixed => 1,
             Layout::Separate => 3,
             Layout::Apps(named) => 3 + named.len(),
+            Layout::Programs(count) => FIRST_PROGRAM_TRACK + count,
         }
+    }
+}
+
+/// Where a program's sound goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Heard {
+    /// Onto this audio track of the file, counted from 0, and into the mix.
+    Track(usize),
+    /// Into the mix only.
+    Mix,
+    /// Nowhere: the user left the program out.
+    LeftOut,
+}
+
+/// Which program each program track holds. A free track goes to the first
+/// program heard making sound, and stays its for as long as sound is captured:
+/// a file's set of tracks is fixed when the file starts, and the replay buffer
+/// and its clips span many minutes, so a track must never change hands.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Slots(Vec<Option<String>>);
+
+impl Slots {
+    pub(crate) fn new(count: usize) -> Self {
+        Self(vec![None; count])
+    }
+
+    /// The program that holds a track, if one does.
+    fn holder(&self, slot: usize) -> Option<&str> {
+        self.0.get(slot)?.as_deref()
+    }
+
+    /// The track a program holds. Case does not matter.
+    fn of(&self, program: &str) -> Option<usize> {
+        self.0.iter().position(|held| held.as_deref().is_some_and(|held| held.eq_ignore_ascii_case(program)))
+    }
+
+    /// The track of a program that is making sound: its own, or the first free
+    /// one. `None` when the others are all taken, or the program has no name
+    /// to give a track (Windows would not say what it is).
+    fn take(&mut self, program: &str) -> Option<usize> {
+        if let Some(slot) = self.of(program) {
+            return Some(slot);
+        }
+        let free = self.0.iter().position(Option::is_none).filter(|_| !program.is_empty())?;
+        self.0[free] = Some(program.to_owned());
+        Some(free)
+    }
+}
+
+/// Where a program's sound goes in a layout. `loud` says it is making sound
+/// right now, which is what takes it a program track.
+fn route(layout: &Layout, slots: &mut Slots, program: &str, left_out: &[String], loud: bool) -> Heard {
+    if left_out.iter().any(|out| out.eq_ignore_ascii_case(program)) {
+        return Heard::LeftOut;
+    }
+    match layout {
+        Layout::Mixed | Layout::Separate => Heard::Mix,
+        // Track 1 is every program without a track of its own.
+        Layout::Apps(tracks) => Heard::Track(tracks.iter().position(|track| track.apps.iter().any(|app| app.eq_ignore_ascii_case(program))).map_or(1, |named| 3 + named)),
+        Layout::Programs(_) => {
+            let slot = if loud { slots.take(program) } else { slots.of(program) };
+            slot.map_or(Heard::Mix, |slot| Heard::Track(FIRST_PROGRAM_TRACK + slot))
+        }
+    }
+}
+
+/// For each process, whether another in the list descends from it. Process
+/// loopback takes a program together with every program it started, so such a
+/// capture holds the other's sound as well. `parent` walks up the tree; a walk
+/// stops after 64 steps in case the tree Windows reports has a loop.
+fn covering(pids: &[u32], parent: impl Fn(u32) -> Option<u32>) -> Vec<bool> {
+    let mut covers = vec![false; pids.len()];
+    for &pid in pids {
+        let mut at = pid;
+        for _ in 0..64 {
+            match parent(at) {
+                Some(up) if up != pid => {
+                    if let Some(found) = pids.iter().position(|&other| other == up) {
+                        covers[found] = true;
+                    }
+                    at = up;
+                }
+                _ => break,
+            }
+        }
+    }
+    covers
+}
+
+/// Which process started which, as Windows has it right now.
+struct Tree(HashMap<u32, u32>);
+
+impl Tree {
+    fn now() -> Self {
+        let mut parents = HashMap::new();
+        unsafe {
+            if let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+                let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+                while more {
+                    parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                    more = Process32NextW(snapshot, &mut entry).is_ok();
+                }
+                let _ = CloseHandle(snapshot);
+            }
+        }
+        Self(parents)
+    }
+
+    fn covering(&self, pids: &[u32]) -> Vec<bool> {
+        covering(pids, |pid| self.parent(pid))
+    }
+
+    /// A process's parent, while that is still running. Windows gives a dead
+    /// parent's number to new processes, and one that started after the child
+    /// cannot be its parent.
+    fn parent(&self, pid: u32) -> Option<u32> {
+        let up = *self.0.get(&pid)?;
+        (up != 0 && started(up)? <= started(pid)?).then_some(up)
+    }
+}
+
+/// When a process started, in Windows' 100 ns units.
+fn started(pid: u32) -> Option<u64> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut created, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let read = GetProcessTimes(process, &mut created, &mut ended, &mut kernel, &mut user);
+        let _ = CloseHandle(process);
+        read.ok()?;
+        Some((created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64)
     }
 }
 
@@ -85,8 +232,13 @@ pub struct Mixer {
     pub gain: [AtomicU32; 2],
     /// Loudest sample of the last moment, after gain, as the bits of an `f32`.
     pub level: [AtomicU32; 2],
-    /// The programs being captured on their own, and the app track each is in.
-    pub apps: Mutex<Vec<(String, Option<usize>)>>,
+    /// The programs being captured on their own and where each one's sound
+    /// goes, and the programs that hold a track but are not playing now.
+    pub apps: Mutex<Vec<(String, Heard)>>,
+    /// Programs recorded on no track, not even the mix. Case does not matter.
+    pub left_out: Mutex<Vec<String>>,
+    /// With `Layout::Programs`: which program holds each program track.
+    slots: Mutex<Slots>,
     /// How the microphone is treated.
     pub voice: Mutex<crate::voice::Voice>,
     stop: AtomicBool,
@@ -100,8 +252,7 @@ pub struct Audio {
     /// One encoder per track, with the size of its output buffer.
     encoders: Vec<(IMFTransform, u32)>,
     kind: IMFMediaType,
-    /// What each track holds, in track order.
-    pub names: Vec<String>,
+    layout: Layout,
 }
 
 impl Audio {
@@ -120,14 +271,21 @@ impl Audio {
             gain: [AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())],
             level: [AtomicU32::new(0), AtomicU32::new(0)],
             apps: Mutex::new(Vec::new()),
+            left_out: Mutex::new(Vec::new()),
+            slots: Mutex::new(Slots::new(if let Layout::Programs(count) = layout { count } else { 0 })),
             voice: Mutex::new(Default::default()),
             stop: AtomicBool::new(false),
         });
-        let names = layout.names();
         let (sender, chunks) = channel();
-        let for_thread = mixer.clone();
-        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread, sender, layout)).ok();
-        Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap(), names })
+        let for_thread = (mixer.clone(), layout.clone());
+        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1)).ok();
+        Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap(), layout })
+    }
+
+    /// What each track holds, in track order, as of now: a file takes the
+    /// names when it starts.
+    pub fn names(&self) -> Vec<String> {
+        self.layout.names(&self.mixer.slots.lock().unwrap())
     }
 
     /// The format of each audio track, in track order, for the file writer.
@@ -398,11 +556,32 @@ impl Line {
 /// One program's sound, captured on its own.
 struct App {
     pid: u32,
-    /// The program's file name without ".exe", in lower case.
+    /// The program's file name without ".exe".
     name: String,
-    /// Which of the layout's app tracks it belongs to; `None` is "the others".
-    track: Option<usize>,
+    /// Another program being captured was started by this one, so this
+    /// capture holds that one's sound too. It is then used for nothing, so no
+    /// sound is heard twice; its own sound is lost meanwhile.
+    covers: bool,
+    heard: Heard,
     line: Line,
+}
+
+/// Sound louder than this, -60 dB, is a program making sound. Programs that
+/// keep their sound open while quiet send exact zeros or close to it.
+const AUDIBLE: f32 = 0.001;
+
+/// What the window is told: each program heard, once, and where its sound
+/// goes; then the programs that hold a track and are not playing now.
+fn routing(apps: &[App], slots: &Slots) -> Vec<(String, Heard)> {
+    let mut list: Vec<(String, Heard)> = Vec::new();
+    let held = slots.0.iter().enumerate().filter_map(|(slot, held)| Some((held.as_deref()?, Heard::Track(FIRST_PROGRAM_TRACK + slot))));
+    // A program Windows will not name is left off the list: there is nothing to show for it.
+    for (name, to) in apps.iter().filter(|app| !app.covers && !app.name.is_empty()).map(|app| (app.name.as_str(), app.heard)).chain(held) {
+        if !list.iter().any(|(seen, _)| seen.eq_ignore_ascii_case(name)) {
+            list.push((name.to_owned(), to));
+        }
+    }
+    list
 }
 
 /// Tells `open_process` that Windows has finished opening a program's sound.
@@ -435,10 +614,11 @@ fn playing(devices: &IMMDeviceEnumerator) -> Vec<u32> {
     found
 }
 
-/// A process's program name: its file name without ".exe", in lower case.
+/// A process's program name: its file name without ".exe", as Task Manager
+/// shows it. A track is named after it.
 fn program(pid: u32) -> String {
     let path = crate::desktop::program_path(pid);
-    path.and_then(|path| Some(path.file_stem()?.to_string_lossy().to_lowercase())).unwrap_or_default()
+    path.and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned())).unwrap_or_default()
 }
 
 /// The capture thread. Every 10 ms it sends the next piece of every track,
@@ -455,6 +635,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
     let mut apps: Vec<App> = Vec::new();
     // Programs whose sound Windows would not hand over. Not asked again.
     let mut refused: Vec<u32> = Vec::new();
+    let mut left_out: Vec<String> = Vec::new();
     let mut fresh = VecDeque::new();
     let mut retry = Instant::now();
     let started = Instant::now();
@@ -471,7 +652,12 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
                     line.input = Input::open(devices, which).ok();
                 }
             }
-            if let Layout::Apps(tracks) = &layout {
+            left_out = mixer.left_out.lock().unwrap().clone();
+            // Programs are captured one by one only where that is needed: for
+            // tracks of their own, or to leave some out.
+            if matches!(layout, Layout::Mixed | Layout::Separate) && left_out.is_empty() {
+                apps.clear();
+            } else {
                 let playing = playing(devices);
                 apps.retain(|app| playing.contains(&app.pid));
                 refused.retain(|pid| playing.contains(pid));
@@ -480,16 +666,22 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
                         continue;
                     }
                     match Input::open_process(pid) {
-                        Ok(input) => {
-                            let name = program(pid);
-                            let track = tracks.iter().position(|track| track.apps.iter().any(|app| app.eq_ignore_ascii_case(&name)));
-                            apps.push(App { pid, name, track, line: Line { input: Some(input), ..Default::default() } });
-                        }
+                        Ok(input) => apps.push(App { pid, name: program(pid), covers: false, heard: Heard::Mix, line: Line { input: Some(input), ..Default::default() } }),
                         Err(_) => refused.push(pid),
                     }
                 }
-                *mixer.apps.lock().unwrap() = apps.iter().map(|app| (app.name.clone(), app.track)).collect();
+                // A lone program cannot hold another's sound; that saves asking Windows for the tree.
+                let pids: Vec<u32> = apps.iter().map(|app| app.pid).collect();
+                let covers = if pids.len() > 1 { Tree::now().covering(&pids) } else { vec![false; pids.len()] };
+                for (app, covers) in apps.iter_mut().zip(covers) {
+                    app.covers = covers;
+                }
             }
+            let mut slots = mixer.slots.lock().unwrap();
+            for app in &mut apps {
+                app.heard = route(&layout, &mut slots, &app.name, &left_out, false);
+            }
+            *mixer.apps.lock().unwrap() = routing(&apps, &slots);
             retry = Instant::now() + Duration::from_secs(1);
         }
         let now = (started.elapsed().as_secs_f64() * RATE as f64) as u64;
@@ -526,41 +718,142 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
         treatment.run(&voice, open, &mut heard[MICROPHONE]);
         let peak = heard[MICROPHONE].iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
         mixer.level[MICROPHONE].store(peak.to_bits(), Relaxed);
-        let pcm = |frames: &mut dyn Iterator<Item = [f32; 2]>| -> Vec<i16> { frames.flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect() };
-        let mut tracks = vec![pcm(&mut heard[SYSTEM].iter().zip(&heard[MICROPHONE]).map(|(a, b)| [a[0] + b[0], a[1] + b[1]]))];
+        // Each program's own sound, after the switch and gain of system sound.
+        let on = mixer.enabled[SYSTEM].load(Relaxed);
+        let gain = f32::from_bits(mixer.gain[SYSTEM].load(Relaxed));
+        let mut own = Vec::with_capacity(apps.len());
+        let mut slots = mixer.slots.lock().unwrap();
+        for app in &mut apps {
+            let mut loud = false;
+            let sound: Vec<[f32; 2]> = (0..frames as u64)
+                .map(|i| {
+                    let frame = app.line.at(sent + i);
+                    loud |= frame[0].abs().max(frame[1].abs()) > AUDIBLE;
+                    if on && !app.covers { [frame[0] * gain, frame[1] * gain] } else { [0.0; 2] }
+                })
+                .collect();
+            app.heard = route(&layout, &mut slots, &app.name, &left_out, loud && !app.covers);
+            own.push(sound);
+        }
+        drop(slots);
+        let add = |into: &mut [[f32; 2]], sound: &[[f32; 2]]| into.iter_mut().zip(sound).for_each(|(into, frame)| *into = [into[0] + frame[0], into[1] + frame[1]]);
+        // What the PC plays holds a program that was left out. While one is
+        // playing, system sound is put together from the other programs instead.
+        if apps.iter().any(|app| app.heard == Heard::LeftOut) {
+            let mut rest = vec![[0f32; 2]; frames];
+            for (_, sound) in apps.iter().zip(&own).filter(|(app, _)| app.heard != Heard::LeftOut) {
+                add(&mut rest, sound);
+            }
+            let peak = rest.iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
+            mixer.level[SYSTEM].store(peak.to_bits(), Relaxed);
+            heard[SYSTEM] = rest;
+        }
+        let mut tracks = vec![vec![[0f32; 2]; frames]; layout.tracks()];
+        for (app, sound) in apps.iter().zip(&own) {
+            if let Heard::Track(track) = app.heard {
+                add(&mut tracks[track], sound);
+            }
+        }
+        add(&mut tracks[0], &heard[SYSTEM]);
+        add(&mut tracks[0], &heard[MICROPHONE]);
         match &layout {
             Layout::Mixed => {}
             Layout::Separate => {
-                tracks.push(pcm(&mut heard[SYSTEM].iter().copied()));
-                tracks.push(pcm(&mut heard[MICROPHONE].iter().copied()));
+                tracks[1] = heard[SYSTEM].clone();
+                tracks[2] = heard[MICROPHONE].clone();
             }
-            Layout::Apps(named) => {
-                // Group 0 is every program without a track of its own.
-                let on = mixer.enabled[SYSTEM].load(Relaxed);
-                let gain = f32::from_bits(mixer.gain[SYSTEM].load(Relaxed));
-                let mut groups = vec![vec![[0f32; 2]; frames]; named.len() + 1];
-                for app in &mut apps {
-                    for (i, slot) in groups[app.track.map_or(0, |track| track + 1)].iter_mut().enumerate() {
-                        let frame = app.line.at(sent + i as u64);
-                        if on {
-                            *slot = [slot[0] + frame[0] * gain, slot[1] + frame[1] * gain];
-                        }
-                    }
-                }
+            Layout::Apps(_) => {
                 // With no program captured on its own (none is playing, or this
                 // Windows cannot do it), "the others" is simply all system sound.
-                let others = if apps.is_empty() { &heard[SYSTEM] } else { &groups[0] };
-                tracks.push(pcm(&mut others.iter().copied()));
-                tracks.push(pcm(&mut heard[MICROPHONE].iter().copied()));
-                for group in &groups[1..] {
-                    tracks.push(pcm(&mut group.iter().copied()));
+                if apps.is_empty() {
+                    tracks[1] = heard[SYSTEM].clone();
                 }
+                tracks[2] = heard[MICROPHONE].clone();
             }
+            Layout::Programs(_) => tracks[1] = heard[MICROPHONE].clone(),
         }
+        let tracks = tracks.iter().map(|track| track.iter().flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect()).collect();
         let pts = offset + (sent as i64) * SECOND / RATE as i64;
         sent += frames as u64;
         if chunks.send((pts, tracks)).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_take_free_tracks_in_the_order_they_make_sound_and_keep_them() {
+        let (layout, mut slots, none) = (Layout::Programs(2), Slots::new(2), Vec::new());
+        // A program that keeps its sound open but quiet takes nothing.
+        assert_eq!(route(&layout, &mut slots, "Discord", &none, false), Heard::Mix);
+        assert_eq!(route(&layout, &mut slots, "cs2", &none, true), Heard::Track(2));
+        assert_eq!(route(&layout, &mut slots, "Discord", &none, true), Heard::Track(3));
+        // Both tracks are taken: a third program is in the mix only.
+        assert_eq!(route(&layout, &mut slots, "chrome", &none, true), Heard::Mix);
+        // Gone quiet, or closed and started again, a program still has its track.
+        assert_eq!(route(&layout, &mut slots, "cs2", &none, false), Heard::Track(2));
+        assert_eq!(route(&layout, &mut slots, "DISCORD", &none, true), Heard::Track(3));
+        assert_eq!(layout.names(&slots), ["Everything", "Microphone", "cs2", "Discord"]);
+    }
+
+    #[test]
+    fn a_free_track_is_named_by_its_number_and_needs_a_named_program() {
+        let (layout, mut slots) = (Layout::Programs(3), Slots::new(3));
+        assert_eq!(route(&layout, &mut slots, "", &[], true), Heard::Mix);
+        assert_eq!(route(&layout, &mut slots, "Spotify", &[], true), Heard::Track(2));
+        assert_eq!(layout.names(&slots), ["Everything", "Microphone", "Spotify", "Program 2", "Program 3"]);
+        assert_eq!(layout.tracks(), 5);
+    }
+
+    #[test]
+    fn a_program_left_out_goes_nowhere_in_any_layout_and_takes_no_track() {
+        let left_out = vec!["spotify".to_owned()];
+        let mut slots = Slots::new(1);
+        let music = Layout::Apps(vec![AppTrack { name: "Music".into(), apps: vec!["spotify".into()] }]);
+        for layout in [Layout::Mixed, Layout::Separate, music, Layout::Programs(1)] {
+            assert_eq!(route(&layout, &mut slots, "Spotify", &left_out, true), Heard::LeftOut, "{layout:?}");
+        }
+        assert_eq!(slots, Slots::new(1));
+        assert_eq!(route(&Layout::Programs(1), &mut slots, "cs2", &left_out, true), Heard::Track(2));
+    }
+
+    #[test]
+    fn named_tracks_still_sort_programs_by_name() {
+        let layout = Layout::Apps(vec![AppTrack { name: "Voice chat".into(), apps: vec!["discord".into()] }, AppTrack { name: "Music".into(), apps: vec!["spotify".into()] }]);
+        let mut slots = Slots::default();
+        assert_eq!(route(&layout, &mut slots, "Spotify", &[], false), Heard::Track(4));
+        assert_eq!(route(&layout, &mut slots, "Discord", &[], false), Heard::Track(3));
+        assert_eq!(route(&layout, &mut slots, "cs2", &[], true), Heard::Track(1));
+        assert_eq!(layout.names(&slots), ["Everything", "Games and other programs", "Microphone", "Voice chat", "Music"]);
+    }
+
+    #[test]
+    fn a_capture_that_holds_another_programs_sound_is_found() {
+        // 1 started 2 and 3; 3 started 4. 9 is on its own. 5 and 6 claim each
+        // other as parent, which a stale tree can do.
+        let parents = HashMap::from([(2, 1), (3, 1), (4, 3), (9, 8), (5, 6), (6, 5)]);
+        let parent = |pid| parents.get(&pid).copied();
+        assert_eq!(covering(&[1, 2, 4, 9], parent), [true, false, false, false]);
+        // 3 is not captured, but 1 still holds 4 through it.
+        assert_eq!(covering(&[4, 1], parent), [false, true]);
+        assert_eq!(covering(&[2, 4], parent), [false, false]);
+        assert_eq!(covering(&[5, 6], parent), [true, true]);
+    }
+
+    #[test]
+    fn the_window_hears_each_program_once_and_the_tracks_held() {
+        let app = |pid, name: &str, covers, heard| App { pid, name: name.into(), covers, heard, line: Line::default() };
+        let mut slots = Slots::new(3);
+        slots.take("cs2");
+        slots.take("Discord");
+        let apps = [app(1, "chrome", false, Heard::Mix), app(2, "Chrome", false, Heard::Mix), app(6, "", false, Heard::Mix), app(3, "cs2", false, Heard::Track(2)), app(4, "steam", true, Heard::Mix), app(5, "Spotify", false, Heard::LeftOut)];
+        let list = routing(&apps, &slots);
+        let list: Vec<(&str, Heard)> = list.iter().map(|(name, to)| (name.as_str(), *to)).collect();
+        // Discord holds a track but is not playing; steam's capture is used for nothing.
+        assert_eq!(list, [("chrome", Heard::Mix), ("cs2", Heard::Track(2)), ("Spotify", Heard::LeftOut), ("Discord", Heard::Track(3))]);
     }
 }

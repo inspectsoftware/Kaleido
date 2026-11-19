@@ -164,7 +164,8 @@ pub struct State {
     pub knob: [f32; 2],
     /// Lists of programs, each as the user types it, with commas between:
     /// `apps.voice` and `apps.music` (whose sound goes on the voice chat and
-    /// music tracks) and `apps.record` (recorded by themselves).
+    /// music tracks), `apps.leave` (recorded nowhere) and `apps.record`
+    /// (recorded by themselves).
     pub words: HashMap<&'static str, String>,
     /// Each hotkey as its text, such as "Alt + F10", by its setting's key.
     pub keys: HashMap<&'static str, String>,
@@ -409,8 +410,10 @@ impl State {
             library_data: self.thumbs.clone(),
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
-            separate_audio: self.get("audio.tracks") == 1,
+            separate_audio: self.get("audio.tracks") != 0,
             app_tracks: vec![AppTrack { name: "Voice chat".into(), apps: self.programs("apps.voice") }, AppTrack { name: "Music".into(), apps: self.programs("apps.music") }],
+            program_tracks: if self.get("audio.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
+            left_out: self.programs("apps.leave"),
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
             voice: Voice {
@@ -692,6 +695,10 @@ impl State {
     }
 }
 
+/// How many tracks "Per program" keeps for programs: a game, voice chat, music
+/// and one more. A free one is written all the same, as silence.
+pub const PROGRAM_TRACKS: usize = 4;
+
 /// What the video settings' choices stand for, in the order the window lists them.
 const RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
 const SIZES: [Option<u32>; 5] = [None, Some(2160), Some(1440), Some(1080), Some(720)];
@@ -771,6 +778,8 @@ mod tests {
         state.knob = [0.25, 0.5];
         state.target = Target::Display(1);
         state.words.insert("apps.music", "Spotify.exe, VLC ".into());
+        state.words.insert("apps.leave", " Spotify, ".into());
+        state.set("audio.tracks", 2);
         state.keys.insert("key.clip", "Ctrl + Shift + F10".into());
         state.favor(Path::new("C:\\Clips\\Best = ever.mp4"));
         state.tags.insert(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".into());
@@ -796,6 +805,14 @@ mod tests {
         assert_eq!(loaded.favorites, state.favorites);
         assert_eq!(loaded.tags, HashMap::from([(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".to_owned())]), "empty tags are not kept");
         assert_eq!(loaded.settings().app_tracks[1].apps, ["spotify", "vlc"]);
+        assert_eq!(loaded.settings().left_out, ["spotify"]);
+        assert!(loaded.settings().separate_audio && loaded.settings().program_tracks == PROGRAM_TRACKS);
+        // The two older choices are as they were.
+        loaded.set("audio.tracks", 1);
+        assert!(loaded.settings().separate_audio && loaded.settings().program_tracks == 0);
+        loaded.set("audio.tracks", 0);
+        assert!(!loaded.settings().separate_audio && loaded.settings().program_tracks == 0);
+        assert_eq!(loaded.settings().left_out, ["spotify"], "left out whatever the tracks");
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
         assert_eq!(loaded.hotkeys()[1].0, "Alt + F9", "a hotkey that was not changed keeps its default");
         // No stream key, no stream. With one: the service's own address, or the user's.

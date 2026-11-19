@@ -169,12 +169,17 @@ on separate tracks.
 - [x] System audio capture
 - [x] Microphone capture
 - [x] Application-specific audio capture: each program's sound is captured on its own
-      and sorted onto tracks by program name. The lists of voice chat and music
-      programs are on the Audio page
+      and sorted onto tracks by program name, or given a track of its own. The lists
+      of voice chat and music programs are on the Audio page
+- [x] Leaving programs out: a list on the Audio page of programs that are recorded on
+      no track and not in the mix, whatever the tracks ("do not record Spotify")
 - [~] Multiple simultaneous audio devices: system output plus one microphone
-- [~] Independent audio tracks: optional. Track 1 everything mixed, 2 games and other
-      programs, 3 microphone, 4 voice chat, 5 music. A track for the game alone needs
-      game detection
+- [~] Independent audio tracks: optional, two ways. Mix + separate: track 1 everything
+      mixed, 2 games and other programs, 3 microphone, 4 voice chat, 5 music. Per
+      program: 1 the mix, 2 the microphone, then four tracks that the first four
+      programs to make sound take, each named after its program and kept for good;
+      programs after them are in the mix only. Which program gets which track goes by
+      who is heard first, not by a fixed order
 - [ ] Microphone monitoring
 - [x] Audio gain control
 - [~] Noise suppression: steady noise (a fan, hiss, hum) is taken out from under the
@@ -196,8 +201,9 @@ on separate tracks.
 - [~] Audio clipping detection: the meter turns red at full scale
 - [ ] Per-application volume control
 - [~] Audio track naming: each track of a recording says what it holds ("Everything",
-      "Microphone", "Voice chat"...), which players and editors show. H.264 and HEVC
-      clips, written by Windows' writer, do not; the names are not the user's to set
+      "Microphone", "Voice chat", "Discord"...), which players and editors show. H.264
+      and HEVC clips, written by Windows' writer, do not; the names are not the user's
+      to set
 
 Essential, in the owner's words: **audio isolation**. Track 1 game, track 2 microphone,
 track 3 voice chat, track 4 music, track 5 everything else, so a recording can be

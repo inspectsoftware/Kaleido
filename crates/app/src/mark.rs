@@ -168,6 +168,8 @@ mod tests {
             microphone: false,
             separate_audio: false,
             app_tracks: Vec::new(),
+            program_tracks: 0,
+            left_out: Vec::new(),
             gain: [1.0, 1.0],
             audio_kilobits: 128,
             voice: Default::default(),

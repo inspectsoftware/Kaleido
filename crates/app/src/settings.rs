@@ -2,9 +2,10 @@
 //! Every setting listed here works. One that does not work yet is not listed.
 use crate::{
     kit,
-    state::{Action, State},
+    state::{Action, PROGRAM_TRACKS, State},
 };
 use eframe::egui::*;
+use glassview_engine::Heard;
 
 pub enum Ctl {
     Toggle,
@@ -83,10 +84,11 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
             item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
-            item("audio.tracks", "Tracks", "Separate adds four tracks after the mix: games and other programs, the microphone, voice chat, and music. Players play the mix; an editor shows all five", Ctl::Seg(&["One, mixed", "Mix + separate"]), 0),
+            item("audio.tracks", "Tracks", "Players play the mix; an editor shows every track. Separate adds games and other programs, the microphone, voice chat and music. Per program adds the microphone and a track for each of the first four programs to make sound, named after it", Ctl::Seg(&["One, mixed", "Mix + separate", "Per program"]), 0),
             item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
-            item("apps.voice", "Voice chat programs", "With separate tracks, their sound goes on the voice chat track. Names without .exe, with commas between", Ctl::Words("discord, discordptb, discordcanary, vesktop, teamspeak, ts3client_win64, mumble, skype, ms-teams, zoom, slack, telegram"), 0),
+            item("apps.voice", "Voice chat programs", "With Mix + separate, their sound goes on the voice chat track. Names without .exe, with commas between", Ctl::Words("discord, discordptb, discordcanary, vesktop, teamspeak, ts3client_win64, mumble, skype, ms-teams, zoom, slack, telegram"), 0),
             item("apps.music", "Music programs", "Their sound goes on the music track", Ctl::Words("spotify, itunes, applemusic, foobar2000, musicbee, aimp, tidal, deezer, winamp"), 0),
+            item("apps.leave", "Leave out", "Programs that are not recorded at all, not even in the mix, whatever the tracks. Names without .exe, with commas between", Ctl::Words(""), 0),
         ]),
         ("Microphone", &[
             item("mic.talk", "Open", "With a key: hold it to talk, or hold it to be silent", Ctl::Seg(&["Always", "Push to talk", "Push to mute"]), 0),
@@ -189,6 +191,12 @@ pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
     for (group, items) in PAGES[page].1 {
         if group.is_empty() {
             items.iter().for_each(|it| row(ui, it, s));
+            // Right under the tracks and the lists it follows, above the microphone's own settings.
+            let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
+            if PAGES[page].0 == "Audio" && (s.get("audio.tracks") != 0 || leaving) {
+                heard(ui, s, leaving);
+                ui.add_space(10.0);
+            }
             continue;
         }
         Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
@@ -199,23 +207,29 @@ pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
         });
         ui.add_space(10.0);
     }
-    if PAGES[page].0 == "Audio" && s.get("audio.tracks") == 1 {
-        heard(ui, s);
-    }
 }
 
 /// Which program's sound is going to which track, live. It answers "is my voice
 /// chat really on its own track?" before the recording, not after.
-fn heard(ui: &mut Ui, s: &State) {
-    let on = |track: Option<usize>| -> String {
-        let names: Vec<&str> = s.snap.audio_apps.iter().filter(|(_, to)| *to == track).map(|(name, _)| name.as_str()).collect();
-        if names.is_empty() { "-".to_owned() } else { names.join(", ") }
+fn heard(ui: &mut Ui, s: &State, leaving: bool) {
+    let on = |to: Heard, none: &str| -> String {
+        let names: Vec<&str> = s.snap.audio_apps.iter().filter(|(_, heard)| *heard == to).map(|(name, _)| name.as_str()).collect();
+        if names.is_empty() { none.to_owned() } else { names.join(", ") }
     };
+    let mut rows: Vec<(String, String)> = match s.get("audio.tracks") {
+        1 => vec![("2 · Games and others".into(), on(Heard::Track(1), "-")), ("4 · Voice chat".into(), on(Heard::Track(3), "-")), ("5 · Music".into(), on(Heard::Track(4), "-"))],
+        // A program track's number in the file, counted from 1 as editors do, and who holds it.
+        2 => (2..2 + PROGRAM_TRACKS).map(|track| (format!("Track {}", track + 1), on(Heard::Track(track), "Free"))).chain([("Mix only".to_owned(), on(Heard::Mix, "-"))]).collect(),
+        _ => Vec::new(),
+    };
+    if leaving {
+        rows.push(("Left out".into(), on(Heard::LeftOut, "-")));
+    }
     Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Heard right now", kit::f(13.5), kit::DIM);
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Where the sound goes", kit::f(13.5), kit::DIM);
         ui.add_space(4.0);
-        for (track, programs) in [("2 · Games and others", on(None)), ("4 · Voice chat", on(Some(0))), ("5 · Music", on(Some(1)))] {
+        for (track, programs) in rows {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
             ui.painter().text(line.left_center(), Align2::LEFT_CENTER, track, kit::f(13.0), kit::DIM);
             let programs = kit::elide(ui, &programs, kit::f(13.0), line.width() - 150.0);

@@ -36,7 +36,7 @@ mod stage;
 mod voice;
 
 pub use alert::{Alert, Place};
-pub use audio::{AppTrack, MICROPHONE, SYSTEM};
+pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, codecs};
@@ -154,6 +154,15 @@ pub struct Settings {
     /// With `separate_audio`: programs that get a track of their own. The tracks
     /// are then the mix, every other program, the microphone, and one per entry.
     pub app_tracks: Vec<AppTrack>,
+    /// With `separate_audio`, when above 0, `app_tracks` is not used: the tracks
+    /// are the mix, the microphone, and this many tracks that programs take as
+    /// they start making sound. Each is named after its program and keeps it
+    /// while the engine's sound runs. A program that comes when all are taken
+    /// is in the mix only.
+    pub program_tracks: usize,
+    /// Programs recorded nowhere, not even in the mix, in any layout: names
+    /// without ".exe". Case does not matter. Changing it takes effect at once.
+    pub left_out: Vec<String>,
     /// Volume of each as a multiplier, 1.0 for unchanged: `[SYSTEM, MICROPHONE]`.
     pub gain: [f32; 2],
     /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.
@@ -263,10 +272,10 @@ pub struct Snapshot {
     pub megabits: f32,
     /// Loudest recent sample of each input after gain, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub levels: [f32; 2],
-    /// With app tracks: the programs whose sound is being captured, and the
-    /// index in `Settings::app_tracks` of the track each goes to. `None` is
-    /// the track for every other program.
-    pub audio_apps: Vec<(String, Option<usize>)>,
+    /// Where each program's sound goes: the programs whose sound is being
+    /// captured on their own (with tracks for programs, or some left out), and
+    /// the programs that hold a program track while they are not playing.
+    pub audio_apps: Vec<(String, Heard)>,
     pub encoded_fps: f32,
     /// `encoded_fps` over the last minute, oldest first, two values a second.
     pub fps_history: Vec<f32>,

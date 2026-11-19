@@ -83,7 +83,7 @@ holds up capture.
 | Capture | `capture.rs` | A display, with Desktop Duplication: the device is created on the GPU that drives the display. Or one window, with Windows Graphics Capture. Both end in the same texture, so nothing after capture knows which it is. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. It can take just a part of the source, which is how a part of a display is captured: capture itself still takes the whole display. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264, HEVC or AV1. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
-| Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
+| Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music); or the mix, the microphone and a fixed number of program tracks. Each program is captured on its own with process loopback and sorted by name, or takes the first free program track when it is first heard above -60 dB, and keeps it while the sound thread runs (`Slots`, plain logic, unit tested): a file's tracks are fixed when it starts, and the replay buffer spans many files. A program left out is in no track; while one plays, system sound is put together from the other programs, because Windows' loopback holds it too. Where two captured programs are parent and child, only the child's capture is used. |
 | Microphone treatment | `voice.rs` | Talk key, delay, noise suppression (spectral subtraction over 257 bands), a three-band tone control, noise gate, compressor, limiter: plain arithmetic on samples, unit tested. Runs in the sound thread on the microphone alone, before the mix. |
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
 | Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. It also writes AV1 clips and the trimmed copies of HEVC and AV1 files. |
@@ -249,9 +249,19 @@ Not built: playing with sound inside the window.
   interpolation.
 - A recording's sound ends about 0.15 s before its picture.
 - With separate tracks, a program's first second of sound can miss its own track
-  (it is always in the mix): programs are looked for once a second.
-- If a program and one it started both play sound, the second is heard twice on
-  its track.
+  (it is always in the mix): programs are looked for once a second. For the same
+  reason a program that is left out can be heard in the mix for its first second.
+- Process loopback takes a program with every program it started. When both have
+  sound open, only the one it started is used, so the first one's own sound is lost
+  meanwhile; the one it started is never heard twice.
+- While a program that is left out plays, the mix is put together from the other
+  programs: Windows' own sounds, and programs Windows will not hand over, are
+  missing from it meanwhile.
+- A program track goes to whoever is heard first, for good: a browser that only
+  played a notification keeps its track until the sound thread starts again (a
+  change of source, size, frame rate, codec, quality, a bit rate or the tracks, or
+  replay, recording and stream all off). A file names its tracks when it starts: a recording that began before
+  a program took a track calls it "Program 2".
 - A captured window that changes size restarts capture once it has kept the new size
   for a second, and a running recording goes on in a new file. While it is being
   dragged, its picture is cut or padded to the old size.
