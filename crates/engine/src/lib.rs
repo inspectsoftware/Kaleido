@@ -7,6 +7,8 @@
 //! - Changing the source, size, frame rate, quality or audio bit rate while a
 //!   recording runs takes effect when that recording stops.
 //! - Dropping the [`Engine`] finishes the open recording before it returns.
+//! - Protected video (DRM) is black where Windows blacks it out, and
+//!   [`Snapshot::protected`] says so; nothing else stops or starts again.
 //! - When Windows takes the desktop away for a moment, everything keeps running
 //!   on the last picture. When capture has to start again (the display changed
 //!   its size), a running recording is completed and goes on in a new file.
@@ -276,6 +278,13 @@ pub struct Snapshot {
     pub frozen: bool,
     /// How many times that has happened, and passed, since capture started.
     pub recovered: u32,
+    /// Windows is blacking out protected video (DRM: a film or music service
+    /// in a browser with hardware-protected playback) in the captured display,
+    /// with the program most likely showing it, or "" when that cannot be told.
+    /// Only that video is black: capture, recording and instant replay go on.
+    /// Glassview never tries to get round it. Always `None` for a captured
+    /// window, where Windows does not say.
+    pub protected: Option<String>,
     /// A window is being captured and Windows is drawing a yellow border round
     /// it on screen (not in the recording). Only Windows 11 lets a program
     /// turn that off.

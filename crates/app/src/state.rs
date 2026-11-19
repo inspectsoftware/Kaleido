@@ -312,6 +312,18 @@ impl State {
         self.toast = Some((text.into(), self.t, bad));
     }
 
+    /// Takes the engine's newest state, and says what has just begun that the
+    /// user should know: once when it starts, not on every frame.
+    pub fn follow(&mut self, snap: Snapshot) {
+        if let (None, Some(by)) = (&self.snap.protected, &snap.protected) {
+            // Said because a black patch in a clip would otherwise look like
+            // Glassview's fault, and so it is clear nothing has stopped.
+            let words = format!("{} is black in the recording. Recording and replay go on", protected_video(by));
+            self.say(words, true);
+        }
+        self.snap = snap;
+    }
+
     /// One of the lists of programs, tidied: names in small letters, without ".exe".
     pub fn programs(&self, list: &str) -> Vec<String> {
         programs(self.words.get(list).map_or("", String::as_str))
@@ -723,9 +735,32 @@ fn knob_for(gain: f32) -> f32 {
     (20.0 * gain.log10() + 30.0) / 36.0
 }
 
+/// "Protected video in Opera", or without a name when none could be told.
+pub fn protected_video(by: &str) -> String {
+    if by.is_empty() { "Protected video".to_owned() } else { format!("Protected video in {by}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_video_is_told_once_when_it_starts() {
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        let masked = |by: Option<&str>| Snapshot { protected: by.map(str::to_owned), ..Default::default() };
+        state.follow(masked(None));
+        assert!(state.toast.is_none());
+        state.follow(masked(Some("Opera")));
+        let (text, _, bad) = state.toast.clone().expect("nothing was said");
+        assert_eq!(text, "Protected video in Opera is black in the recording. Recording and replay go on");
+        assert!(bad, "it stays up as long as bad news does");
+        state.toast = None;
+        state.follow(masked(Some("Opera")));
+        assert!(state.toast.is_none(), "not said again while it lasts");
+        state.follow(masked(None));
+        state.follow(masked(Some("")));
+        assert_eq!(state.toast.as_ref().map(|(text, ..)| text.as_str()), Some("Protected video is black in the recording. Recording and replay go on"), "said again when it comes back");
+    }
 
     #[test]
     fn settings_survive_a_save_and_a_load() {

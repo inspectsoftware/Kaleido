@@ -161,6 +161,12 @@ pub struct Capture {
     target: Option<ID3D11RenderTargetView>,
     /// A desktop image has arrived.
     seen: bool,
+    /// Whether Windows blacked out protected video (DRM) in the newest desktop
+    /// image, and when it last said so. Displays only: Windows Graphics Capture
+    /// does not say.
+    masked: (bool, Option<Instant>),
+    /// Which program is showing that video, looked up once it starts.
+    masker: crate::desktop::Masker,
 }
 
 impl Capture {
@@ -200,7 +206,7 @@ impl Capture {
             let pointer = crate::pointer::Pointer::new(&device).ok();
             let mut target = None;
             let _ = device.CreateRenderTargetView(&frame, None, Some(&mut target));
-            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
+            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -242,7 +248,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let feed = WindowFeed { handle: window, pool, session, cursor: true, resized: None, border };
-            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false };
+            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
                 capture.poll(Duration::from_millis(100))?;
@@ -301,6 +307,17 @@ impl Capture {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
+    }
+
+    /// Windows is blacking out protected video in the picture, or did a moment
+    /// ago, with the program most likely showing it ("" when that cannot be
+    /// told). Capture goes on as ever: only the video is black. The name arrives
+    /// a few milliseconds after the masking starts; until then this is `None`.
+    pub fn protected(&mut self) -> Option<String> {
+        // Windows says it per desktop image, and a frame that only moved the
+        // pointer says nothing, so a flag seen in the last two seconds still counts.
+        let (newest, seen) = self.masked;
+        self.masker.follow(newest || seen.is_some_and(|at| at.elapsed() < Duration::from_secs(2)))
     }
 
     /// Windows has taken the desktop away for now: the last image stands.
@@ -362,6 +379,13 @@ impl Capture {
                     if let (true, Some(resource)) = (info.LastPresentTime != 0, resource) {
                         self.context.CopyResource(&self.clean, &resource.cast::<ID3D11Texture2D>()?);
                         self.seen = true;
+                        self.masked.0 = info.ProtectedContentMaskedOut.as_bool();
+                    }
+                    // Protected video (a film in a browser, say) is black in the
+                    // image Windows hands out. That is Windows' doing and is left
+                    // so: the rest of the screen is captured as ever.
+                    if info.ProtectedContentMaskedOut.as_bool() {
+                        self.masked.1 = Some(Instant::now());
                     }
                     duplication.ReleaseFrame()
                 }

@@ -3,7 +3,7 @@
 use crate::{
     kit::*,
     library, settings,
-    state::{Action, Pick, State, decibels},
+    state::{Action, Pick, State, decibels, protected_video},
 };
 use eframe::egui::*;
 use glassview_engine::{MICROPHONE, SYSTEM, Target};
@@ -172,8 +172,14 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
         let words = if s.snap.stream_live { format!("LIVE {}", mmss(time.as_secs() as u32)) } else { "CONNECTING TO THE STREAM".to_owned() };
         badge(ui, pos2(x, view.top() + 10.0), if s.snap.stream_live { ACCENT } else { DIM }, &words);
     }
+    let mut y = view.top() + 40.0;
     if s.snap.frozen {
-        badge(ui, pos2(view.left() + 10.0, view.top() + 40.0), ACCENT, "WINDOWS IS HIDING THE SCREEN");
+        badge(ui, pos2(view.left() + 10.0, y), ACCENT, "WINDOWS IS HIDING THE SCREEN");
+        y += 30.0;
+    }
+    // Quiet, for as long as it lasts: the toast said it once when it began.
+    if let Some(by) = &s.snap.protected {
+        badge(ui, pos2(view.left() + 10.0, y), DIM, &format!("{} IS BLACK", protected_video(by).to_uppercase()));
     }
     // The countdown, large, over the middle of the picture.
     if let Some(at) = s.countdown {

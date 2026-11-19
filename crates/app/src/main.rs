@@ -120,7 +120,7 @@ impl App {
             ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
         }
         let state = &mut self.state;
-        state.snap = self.engine.snapshot();
+        state.follow(self.engine.snapshot());
         if let Some(preview) = self.engine.preview().filter(|p| p.serial != self.shown) {
             self.shown = preview.serial;
             let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
@@ -455,6 +455,7 @@ mod shots {
             encoded_fps: 59.9,
             fps_history: (0..120).map(|i| 60.0 - if i > 96 { 1.5 * ((i * 7 % 5) as f32 / 4.0) } else { 0.0 }).collect(),
             dropped: 0,
+            protected: Some("Opera".into()),
             // Whatever the engine reports beyond this is left at its default.
             ..Default::default()
         };

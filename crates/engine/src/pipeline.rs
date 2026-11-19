@@ -736,6 +736,7 @@ impl Pipeline {
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
         (self.shown.frozen, self.shown.recovered, self.shown.bordered) = (self.capture.lost(), self.capture.recovered, self.capture.bordered());
+        self.shown.protected = self.capture.protected();
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
 

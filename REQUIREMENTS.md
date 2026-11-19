@@ -77,7 +77,13 @@ wait until the engine is competitive.
       recording goes on in a new file. Checked with the engine's own test switch;
       not yet with a real change of mode or a real fullscreen game
 - [~] Capture exclusion and protected-content handling: a protected screen pauses
-      capture with a message and capture resumes after it; no exclusion list
+      capture with a message and capture resumes after it. Protected video (DRM:
+      a film or music service in a browser) is black where Windows blacks it out,
+      and nothing else stops: recording and instant replay go on. The window says
+      so once when it starts, naming the likely program ("Protected video in Opera
+      is black in the recording"), and keeps a quiet mark on the preview while it
+      lasts. Displays only: Windows does not say it for a captured window. Not yet
+      tried with real protected video. No exclusion list
 
 ### Recording controls
 
