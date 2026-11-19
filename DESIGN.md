@@ -269,6 +269,7 @@ Not built: playing with sound inside the window.
 
 ## Known limits
 
+- Desktop Duplication reports a window that keeps itself out of capture (Glassview's own mark and overlay, some password managers and chat apps) exactly as it reports protected video. While such a window is on screen, a blacking out is put down to it and nothing is said, so protected video played at the same time goes unmentioned.
 - An animated pointer (the busy ring) is drawn as its first picture.
 - Protected video is noticed on displays only: Windows Graphics Capture does not
   say when it blacks out a captured window's video. The program it is put down to

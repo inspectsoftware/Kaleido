@@ -218,8 +218,40 @@ pub(crate) fn protected_by(front: Option<&Showing>, open: &[Showing]) -> Option<
         .or_else(|| front.map(|front| if front.name.is_empty() { front.program.clone() } else { front.name.clone() }).filter(|name| !name.is_empty()))
 }
 
-/// Asks Windows which program is most likely showing protected video.
-fn look_for_protected() -> Option<String> {
+/// Whether a window on screen keeps itself out of capture (Glassview's own mark
+/// and overlay, a password manager, some chat apps). Desktop Duplication blacks
+/// such a window out and reports it exactly as it reports protected video.
+fn kept_out_of_capture_on_screen() -> bool {
+    unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
+        unsafe {
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+            let mut affinity = 0u32;
+            let shown = IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && cloaked == 0;
+            if shown && windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(window, &mut affinity).is_ok() && affinity != 0 {
+                *(found.0 as *mut bool) = true;
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut found = false;
+    unsafe {
+        let _ = EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
+
+/// Asks Windows which program is most likely showing protected video. `Err`
+/// when a window kept out of capture explains the blacking out instead.
+fn look_for_protected() -> std::result::Result<Option<String>, ()> {
+    if kept_out_of_capture_on_screen() {
+        return Err(());
+    }
+    Ok(look_for_protected_video())
+}
+
+fn look_for_protected_video() -> Option<String> {
     let program = |handle: isize| unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid));
@@ -237,7 +269,9 @@ fn look_for_protected() -> Option<String> {
 #[derive(Default)]
 pub(crate) struct Masker {
     name: Option<String>,
-    asked: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// The blacking out is a window kept out of capture, not protected video.
+    explained: bool,
+    asked: Option<std::sync::mpsc::Receiver<std::result::Result<Option<String>, ()>>>,
 }
 
 impl Masker {
@@ -250,6 +284,9 @@ impl Masker {
             *self = Self::default();
             return None;
         }
+        if self.explained {
+            return None;
+        }
         if self.name.is_none() {
             match &self.asked {
                 None => {
@@ -258,7 +295,8 @@ impl Masker {
                     let _ = std::thread::Builder::new().name("glassview-protected".into()).spawn(move || answer.send(look_for_protected()));
                 }
                 Some(asked) => match asked.try_recv() {
-                    Ok(name) => self.name = Some(name.unwrap_or_default()),
+                    Ok(Ok(name)) => self.name = Some(name.unwrap_or_default()),
+                    Ok(Err(())) => self.explained = true,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => self.name = Some(String::new()),
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 },
