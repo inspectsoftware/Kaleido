@@ -17,12 +17,17 @@
 //!   a build using every core does not cost frames.
 //! - Frames stay on the GPU from capture to encoder. Video is encoded once: the
 //!   recording and the replay buffer get the same packets.
+//! - Sources in [`Settings::extra_sources`] are recorded beside the main one,
+//!   each with its own capture, encoder and replay buffer, each to files of its
+//!   own that carry the main source's sound. A recording or a clip makes a file
+//!   for every source.
 mod alert;
 mod audio;
 mod capture;
 mod convert;
 mod desktop;
 mod encode;
+mod extra;
 mod fmp4;
 mod gif;
 mod mux;
@@ -40,6 +45,8 @@ pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, codecs};
+#[doc(hidden)]
+pub use encode::limit_encoders;
 pub use gif::gif;
 pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
@@ -174,6 +181,24 @@ pub struct Settings {
     pub bitrate: Option<u32>,
     /// What a change of the captured picture's size does to what is recorded.
     pub resize: Resize,
+    /// Sources recorded beside `source`, each to files of its own: another
+    /// display, a window. Each keeps its own instant replay; a clip saves the
+    /// same moments of every source, and a recording records them all. They
+    /// take the codec, quality, pointer and replay settings above. Nothing is
+    /// drawn on them (alerts, the output window, the stream and screenshots are
+    /// `source`'s alone), and each needs a hardware encoder of its own: one the
+    /// graphics card will not give is a problem in [`Snapshot::extras`], and
+    /// the others go on.
+    pub extra_sources: Vec<ExtraSource>,
+}
+
+/// A source recorded beside the main one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ExtraSource {
+    pub target: Target,
+    /// As [`Settings::height`].
+    pub height: Option<u32>,
+    pub fps: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +256,10 @@ impl std::fmt::Debug for StreamTo {
 pub enum Event {
     RecordingSaved(PathBuf),
     ClipSaved(PathBuf),
+    /// The file of an extra source made with the recording or clip of the main
+    /// one, under the same time stamp. Not news of its own: the main one's
+    /// event says it.
+    AlsoSaved(PathBuf),
     ScreenshotSaved(PathBuf),
     Bookmarked,
     /// A command, or the engine itself, hit a problem. The text is for the user.
@@ -300,6 +329,25 @@ pub struct Snapshot {
     pub bordered: bool,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
+    /// Each of [`Settings::extra_sources`], in that order.
+    pub extras: Vec<SourceState>,
+}
+
+/// How an extra source is doing.
+#[derive(Clone, Debug, Default)]
+pub struct SourceState {
+    /// As [`Snapshot::source`]; empty until it is captured.
+    pub name: String,
+    pub output: (u32, u32),
+    pub fps: u32,
+    pub encoded_fps: f32,
+    /// Which hardware encoder it has; empty while it has none.
+    pub encoder: String,
+    pub recording: bool,
+    pub replay: Option<(Duration, usize)>,
+    /// Why it is not being captured or encoded, when it is not: the window is
+    /// gone, the graphics card would not give it an encoder.
+    pub problem: Option<String>,
 }
 
 /// A small copy of the newest frame, for showing on screen.
@@ -325,6 +373,9 @@ impl Engine {
             events: Mutex::new(Vec::new()),
             preview: Mutex::new(None),
             preview_asked: Mutex::new(Instant::now()),
+            sound: Mutex::new(None),
+            extras: Mutex::new(Vec::new()),
+            yield_encoders: Default::default(),
         });
         let for_thread = shared.clone();
         let thread = std::thread::Builder::new().name("glassview-engine".into()).spawn(move || pipeline::run(inbox, for_thread, settings));
@@ -336,7 +387,9 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.shared.snapshot.lock().unwrap().clone()
+        let mut snapshot = self.shared.snapshot.lock().unwrap().clone();
+        snapshot.extras = self.shared.extras.lock().unwrap().iter().map(|state| state.lock().unwrap().clone()).collect();
+        snapshot
     }
 
     /// Everything that happened since the last call.

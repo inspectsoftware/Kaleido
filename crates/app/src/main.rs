@@ -180,6 +180,8 @@ impl App {
                     }
                 }
                 Event::RecordingSaved(_) => state.say("Recording saved", false),
+                // The main source's file says it for all of them.
+                Event::AlsoSaved(_) => {}
                 Event::ScreenshotSaved(_) => state.say("Screenshot saved", false),
                 Event::Bookmarked => state.say("Bookmark set", false),
                 Event::Failed(why) => state.say(why, true),

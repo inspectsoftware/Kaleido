@@ -133,10 +133,23 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     let output = format!("Output {}×{} · {} fps", s.snap.output.0, s.snap.output.1, s.snap.fps);
     // Said because it would otherwise look like Glassview's doing.
     let border = if s.snap.bordered { "The yellow border is Windows 10's" } else { "" }.to_owned();
-    for text in [input, output, border].into_iter().filter(|text| !text.is_empty()) {
+    let mut chips: Vec<(String, Color32)> = [input, output, border].into_iter().filter(|text| !text.is_empty()).map(|text| (text, DIM)).collect();
+    // The sources recorded beside it, quietly: what each encodes, or that it is
+    // not being recorded (the Video page says why).
+    for state in &s.snap.extras {
+        let name = state.name.split(" · ").next().unwrap_or_default();
+        chips.push(match (&state.problem, name.is_empty()) {
+            (Some(_), _) => (format!("+ {}: not recorded", if name.is_empty() { "a source" } else { name }), ACCENT),
+            // Still starting.
+            (None, true) => continue,
+            (None, false) if state.encoder.is_empty() => (format!("+ {name}"), DIM),
+            (None, false) => (format!("+ {name} · {:.0} fps", state.encoded_fps), DIM),
+        });
+    }
+    for (text, colour) in chips {
         let w = chip_w(ui, &text);
         if w <= row.0.width() {
-            chip(ui, row.left(w), &text, DIM, PANEL);
+            chip(ui, row.left(w), &text, colour, PANEL);
         }
     }
 }
@@ -275,7 +288,7 @@ fn kv_list(ui: &Ui, r: Rect, rows: &[(&str, String)]) {
 }
 
 /// The driver's name for the encoder, cut down to what fits a tile.
-fn encoder(name: &str) -> String {
+pub fn encoder(name: &str) -> String {
     if name.is_empty() {
         return "Idle".to_owned();
     }

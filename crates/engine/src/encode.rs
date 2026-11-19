@@ -6,6 +6,7 @@ use std::{
     mem::ManuallyDrop,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::Relaxed},
         mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
@@ -13,6 +14,7 @@ use std::{
 };
 use windows::{
     Win32::{
+        Foundation::E_OUTOFMEMORY,
         Graphics::Direct3D11::ID3D11Texture2D,
         Media::MediaFoundation::*,
         System::{
@@ -123,6 +125,19 @@ unsafe impl Sync for Core {}
 struct Events(IMFMediaEventGenerator);
 unsafe impl Send for Events {}
 
+/// Encoders running in this process, and for tests the most there may be.
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+static LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// For tests: refuse a new encoder while `most` are running, as a graphics card
+/// does that runs only so many at once (NVIDIA's consumer cards). `None` lifts
+/// the limit. A real card's limit cannot be reached without taking encoders
+/// from whatever else on the PC uses them.
+#[doc(hidden)]
+pub fn limit_encoders(most: Option<usize>) {
+    LIMIT.store(most.unwrap_or(usize::MAX), Relaxed);
+}
+
 pub struct Encoder {
     core: Arc<Core>,
     packets: Receiver<Packet>,
@@ -140,6 +155,9 @@ impl Encoder {
     /// accepts a device on its own GPU, so on a two-GPU laptop the first few can fail.
     pub fn new(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32) -> Result<Self> {
         let mut last_error = Error::from(MF_E_TOPO_CODEC_NOT_FOUND);
+        if RUNNING.load(Relaxed) >= LIMIT.load(Relaxed) {
+            return Err(E_OUTOFMEMORY.into());
+        }
         unsafe {
             for candidate in candidates(codec)? {
                 match Self::start(&candidate, manager, codec, size, fps, bitrate) {
@@ -203,6 +221,7 @@ impl Encoder {
             let (sender, packets) = channel();
             let for_thread = core.clone();
             let thread = std::thread::Builder::new().name("glassview-encoder".into()).spawn(move || listen(for_thread, events, sender)).ok();
+            RUNNING.fetch_add(1, Relaxed);
             Ok(Self { core, packets, thread, name, codec, size, fps, bitrate })
         }
     }
@@ -295,6 +314,7 @@ impl Drop for Encoder {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        RUNNING.fetch_sub(1, Relaxed);
     }
 }
 

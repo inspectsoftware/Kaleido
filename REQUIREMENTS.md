@@ -56,7 +56,11 @@ wait until the engine is competitive.
       by the rule above. Not yet tried with a real fullscreen game
 - [~] Borderless fullscreen capture: works through monitor capture; no per-game source
 - [~] Exclusive fullscreen capture: expected to work through monitor capture; not tested
-- [~] Multiple monitor capture: any one display, picked in the window; not several at once
+- [~] Multiple monitor capture: the main source and up to two more, displays or
+      windows (Video page, "Also record"), each recorded to a file of its own with the
+      same sound, on the GPU that drives it, at its own size and frame rate. Not in
+      one picture. Tested here with one display and a window; three displays and
+      NVIDIA's limit on encoders running at once not yet tried
 - [x] Region/area capture: a part of a display, marked by dragging on the preview and
       recorded at its own size
 - [ ] Webcam capture
@@ -150,6 +154,12 @@ wait until the engine is competitive.
 - [x] Save the previous 30 seconds, minute, 5 minutes, etc.: a setting says how much
       the hotkey saves; the handle under the preview picks the length for the button
 - [x] Save multiple replays without restarting the buffer
+- [~] Instant replay of several sources at once: each extra source keeps its own
+      buffer (in temporary files of its own when long), and the clip hotkey saves the
+      same moments of every source, one file each under one time stamp, with the
+      source's name after it. A source the graphics card gives no encoder says so and
+      the others go on. Checked with a display and a window on this laptop, not on
+      three 2K displays
 - [x] Replay bookmarks: a clip carries every bookmark it reaches back to
 - [ ] Automatic replay segmentation
 - [x] Automatic game-specific replay folders
