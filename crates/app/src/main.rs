@@ -278,7 +278,7 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod shots {
     use super::*;
-    use glassview_engine::Snapshot;
+    use glassview_engine::{Heard, Snapshot};
 
     /// Two off-screen renders at once crash in the graphics driver (an access
     /// violation, on this PC's pair of GPUs): each render test holds this.
@@ -431,16 +431,17 @@ mod shots {
             encode_ms: 5.5,
             megabits: 21.4,
             levels: [0.32, 0.02],
-            audio_apps: vec![("starfall".into(), None), ("chrome".into(), None), ("discord".into(), Some(0)), ("spotify".into(), Some(1))],
+            audio_apps: vec![("Starfall".into(), Heard::Track(2)), ("chrome".into(), Heard::Mix), ("Discord".into(), Heard::Track(3)), ("Spotify".into(), Heard::LeftOut)],
             encoded_fps: 59.9,
             fps_history: (0..120).map(|i| 60.0 - if i > 96 { 1.5 * ((i * 7 % 5) as f32 / 4.0) } else { 0.0 }).collect(),
             dropped: 0,
             // Whatever the engine reports beyond this is left at its default.
             ..Default::default()
         };
-        // Show the page with the most on it: audio, with separate tracks.
+        // Show the page with the most on it: audio, with a track per program and one left out.
         state.tab = 2;
-        state.set("audio.tracks", 1);
+        state.set("audio.tracks", 2);
+        state.words.insert("apps.leave", "spotify".into());
         let mut step = 0;
         let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
             step += 1;

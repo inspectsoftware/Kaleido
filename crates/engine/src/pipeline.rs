@@ -79,10 +79,11 @@ pub(crate) enum Message {
 
 /// Which audio tracks the settings ask for.
 fn layout(settings: &Settings) -> Layout {
-    match (settings.separate_audio, settings.app_tracks.is_empty()) {
-        (false, _) => Layout::Mixed,
-        (true, true) => Layout::Separate,
-        (true, false) => Layout::Apps(settings.app_tracks.clone()),
+    match (settings.separate_audio, settings.program_tracks, settings.app_tracks.is_empty()) {
+        (false, ..) => Layout::Mixed,
+        (true, 0, true) => Layout::Separate,
+        (true, 0, false) => Layout::Apps(settings.app_tracks.clone()),
+        (true, count, _) => Layout::Programs(count),
     }
 }
 
@@ -227,7 +228,7 @@ unsafe impl Send for Formats {}
 impl Formats {
     /// `None` until the encoder has put out its first keyframe.
     fn of(running: &(Encoder, Audio)) -> Option<Self> {
-        Some(Self { sink: (running.0.stream_type()?, running.1.stream_types()), video: running.0.format()?, names: running.1.names.clone() })
+        Some(Self { sink: (running.0.stream_type()?, running.1.stream_types()), video: running.0.format()?, names: running.1.names() })
     }
 }
 
@@ -443,6 +444,7 @@ impl Pipeline {
                 audio.mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
             }
             *audio.mixer.voice.lock().unwrap() = settings.voice;
+            *audio.mixer.left_out.lock().unwrap() = settings.left_out.clone();
         }
     }
 
