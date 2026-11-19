@@ -12,6 +12,7 @@ use crate::{
     mux::Mux,
     replay::{Packet, ReplayBuffer, SECOND, Track},
     rtmp::Stream,
+    sound::{self, Deck},
     stage::{Stage, StageFeed, StageMode, StageWindow},
 };
 use std::{
@@ -146,6 +147,8 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     let mut feed: Option<StageFeed> = None;
     // The alert picture on show, for the pipeline and the stage feed to draw.
     let alerts: Board = Board::default();
+    // The sound asked for at a hotkey, for the sound thread to mix in.
+    let sounds: Deck = Deck::default();
     'engine: loop {
         loop {
             match inbox.try_recv() {
@@ -186,6 +189,13 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                     let told = shared.clone();
                     alert::show(&alerts, picture, move |why| told.fail(why));
                 }
+                Ok(Message::Command(Command::Sound(played))) => match &pipeline {
+                    Some(running) if running.encoder.is_some() => {
+                        let told = shared.clone();
+                        sound::play(&sounds, played, move |why| told.fail(why));
+                    }
+                    _ => shared.fail("Nothing is being recorded to play the sound into: turn on instant replay, or record"),
+                },
                 Ok(Message::Command(Command::StageShow(program))) => match &feed {
                     Some(running) => running.pin(program),
                     None => shared.fail("To pick a program for the output window, set it to show listed programs"),
@@ -212,7 +222,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
-            match Pipeline::open(&settings, alerts.clone()) {
+            match Pipeline::open(&settings, alerts.clone(), sounds.clone()) {
                 Ok(mut opened) => {
                     if std::mem::take(&mut resume) {
                         opened.command(Command::Record(true), &settings, &shared, &mut writers);
@@ -382,6 +392,8 @@ struct Pipeline {
     /// The alert picture on show, and what lays it over the frame.
     alerts: Board,
     alert_drawer: Option<alert::Drawer>,
+    /// The sound asked for at a hotkey, handed to each sound thread.
+    sounds: Deck,
     /// The encoder and the sound that goes with it. They run only while
     /// something wants their packets.
     encoder: Option<(Encoder, Audio)>,
@@ -405,7 +417,7 @@ struct Pipeline {
 }
 
 impl Pipeline {
-    fn open(settings: &Settings, alerts: Board) -> Result<Self> {
+    fn open(settings: &Settings, alerts: Board, sounds: Deck) -> Result<Self> {
         let displays = capture::displays()?;
         let first = displays.first().ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
         let (capture, name, refresh) = match settings.source {
@@ -478,6 +490,7 @@ impl Pipeline {
             stage_failed: false,
             alert_drawer,
             alerts,
+            sounds,
             encoder: None,
             warming: false,
             replay: None,
@@ -574,7 +587,7 @@ impl Pipeline {
                     }
                     Err(e) => return Err(e),
                 };
-                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, layout(settings))?));
+                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, layout(settings), self.sounds.clone())?));
                 self.warming = true;
                 self.apply(settings);
             }
@@ -815,7 +828,7 @@ impl Pipeline {
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             // The engine loop handles the stage itself.
-            Command::Record(true) | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) | Command::Alert(_) => {}
+            Command::Record(true) | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) | Command::Alert(_) | Command::Sound(_) => {}
         }
     }
 

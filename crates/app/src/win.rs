@@ -79,12 +79,16 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Asks the user for a picture or GIF file, starting where `now` is. `None` if
+/// Asks the user for a picture or GIF file, or a sound, starting where `now` is. `None` if
 /// they cancelled.
-pub fn pick_picture(now: Option<&Path>) -> Option<PathBuf> {
+pub fn pick_file(now: Option<&Path>, media: crate::settings::Media) -> Option<PathBuf> {
+    let (name, spec) = match media {
+        crate::settings::Media::Picture => (w!("Pictures and GIFs"), w!("*.png;*.gif;*.jpg;*.jpeg;*.bmp")),
+        crate::settings::Media::Sound => (w!("Sounds"), w!("*.wav;*.mp3;*.m4a;*.aac;*.wma")),
+    };
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
-        let kinds = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: w!("Pictures and GIFs"), pszSpec: w!("*.png;*.gif;*.jpg;*.jpeg;*.bmp") }];
+        let kinds = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: name, pszSpec: spec }];
         let _ = dialog.SetFileTypes(&kinds);
         if let Some(folder) = now.and_then(Path::parent).filter(|folder| folder.is_dir()) {
             if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder.as_os_str()), None) {

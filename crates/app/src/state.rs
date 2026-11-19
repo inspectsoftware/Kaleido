@@ -18,10 +18,12 @@ pub enum Action {
     /// Of the whole display, or of just the window in front.
     Screenshot { window: bool },
     PickFolder,
-    /// Pick the picture for an alert, by its setting's key.
-    PickFile(&'static str),
+    /// Pick the picture or the sound for an alert, by its setting's key.
+    PickFile(&'static str, settings::Media),
     /// Show an alert's picture in the video now, by its setting's key.
     TryAlert(&'static str),
+    /// Play an alert's sound into the video now, by its setting's key.
+    TrySound(&'static str),
     /// Open a file with its usual program, or a folder in Explorer.
     Open(PathBuf),
     /// Show a file in its folder.
@@ -221,7 +223,7 @@ impl State {
             words: settings::items()
                 .filter_map(|item| match item.ctl {
                     settings::Ctl::Words(default) => Some((item.key, default.to_owned())),
-                    settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File => Some((item.key, String::new())),
+                    settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File(_) => Some((item.key, String::new())),
                     _ => None,
                 })
                 .collect(),
@@ -344,10 +346,11 @@ impl State {
 
     /// The hotkeys in the order of what they set off (clip, record, screenshot,
     /// pause, screenshot of the window in front, bookmark, the output window's
-    /// five, the overlay): each as its text, and as Windows needs it.
+    /// five, the overlay, the four alert pictures, the four alert sounds): each
+    /// as its text, and as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -375,6 +378,12 @@ impl State {
         let place = [Place::Middle, Place::TopLeft, Place::TopRight, Place::BottomLeft, Place::BottomRight][self.get("alert.place")];
         let size = [0.2, 0.34, 0.6][self.get("alert.size")];
         ALERTS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| Alert { file: PathBuf::from(file), seconds, place, size })).to_vec()
+    }
+
+    /// The four alert sounds, as the engine takes them; `None` where no file is picked.
+    pub fn sounds(&self) -> Vec<Option<glassview_engine::Sound>> {
+        let volume = [0.25, 0.5, 0.75, 1.0][self.get("sound.volume")];
+        SOUNDS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| glassview_engine::Sound { file: PathBuf::from(file), volume })).to_vec()
     }
 
     /// The programs the output window's hotkeys pick, in order. An empty field
@@ -679,7 +688,7 @@ impl State {
                     match (known.map(|item| (item.key, &item.ctl)), value.parse::<usize>()) {
                         // The list Glassview itself wrote before 0.15 gives way to today's, which knows more programs.
                         (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
-                        (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File)), _) => drop(self.words.insert(key, value.to_owned())),
+                        (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File(_))), _) => drop(self.words.insert(key, value.to_owned())),
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
                         (Some((key, settings::Ctl::Key(_))), _) => {
                             if crate::hotkey::parse(value).is_some() {
@@ -712,6 +721,8 @@ const TALK_KEYS: [u32; 7] = [0x05, 0x06, 0xA3, 0xA5, 0x14, 0x56, 0xC0];
 /// A comma-separated list of program names, tidied.
 /// The settings that hold the four alert pictures, in the order of their hotkeys.
 pub const ALERTS: [&str; 4] = ["alert.p1", "alert.p2", "alert.p3", "alert.p4"];
+/// The settings that hold the four alert sounds, in the order of their hotkeys.
+pub const SOUNDS: [&str; 4] = ["sound.p1", "sound.p2", "sound.p3", "sound.p4"];
 
 fn programs(list: &str) -> Vec<String> {
     list.split(',').map(|name| name.trim().trim_end_matches(".exe").to_lowercase()).filter(|name| !name.is_empty()).collect()
@@ -822,6 +833,22 @@ mod tests {
         loaded.set("stream.to", 2);
         loaded.words.insert("stream.url", "rtmp://10.0.0.2/live".into());
         assert_eq!(loaded.stream_to().unwrap().url, "rtmp://10.0.0.2/live");
+    }
+
+    #[test]
+    fn alert_sounds_go_to_the_engine_with_their_volume_and_have_hotkeys_17_to_20() {
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        assert_eq!(state.sounds(), [None, None, None, None]);
+        state.words.insert("sound.p2", " C:\\Sounds\\horn.mp3 ".into());
+        state.set("sound.volume", 1);
+        assert_eq!(state.sounds()[1], Some(glassview_engine::Sound { file: PathBuf::from("C:\\Sounds\\horn.mp3"), volume: 0.5 }));
+        // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
+        let keys = state.hotkeys();
+        assert_eq!(keys.len(), 20);
+        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Shift + 5", "Ctrl + Shift + 6", "Ctrl + Shift + 7", "Ctrl + Shift + 8"]);
+        assert!(keys.iter().all(|(_, key)| key.is_some()));
+        let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
+        assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");
     }
 
     #[test]

@@ -90,6 +90,7 @@ impl App {
         shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
         *shared.stage_programs.lock().unwrap() = state.stage_programs();
         *shared.alerts.lock().unwrap() = state.alerts();
+        *shared.sounds.lock().unwrap() = state.sounds();
         shared.switches.lock().unwrap().follow(&state);
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
@@ -134,6 +135,7 @@ impl App {
             *self.shared.stage_programs.lock().unwrap() = state.stage_programs();
             self.shared.switches.lock().unwrap().follow(state);
             *self.shared.alerts.lock().unwrap() = state.alerts();
+            *self.shared.sounds.lock().unwrap() = state.sounds();
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
             *self.shared.keys.lock().unwrap() = state.hotkeys();
@@ -216,9 +218,9 @@ impl App {
                         state.scan();
                     }
                 }
-                Action::PickFile(key) => {
+                Action::PickFile(key, media) => {
                     let now = state.words.get(key).map(|file| PathBuf::from(file.trim()));
-                    if let Some(file) = win::pick_picture(now.as_deref()) {
+                    if let Some(file) = win::pick_file(now.as_deref(), media) {
                         state.words.insert(key, file.display().to_string());
                         state.changed = true;
                     }
@@ -228,6 +230,20 @@ impl App {
                     match state.alerts().get(at).cloned().flatten() {
                         Some(alert) => self.engine.send(Command::Alert(alert)),
                         None => state.say("Pick a picture first", true),
+                    }
+                }
+                Action::TrySound(key) => {
+                    let at = state::SOUNDS.iter().position(|sound| *sound == key).unwrap_or(0);
+                    match state.sounds().get(at).cloned().flatten() {
+                        Some(sound) => {
+                            self.engine.send(Command::Sound(sound));
+                            // Silence here is what was asked for. With nothing
+                            // being encoded the engine says why instead.
+                            if !state.snap.encoder.is_empty() {
+                                state.say("Playing into the recording, not on your speakers", false);
+                            }
+                        }
+                        None => state.say("Pick a sound first", true),
                     }
                 }
                 Action::Open(path) => win::open(&path),

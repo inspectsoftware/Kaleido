@@ -32,6 +32,7 @@ mod probe;
 mod reader;
 pub mod replay;
 mod rtmp;
+mod sound;
 mod stage;
 mod voice;
 
@@ -44,6 +45,9 @@ pub use gif::gif;
 pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};
+pub use sound::Sound;
+#[doc(hidden)]
+pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, TITLE as STAGE_TITLE};
 pub use voice::Voice;
 
@@ -208,6 +212,11 @@ pub enum Command {
     /// replay and the output window, never onto the user's screen. It takes the
     /// place of one already on show.
     Alert(Alert),
+    /// Play a sound into the video: into what is recorded, instant replay and
+    /// a live stream, never on the user's speakers. It takes the place of one
+    /// playing. With nothing being encoded there is nothing to play it into,
+    /// and an event says so.
+    Sound(Sound),
 }
 
 /// Where a live stream goes.

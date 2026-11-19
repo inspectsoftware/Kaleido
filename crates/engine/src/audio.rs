@@ -1,7 +1,10 @@
 //! Sound: what the PC plays and the microphone, mixed into one stereo track (and
 //! with separate tracks, laid out on several) and encoded to AAC. Capture runs on its own thread; `Audio::poll` turns what it
 //! has gathered into packets.
-use crate::replay::{Packet, SECOND, Track};
+use crate::{
+    replay::{Packet, SECOND, Track},
+    sound::{Deck, Player},
+};
 use std::{
     collections::{HashMap, VecDeque},
     mem::ManuallyDrop,
@@ -29,7 +32,7 @@ use windows::{
 };
 
 /// Everything is brought to this rate and to stereo before mixing.
-const RATE: u32 = 48_000;
+pub(crate) const RATE: u32 = 48_000;
 /// How long to wait for sound before calling it silence. Sound arrives in pieces
 /// of about 10 ms; this is well clear of that.
 const PATIENCE: Duration = Duration::from_millis(60);
@@ -258,7 +261,8 @@ pub struct Audio {
 impl Audio {
     /// `epoch` is the moment video time zero refers to, so sound and picture share
     /// a clock. The first track is always everything mixed: what a player plays.
-    pub fn start(epoch: Instant, kilobits: u32, layout: Layout) -> Result<Self> {
+    /// `sounds` are the sounds asked for at a hotkey, to be mixed in.
+    pub fn start(epoch: Instant, kilobits: u32, layout: Layout, sounds: Deck) -> Result<Self> {
         let mut encoders = Vec::new();
         let mut kind = None;
         for _ in 0..layout.tracks() {
@@ -278,7 +282,7 @@ impl Audio {
         });
         let (sender, chunks) = channel();
         let for_thread = (mixer.clone(), layout.clone());
-        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1)).ok();
+        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1, sounds)).ok();
         Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap(), layout })
     }
 
@@ -625,7 +629,7 @@ fn program(pid: u32) -> String {
 /// stamped on the video's clock. A track never has holes: where a device or a
 /// program gave nothing in time (nothing was playing, it was unplugged, it
 /// closed) there is silence.
-fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>)>, layout: Layout) {
+fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>)>, layout: Layout, sounds: Deck) {
     crate::desktop::ahead_of_others();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -642,6 +646,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
     let offset = (started - epoch).as_nanos() as i64 / 100;
     let mut sent: u64 = 0;
     let mut treatment = crate::voice::Processor::default();
+    let mut player = Player::default();
     while !mixer.stop.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
         // Once a second: retry a device that is missing or was unplugged, and
@@ -772,7 +777,19 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
             }
             Layout::Programs(_) => tracks[1] = heard[MICROPHONE].clone(),
         }
-        let tracks = tracks.iter().map(|track| track.iter().flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect()).collect();
+        // A sound asked for at a hotkey goes into the mix, and where there is a
+        // track for system sound, into that too: it is where the sound would be
+        // had Glassview played it out loud like any program. It has no track of
+        // its own, so a file's set of tracks stays what the layout says.
+        player.follow(&sounds, started, sent);
+        if player.is_playing() {
+            player.mix(&mut tracks[0], sent);
+            if matches!(layout, Layout::Separate | Layout::Apps(_)) {
+                player.mix(&mut tracks[1], sent);
+            }
+            player.done(sent + frames as u64);
+        }
+        let tracks = tracks.iter().map(|track| pcm(track)).collect();
         let pts = offset + (sent as i64) * SECOND / RATE as i64;
         sent += frames as u64;
         if chunks.send((pts, tracks)).is_err() {
@@ -781,9 +798,30 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
     }
 }
 
+/// A track as the encoder takes it: 16-bit stereo. Sound past full scale, as
+/// loud sources added together can make, is held at full scale: cast without
+/// the clamp it would wrap round to the other side, a loud crack.
+fn pcm(track: &[[f32; 2]]) -> Vec<i16> {
+    track.iter().flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_past_full_scale_is_held_there() {
+        let mut track = vec![[0.75f32, -0.75]; 4];
+        // A full-scale sound over sound that is already loud.
+        let deck: Deck = Default::default();
+        let started = Instant::now();
+        let mut player = Player::default();
+        crate::sound::tests::cue_into(&deck, &[[1.0, -1.0], [0.25, -0.25]], 1.0, started);
+        player.follow(&deck, started, 0);
+        player.mix(&mut track, 0);
+        assert_eq!(pcm(&track), [32767, -32767, 32767, -32767, 24575, -24575, 24575, -24575]);
+        assert_eq!(pcm(&[[f32::NAN, 2.0]]), [0, 32767], "nothing a source sends can wrap round");
+    }
 
     #[test]
     fn programs_take_free_tracks_in_the_order_they_make_sound_and_keep_them() {

@@ -71,6 +71,8 @@ pub struct Shared {
     pub stage_programs: Arc<Mutex<Vec<String>>>,
     /// The pictures the four alert hotkeys show.
     pub alerts: Arc<Mutex<Vec<Option<glassview_engine::Alert>>>>,
+    /// The sounds the four sound hotkeys play into the video.
+    pub sounds: Arc<Mutex<Vec<Option<glassview_engine::Sound>>>>,
     /// The switches the overlay shows, and the ones flipped in it.
     pub switches: Arc<Mutex<crate::overlay::Switches>>,
 }
@@ -96,8 +98,8 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 /// Hotkey numbers are 1 to 6: clip, record, screenshot, pause, screenshot of the
 /// window in front, bookmark; then 7 to 10 show programs 1 to 4 in the output
 /// window, and 11 goes back to the program in front; 12 opens or closes the
-/// overlay; 13 to 16 show alert pictures 1 to 4. The keys themselves are the
-/// user's (`Shared::keys`).
+/// overlay; 13 to 16 show alert pictures 1 to 4, and 17 to 20 play alert
+/// sounds 1 to 4. The keys themselves are the user's (`Shared::keys`).
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -148,6 +150,10 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             13..=16 => match shared.alerts.lock().unwrap().get(action - 13).cloned().flatten() {
                 Some(alert) => engine.send(Command::Alert(alert)),
                 None => shared.events.lock().unwrap().push(Event::Failed(format!("Picture {} has no file yet (Alerts page)", action - 12))),
+            },
+            17..=20 => match shared.sounds.lock().unwrap().get(action - 17).cloned().flatten() {
+                Some(sound) => engine.send(Command::Sound(sound)),
+                None => shared.events.lock().unwrap().push(Event::Failed(format!("Sound {} has no file yet (Alerts page)", action - 16))),
             },
             _ => {}
         };
