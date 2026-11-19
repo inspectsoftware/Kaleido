@@ -40,7 +40,7 @@ pub use gif::gif;
 pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};
-pub use stage::TITLE as STAGE_TITLE;
+pub use stage::{StageMode, TITLE as STAGE_TITLE};
 pub use voice::Voice;
 
 use std::{
@@ -164,10 +164,11 @@ pub enum Command {
     /// sent is what is being encoded anyway: the same picture, size and bit rate
     /// as a recording, and the first sound track. It has to be H.264.
     Stream(Option<StreamTo>),
-    /// Open or close the stage: a window named [`STAGE_TITLE`] that shows what is
-    /// captured, for Discord's screen share to pick up. It stays open while
-    /// capture starts again, so a share that picked it goes on.
-    Stage(bool),
+    /// Open or close the stage, or change what it shows: a window named
+    /// [`STAGE_TITLE`] for Discord's screen share to pick up. It stays open while
+    /// capture starts again and while what it shows changes, so a share that
+    /// picked it goes on.
+    Stage(StageMode),
 }
 
 /// Where a live stream goes.

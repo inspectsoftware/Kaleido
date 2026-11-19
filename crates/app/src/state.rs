@@ -351,6 +351,16 @@ impl State {
         Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
     }
 
+    /// What the output window for Discord shows, if it is on.
+    pub fn stage_mode(&self) -> glassview_engine::StageMode {
+        use glassview_engine::StageMode;
+        match (self.get("stage.on"), self.get("stage.show")) {
+            (0, _) => StageMode::Off,
+            (_, 0) => StageMode::Recorded,
+            _ => StageMode::Programs(self.programs("apps.stage")),
+        }
+    }
+
     /// What the engine should be doing, from what the user has set.
     pub fn settings(&self) -> Settings {
         Settings {

@@ -124,7 +124,9 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
         ]),
         ("Window for Discord", &[
-            item("stage.on", "Output window", "Opens a window named Glassview Output that shows what is being captured: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
+            item("stage.on", "Output window", "Opens a window named Glassview Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
+            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
+            item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
         ]),
         ("Glassview itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),

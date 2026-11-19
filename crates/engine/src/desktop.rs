@@ -108,6 +108,26 @@ pub fn program_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// The window in front and its program file's name without ".exe", in small
+/// letters. Not when that is Glassview's own.
+pub(crate) fn front_window() -> Option<(isize, String)> {
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if window.is_invalid() || pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let program = program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase();
+        Some((window.0 as isize, program))
+    }
+}
+
+/// Whether a window is still there.
+pub(crate) fn is_window(handle: isize) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(handle as _))).as_bool() }
+}
+
 /// The program in front, unless that is the desktop itself or Glassview.
 pub fn foreground() -> Option<Foreground> {
     foreground_area().map(|(front, _)| front)

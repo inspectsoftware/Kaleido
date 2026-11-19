@@ -11,7 +11,7 @@ use crate::{
     mux::Mux,
     replay::{Packet, ReplayBuffer, SECOND, Track},
     rtmp::Stream,
-    stage::{Stage, StageWindow},
+    stage::{Stage, StageFeed, StageMode, StageWindow},
 };
 use std::{
     path::PathBuf,
@@ -129,9 +129,11 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     // So does a live stream.
     let mut resume = false;
     let mut resume_stream: Option<StreamTo> = None;
-    // The stage window, when it is wanted. It outlives pipelines.
+    // The stage window, when it is wanted. It outlives pipelines. What it shows
+    // is the pipeline's picture, or the feed's.
     let mut stage: Option<StageWindow> = None;
-    let mut stage_on = false;
+    let mut stage_mode = StageMode::Off;
+    let mut feed: Option<StageFeed> = None;
     'engine: loop {
         loop {
             match inbox.try_recv() {
@@ -142,19 +144,31 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                         running.apply(&settings);
                     }
                 }
-                Ok(Message::Command(Command::Stage(on))) => {
-                    if on != stage_on {
-                        stage_on = on;
-                        // The swap chain goes before the window it draws into.
-                        if let Some(running) = &mut pipeline {
-                            running.stage = None;
-                            running.stage_failed = false;
-                        }
-                        stage = if on { StageWindow::open() } else { None };
-                        if on && stage.is_none() {
-                            shared.fail("The output window could not be opened");
+                Ok(Message::Command(Command::Stage(mode))) => {
+                    match (&stage_mode, &mode, &feed) {
+                        (old, new, _) if old == new => {}
+                        (StageMode::Programs(_), StageMode::Programs(list), Some(running)) => running.set_programs(list.clone()),
+                        _ => {
+                            // Whatever drew into the window goes before anything else does.
+                            if let Some(running) = &mut pipeline {
+                                running.stage = None;
+                                running.stage_failed = false;
+                            }
+                            feed = None;
+                            if mode == StageMode::Off {
+                                stage = None;
+                            } else if stage.is_none() {
+                                stage = StageWindow::open();
+                                if stage.is_none() {
+                                    shared.fail("The output window could not be opened");
+                                }
+                            }
+                            if let (StageMode::Programs(list), Some(window)) = (&mode, &stage) {
+                                feed = Some(StageFeed::start(window.handle, list.clone()));
+                            }
                         }
                     }
+                    stage_mode = mode;
                 }
                 Ok(Message::Command(command)) => match (&mut pipeline, command) {
                     (Some(running), command) => running.command(command, &settings, &shared, &mut writers),
@@ -195,7 +209,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             }
             continue;
         };
-        if let Err(e) = running.tick(&settings, &shared, stage.as_ref()) {
+        if let Err(e) = running.tick(&settings, &shared, stage.as_ref().filter(|_| stage_mode == StageMode::Recorded)) {
             // The display changed size, the GPU reset, or the encoder gave up.
             // Dropping the pipeline completes the recording; say why, start again,
             // and go on recording in a new file.
@@ -212,6 +226,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     // Dropping the pipeline closes the recording's channel; its thread then
     // completes the file, and the join below waits for that.
     drop(pipeline);
+    drop(feed);
     drop(stage);
     for writer in writers {
         let _ = writer.join();

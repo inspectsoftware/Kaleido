@@ -8,13 +8,31 @@
 //! close button either: the setting turns it off.
 //!
 //! The window outlives the pipeline, so a share that has picked it goes on when
-//! capture starts again. Each pipeline draws into it through a swap chain of its
-//! own, on the GPU the capture runs on: the picture never leaves the GPU.
-use crate::convert::Converter;
-use std::thread::JoinHandle;
+//! capture starts again. What it shows is one of two things ([`StageMode`]):
+//!
+//! - What is recorded: each pipeline draws into it through a swap chain of its
+//!   own, on the GPU the capture runs on, so the picture never leaves the GPU.
+//! - The program in front, out of a list: a feed of its own ([`StageFeed`])
+//!   captures that program's window. When the user turns to a program that is
+//!   not listed (a browser, say), the stage goes on showing the last listed one,
+//!   so what is shared is only ever what the user chose to share.
+use crate::{
+    capture::{self, Capture},
+    convert::Converter,
+    desktop,
+};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+        System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
         Graphics::{
             Direct3D11::*,
             Dxgi::{Common::*, *},
@@ -31,6 +49,25 @@ pub const TITLE: &str = "Glassview Output";
 const FIRST: (i32, i32) = (1280, 720);
 /// Asks the window's own thread to close it.
 const CLOSE: u32 = WM_APP + 1;
+/// How often the feed looks at which program is in front.
+const LOOK: Duration = Duration::from_millis(100);
+/// The feed's frame rate: what Discord takes at most.
+const FEED_FPS: u32 = 60;
+
+/// What the stage window shows.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub enum StageMode {
+    /// No stage window.
+    #[default]
+    Off,
+    /// What is being recorded.
+    Recorded,
+    /// The program in front, if it is one of these: program file names without
+    /// ".exe", in small letters. A name also stands for longer ones it begins,
+    /// so "fortnite" takes in "fortniteclient-win64-shipping". With another
+    /// program in front, the last listed one stays on show.
+    Programs(Vec<String>),
+}
 
 /// The stage window and the thread that answers Windows for it.
 pub struct StageWindow {
@@ -196,9 +233,111 @@ impl Stage {
     }
 }
 
+/// Whether a program is one the stage may show.
+fn listed(program: &str, programs: &[String]) -> bool {
+    programs.iter().any(|name| !name.is_empty() && program.starts_with(name.as_str()))
+}
+
+/// The stage's own capture, for [`StageMode::Programs`]: one window at a time,
+/// the listed program the user last had in front, on a thread of its own.
+pub struct StageFeed {
+    programs: Arc<Mutex<Vec<String>>>,
+    quit: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl StageFeed {
+    pub fn start(stage: isize, programs: Vec<String>) -> Self {
+        let (programs, quit) = (Arc::new(Mutex::new(programs)), Arc::new(AtomicBool::new(false)));
+        let (list, stop) = (programs.clone(), quit.clone());
+        let thread = std::thread::Builder::new().name("glassview-stage-feed".into()).spawn(move || feed(stage, &list, &stop)).ok();
+        Self { programs, quit, thread }
+    }
+
+    /// Another list of programs, without starting again.
+    pub fn set_programs(&self, programs: Vec<String>) {
+        *self.programs.lock().unwrap() = programs;
+    }
+}
+
+impl Drop for StageFeed {
+    fn drop(&mut self) {
+        self.quit.store(true, Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// One program's window, captured and drawn into the stage.
+struct Shown {
+    window: isize,
+    program: String,
+    capture: Capture,
+    stage: Stage,
+}
+
+impl Shown {
+    fn open(window: isize, program: String, display: &capture::Display, stage: isize) -> Option<Self> {
+        let capture = Capture::open_window(window, display).ok()?;
+        let stage = Stage::new(&capture.device, &capture.context, &capture.frame, (capture.width, capture.height), None, FEED_FPS, stage).ok()?;
+        Some(Self { window, program, capture, stage })
+    }
+}
+
+fn feed(stage: isize, programs: &Mutex<Vec<String>>, quit: &AtomicBool) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    // A window is drawn by whichever graphics card; the primary display's does the work.
+    let Some(display) = capture::displays().ok().and_then(|displays| displays.into_iter().next()) else { return };
+    let period = Duration::from_secs_f64(1.0 / FEED_FPS as f64);
+    let mut shown: Option<Shown> = None;
+    let mut looked = Instant::now() - LOOK;
+    while !quit.load(Relaxed) {
+        if looked.elapsed() >= LOOK {
+            looked = Instant::now();
+            let list = programs.lock().unwrap().clone();
+            // A program taken off the list is not shown any more.
+            if shown.as_ref().is_some_and(|now| !listed(&now.program, &list)) {
+                shown = None;
+            }
+            if let Some((window, program)) = desktop::front_window() {
+                if listed(&program, &list) && shown.as_ref().map(|now| now.window) != Some(window) {
+                    // One swap chain to a window at a time: the old one goes first.
+                    drop(shown.take());
+                    shown = Shown::open(window, program, &display, stage);
+                }
+            }
+        }
+        let Some(now) = &mut shown else {
+            std::thread::sleep(period);
+            continue;
+        };
+        let drawn = now.capture.poll(period).map(|()| now.capture.compose(true, false)).and_then(|()| now.stage.show());
+        if drawn.is_err() {
+            // The window has gone, or settled on another size: then it is opened again.
+            let (window, program) = (now.window, std::mem::take(&mut now.program));
+            shown = None;
+            if desktop::is_window(window) {
+                shown = Shown::open(window, program, &display, stage);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listed_name_takes_in_longer_program_names_it_begins() {
+        let list = vec!["fortnite".to_owned(), "discord".to_owned()];
+        assert!(listed("fortniteclient-win64-shipping", &list));
+        assert!(listed("discord", &list));
+        assert!(!listed("chrome", &list));
+        assert!(!listed("chrome", &[String::new()]), "an empty name lists nothing");
+    }
 
     #[test]
     fn a_wide_picture_gets_bars_above_and_below() {
