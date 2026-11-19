@@ -18,6 +18,10 @@ pub enum Action {
     /// Of the whole display, or of just the window in front.
     Screenshot { window: bool },
     PickFolder,
+    /// Pick the picture for an alert, by its setting's key.
+    PickFile(&'static str),
+    /// Show an alert's picture in the video now, by its setting's key.
+    TryAlert(&'static str),
     /// Open a file with its usual program, or a folder in Explorer.
     Open(PathBuf),
     /// Show a file in its folder.
@@ -216,7 +220,7 @@ impl State {
             words: settings::items()
                 .filter_map(|item| match item.ctl {
                     settings::Ctl::Words(default) => Some((item.key, default.to_owned())),
-                    settings::Ctl::Text(_) | settings::Ctl::Secret(_) => Some((item.key, String::new())),
+                    settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File => Some((item.key, String::new())),
                     _ => None,
                 })
                 .collect(),
@@ -330,7 +334,7 @@ impl State {
     /// as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.alert1", "key.alert2", "key.alert3", "key.alert4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -349,6 +353,15 @@ impl State {
     /// The length of the clip the Clip button would save right now.
     pub fn clip(&self) -> Duration {
         Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
+    }
+
+    /// The four alert pictures, as the engine takes them; `None` where no file is picked.
+    pub fn alerts(&self) -> Vec<Option<glassview_engine::Alert>> {
+        use glassview_engine::{Alert, Place};
+        let seconds = [3.0, 5.0, 10.0][self.get("alert.time")];
+        let place = [Place::Middle, Place::TopLeft, Place::TopRight, Place::BottomLeft, Place::BottomRight][self.get("alert.place")];
+        let size = [0.2, 0.34, 0.6][self.get("alert.size")];
+        ALERTS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| Alert { file: PathBuf::from(file), seconds, place, size })).to_vec()
     }
 
     /// The programs the output window's hotkeys pick, in order. An empty field
@@ -650,7 +663,7 @@ impl State {
                     match (known.map(|item| (item.key, &item.ctl)), value.parse::<usize>()) {
                         // The list Glassview itself wrote before 0.15 gives way to today's, which knows more programs.
                         (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
-                        (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_))), _) => drop(self.words.insert(key, value.to_owned())),
+                        (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File)), _) => drop(self.words.insert(key, value.to_owned())),
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
                         (Some((key, settings::Ctl::Key(_))), _) => {
                             if crate::hotkey::parse(value).is_some() {
@@ -677,6 +690,9 @@ const TALK_KEYS: [u32; 7] = [0x05, 0x06, 0xA3, 0xA5, 0x14, 0x56, 0xC0];
 
 
 /// A comma-separated list of program names, tidied.
+/// The settings that hold the four alert pictures, in the order of their hotkeys.
+pub const ALERTS: [&str; 4] = ["alert.p1", "alert.p2", "alert.p3", "alert.p4"];
+
 fn programs(list: &str) -> Vec<String> {
     list.split(',').map(|name| name.trim().trim_end_matches(".exe").to_lowercase()).filter(|name| !name.is_empty()).collect()
 }

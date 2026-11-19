@@ -1,6 +1,7 @@
 //! The engine thread: one loop that captures, converts, encodes and hands the
 //! packets to the replay buffer and the recording.
 use crate::{
+    alert::{self, Board},
     Command, Event, Preview, Quality, Settings, Snapshot, StreamTo, Target,
     audio::{Audio, Layout},
     capture::{self, Capture},
@@ -134,6 +135,8 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     let mut stage: Option<StageWindow> = None;
     let mut stage_mode = StageMode::Off;
     let mut feed: Option<StageFeed> = None;
+    // The alert picture on show, for the pipeline and the stage feed to draw.
+    let alerts: Board = Board::default();
     'engine: loop {
         loop {
             match inbox.try_recv() {
@@ -164,11 +167,15 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                                 }
                             }
                             if let (StageMode::Programs(list), Some(window)) = (&mode, &stage) {
-                                feed = Some(StageFeed::start(window.handle, list.clone()));
+                                feed = Some(StageFeed::start(window.handle, list.clone(), alerts.clone()));
                             }
                         }
                     }
                     stage_mode = mode;
+                }
+                Ok(Message::Command(Command::Alert(picture))) => {
+                    let told = shared.clone();
+                    alert::show(&alerts, picture, move |why| told.fail(why));
                 }
                 Ok(Message::Command(Command::StageShow(program))) => match &feed {
                     Some(running) => running.pin(program),
@@ -196,7 +203,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
-            match Pipeline::open(&settings) {
+            match Pipeline::open(&settings, alerts.clone()) {
                 Ok(mut opened) => {
                     if std::mem::take(&mut resume) {
                         opened.command(Command::Record(true), &settings, &shared, &mut writers);
@@ -355,6 +362,9 @@ struct Pipeline {
     stage: Option<Stage>,
     /// Drawing into it failed; not tried again until it is turned off and on.
     stage_failed: bool,
+    /// The alert picture on show, and what lays it over the frame.
+    alerts: Board,
+    alert_drawer: Option<alert::Drawer>,
     /// The encoder and the sound that goes with it. They run only while
     /// something wants their packets.
     encoder: Option<(Encoder, Audio)>,
@@ -378,7 +388,7 @@ struct Pipeline {
 }
 
 impl Pipeline {
-    fn open(settings: &Settings) -> Result<Self> {
+    fn open(settings: &Settings, alerts: Board) -> Result<Self> {
         let displays = capture::displays()?;
         let first = displays.first().ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
         let (capture, name, refresh) = match settings.source {
@@ -430,6 +440,7 @@ impl Pipeline {
         let preview_view = to_preview.target(&preview)?;
         let preview_reader = capture::Readback::new(device, &preview)?;
 
+        let alert_drawer = alert::Drawer::new(&capture.device).ok();
         let mut pipeline = Self {
             fixed: fixed(settings),
             name,
@@ -447,6 +458,8 @@ impl Pipeline {
             preview_reader,
             stage: None,
             stage_failed: false,
+            alert_drawer,
+            alerts,
             encoder: None,
             warming: false,
             replay: None,
@@ -505,6 +518,9 @@ impl Pipeline {
 
         let work_started = Instant::now();
         self.capture.compose(settings.cursor, settings.clicks);
+        if let Some(drawer) = &mut self.alert_drawer {
+            drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), &self.alerts);
+        }
         self.show_stage(stage, shared);
         // About thirty pictures a second is plenty for the preview, whatever the
         // frame rate, and only while a window shows it.
@@ -752,7 +768,7 @@ impl Pipeline {
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             // The engine loop handles the stage itself.
-            Command::Record(true) | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) => {}
+            Command::Record(true) | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) | Command::Alert(_) => {}
         }
     }
 

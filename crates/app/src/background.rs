@@ -69,6 +69,8 @@ pub struct Shared {
     pub mark_corner: Arc<AtomicUsize>,
     /// The programs the output window's four hotkeys show.
     pub stage_programs: Arc<Mutex<Vec<String>>>,
+    /// The pictures the four alert hotkeys show.
+    pub alerts: Arc<Mutex<Vec<Option<glassview_engine::Alert>>>>,
 }
 
 /// If Glassview is already running, asks it to show its window and returns true.
@@ -91,8 +93,8 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 
 /// Hotkey numbers are 1 to 6: clip, record, screenshot, pause, screenshot of the
 /// window in front, bookmark; then 7 to 10 show programs 1 to 4 in the output
-/// window, and 11 goes back to the program in front. The keys themselves are
-/// the user's (`Shared::keys`).
+/// window, and 11 goes back to the program in front; 12 to 15 show alert
+/// pictures 1 to 4. The keys themselves are the user's (`Shared::keys`).
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -130,6 +132,10 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 }
             }
             11 => engine.send(Command::StageShow(None)),
+            12..=15 => match shared.alerts.lock().unwrap().get(action - 12).cloned().flatten() {
+                Some(alert) => engine.send(Command::Alert(alert)),
+                None => shared.events.lock().unwrap().push(Event::Failed(format!("Picture {} has no file yet (Alerts page)", action - 11))),
+            },
             _ => {}
         };
         while !shared.stop.load(Relaxed) {

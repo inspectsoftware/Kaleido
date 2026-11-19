@@ -17,6 +17,7 @@
 //!   not listed (a browser, say), the stage goes on showing the last listed one,
 //!   so what is shared is only ever what the user chose to share.
 use crate::{
+    alert::{self, Board},
     capture::{self, Capture},
     convert::Converter,
     desktop,
@@ -258,10 +259,11 @@ pub struct StageFeed {
 }
 
 impl StageFeed {
-    pub fn start(stage: isize, programs: Vec<String>) -> Self {
+    /// `alerts` are the pictures to lay over what is shown.
+    pub fn start(stage: isize, programs: Vec<String>, alerts: Board) -> Self {
         let (programs, pinned, quit) = (Arc::new(Mutex::new(programs)), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
         let (list, pick, stop) = (programs.clone(), pinned.clone(), quit.clone());
-        let thread = std::thread::Builder::new().name("glassview-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop)).ok();
+        let thread = std::thread::Builder::new().name("glassview-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop, &alerts)).ok();
         Self { programs, pinned, quit, thread }
     }
 
@@ -293,17 +295,20 @@ struct Shown {
     program: String,
     capture: Capture,
     stage: Stage,
+    /// Lays alert pictures over it; `None` where it could not be set up.
+    alerts: Option<alert::Drawer>,
 }
 
 impl Shown {
     fn open(window: isize, program: String, display: &capture::Display, stage: isize) -> Option<Self> {
         let capture = Capture::open_window(window, display).ok()?;
         let stage = Stage::new(&capture.device, &capture.context, &capture.frame, (capture.width, capture.height), None, FEED_FPS, stage).ok()?;
-        Some(Self { window, program, capture, stage })
+        let alerts = alert::Drawer::new(&capture.device).ok();
+        Some(Self { window, program, capture, stage, alerts })
     }
 }
 
-fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<Option<String>>, quit: &AtomicBool) {
+fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<Option<String>>, quit: &AtomicBool, alerts: &Board) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -339,7 +344,13 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<Option<Strin
             std::thread::sleep(period);
             continue;
         };
-        let drawn = now.capture.poll(period).map(|()| now.capture.compose(true, false)).and_then(|()| now.stage.show());
+        let drawn = now.capture.poll(period).and_then(|()| {
+            now.capture.compose(true, false);
+            if let Some(drawer) = &mut now.alerts {
+                drawer.draw(&now.capture.context, &now.capture.frame, (now.capture.width, now.capture.height), alerts);
+            }
+            now.stage.show()
+        });
         if drawn.is_err() {
             // The window has gone, or settled on another size: then it is opened again.
             let (window, program) = (now.window, std::mem::take(&mut now.program));

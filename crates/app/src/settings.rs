@@ -19,6 +19,9 @@ pub enum Ctl {
     Secret(&'static str),
     /// The output folder: shows the path, a click picks another.
     Folder,
+    /// A picture or GIF file for an alert: shows its name, a click picks
+    /// another, and a button beside it shows it in the video now.
+    File,
 }
 
 pub struct Item {
@@ -35,7 +38,7 @@ impl Item {
         match self.ctl {
             Ctl::Toggle => 2,
             Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
-            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder => 1,
+            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File => 1,
         }
     }
 }
@@ -120,6 +123,23 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.stage0", "Back to the program in front", "", Ctl::Key("Ctrl + Alt + 0"), 0),
         ]),
     ]),
+    ("Alerts", &[
+        ("", &[
+            item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File, 0),
+            item("key.alert1", "Show picture 1", "", Ctl::Key("Ctrl + Shift + 1"), 0),
+            item("alert.p2", "Picture 2", "", Ctl::File, 0),
+            item("key.alert2", "Show picture 2", "", Ctl::Key("Ctrl + Shift + 2"), 0),
+            item("alert.p3", "Picture 3", "", Ctl::File, 0),
+            item("key.alert3", "Show picture 3", "", Ctl::Key("Ctrl + Shift + 3"), 0),
+            item("alert.p4", "Picture 4", "", Ctl::File, 0),
+            item("key.alert4", "Show picture 4", "", Ctl::Key("Ctrl + Shift + 4"), 0),
+        ]),
+        ("How they show", &[
+            item("alert.time", "For", "Another picture's hotkey replaces the one on show", Ctl::Seg(&["3 s", "5 s", "10 s"]), 1),
+            item("alert.place", "Where", "", Ctl::Drop(&["In the middle", "Top left", "Top right", "Bottom left", "Bottom right"]), 2),
+            item("alert.size", "Size", "Its height against the video's: a fifth, a third, or more than half", Ctl::Seg(&["Small", "Medium", "Large"]), 1),
+        ]),
+    ]),
     ("Stream", &[
         ("", &[
             item("stream.to", "Stream to", "What is sent is what is being recorded. Before going live, set the codec to H.264 and the bit rate to what the service takes (Twitch: 6 Mb/s) on the Video page", Ctl::Seg(&["Twitch", "YouTube", "Custom"]), 0),
@@ -157,7 +177,7 @@ pub fn reset(s: &mut State, page: usize) {
         match it.ctl {
             Ctl::Key(default) => drop(s.keys.insert(it.key, default.to_owned())),
             Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
-            Ctl::Text(_) | Ctl::Secret(_) => drop(s.words.insert(it.key, String::new())),
+            Ctl::Text(_) | Ctl::Secret(_) | Ctl::File => drop(s.words.insert(it.key, String::new())),
             _ => {}
         }
         s.set(it.key, it.default);
@@ -222,7 +242,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
         Ctl::Key(_) => (kit::chip_w(ui, &keys), 26.0),
-        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder => (avail, 36.0),
+        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File => (avail, 36.0),
     };
     // A control too wide to share the line goes under its title, as in the reference.
     let stacked = cw > avail * 0.5;
@@ -286,6 +306,20 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
             // change of tracks starts capture again.
             if typed.lost_focus() {
                 s.changed = true;
+            }
+            None
+        }
+        Ctl::File => {
+            let try_w = kit::button_w(ui, "", "Show now", false);
+            let file = s.words.get(it.key).map(|path| path.trim().to_owned()).unwrap_or_default();
+            let name = if file.is_empty() { "Pick a picture or GIF".to_owned() } else { kit::elide_front(ui, &file, kit::f(13.5), c.width() - try_w - 40.0) };
+            let pick = Rect::from_min_max(c.min, pos2(c.right() - try_w - kit::GAP, c.bottom()));
+            if kit::well_button(ui, pick, it.key, &name).clicked() {
+                s.actions.push(Action::PickFile(it.key));
+            }
+            let show = Rect::from_min_max(pos2(pick.right() + kit::GAP, c.top()), c.max);
+            if kit::button(ui, show, (it.key, "show"), "", "Show now", false, kit::Kind::Plain).clicked() {
+                s.actions.push(Action::TryAlert(it.key));
             }
             None
         }

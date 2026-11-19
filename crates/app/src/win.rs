@@ -79,6 +79,23 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Asks the user for a picture or GIF file, starting where `now` is. `None` if
+/// they cancelled.
+pub fn pick_picture(now: Option<&Path>) -> Option<PathBuf> {
+    unsafe {
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL).ok()?;
+        let kinds = [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC { pszName: w!("Pictures and GIFs"), pszSpec: w!("*.png;*.gif;*.jpg;*.jpeg;*.bmp") }];
+        let _ = dialog.SetFileTypes(&kinds);
+        if let Some(folder) = now.and_then(Path::parent).filter(|folder| folder.is_dir()) {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder.as_os_str()), None) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        dialog.Show(None).ok()?;
+        owned(dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?).map(PathBuf::from)
+    }
+}
+
 /// Opens a file with its usual program, or a folder in Explorer.
 pub fn open(path: &Path) {
     unsafe {

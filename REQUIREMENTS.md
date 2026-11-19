@@ -216,7 +216,7 @@ this PC (ffmpeg), not yet against Twitch or YouTube themselves.
 - [ ] Source management
 - [ ] Webcam overlays
 - [ ] Browser sources
-- [ ] Image and video sources
+- [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay and the output window for Discord, not on the user's screen. No video files yet
 - [ ] Text overlays
 - [ ] Chroma key
 - [~] Audio mixer: the stream carries the mix of system sound and microphone, with

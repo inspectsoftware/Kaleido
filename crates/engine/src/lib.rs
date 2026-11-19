@@ -15,6 +15,7 @@
 //!   a build using every core does not cost frames.
 //! - Frames stay on the GPU from capture to encoder. Video is encoded once: the
 //!   recording and the replay buffer get the same packets.
+mod alert;
 mod audio;
 mod capture;
 mod convert;
@@ -32,6 +33,7 @@ mod rtmp;
 mod stage;
 mod voice;
 
+pub use alert::{Alert, Place};
 pub use audio::{AppTrack, MICROPHONE, SYSTEM};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
@@ -174,6 +176,10 @@ pub enum Command {
     /// letters, or the start of it). The same program again, or `None`, goes
     /// back to following the program in front.
     StageShow(Option<String>),
+    /// Lay a picture over the video for a while: into what is recorded, instant
+    /// replay and the output window, never onto the user's screen. It takes the
+    /// place of one already on show.
+    Alert(Alert),
 }
 
 /// Where a live stream goes.
