@@ -67,6 +67,8 @@ pub struct Shared {
     /// while instant replay is armed), and in which corner.
     pub mark: Arc<AtomicUsize>,
     pub mark_corner: Arc<AtomicUsize>,
+    /// The programs the output window's four hotkeys show.
+    pub stage_programs: Arc<Mutex<Vec<String>>>,
 }
 
 /// If Glassview is already running, asks it to show its window and returns true.
@@ -88,7 +90,9 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 }
 
 /// Hotkey numbers are 1 to 6: clip, record, screenshot, pause, screenshot of the
-/// window in front, bookmark. The keys themselves are the user's (`Shared::keys`).
+/// window in front, bookmark; then 7 to 10 show programs 1 to 4 in the output
+/// window, and 11 goes back to the program in front. The keys themselves are
+/// the user's (`Shared::keys`).
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -117,6 +121,15 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             4 => engine.send(Command::Pause(!engine.snapshot().paused)),
             5 => engine.send(Command::Screenshot { window: true }),
             6 => engine.send(Command::Bookmark),
+            7..=10 => {
+                let program = shared.stage_programs.lock().unwrap().get(action - 7).cloned().unwrap_or_default();
+                if program.is_empty() {
+                    shared.events.lock().unwrap().push(Event::Failed(format!("Program {} for the output window is not set (Hotkeys page)", action - 6)));
+                } else {
+                    engine.send(Command::StageShow(Some(program)));
+                }
+            }
+            11 => engine.send(Command::StageShow(None)),
             _ => {}
         };
         while !shared.stop.load(Relaxed) {
@@ -196,8 +209,9 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
     })
 }
 
-const MENU_OPEN: usize = 10;
-const MENU_QUIT: usize = 11;
+// Above every hotkey number.
+const MENU_OPEN: usize = 100;
+const MENU_QUIT: usize = 101;
 
 /// Shows the tray menu at the pointer and returns what was picked: a hotkey
 /// action number, `MENU_OPEN`, `MENU_QUIT`, or 0 for nothing.

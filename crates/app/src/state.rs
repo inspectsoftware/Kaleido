@@ -330,7 +330,7 @@ impl State {
     /// as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -349,6 +349,12 @@ impl State {
     /// The length of the clip the Clip button would save right now.
     pub fn clip(&self) -> Duration {
         Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
+    }
+
+    /// The programs the output window's hotkeys pick, in order. An empty field
+    /// picks nothing.
+    pub fn stage_programs(&self) -> Vec<String> {
+        ["stage.p1", "stage.p2", "stage.p3", "stage.p4"].map(|key| programs(self.words.get(key).map_or("", String::as_str)).into_iter().next().unwrap_or_default()).to_vec()
     }
 
     /// What the output window for Discord shows, if it is on.

@@ -123,6 +123,17 @@ pub(crate) fn front_window() -> Option<(isize, String)> {
     }
 }
 
+/// The open window of a program, by its file name or the start of it, in
+/// small letters: the one nearest the front, if it has several.
+pub(crate) fn window_of(name: &str) -> Option<(isize, String)> {
+    windows().into_iter().find_map(|(handle, ..)| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid)) };
+        let program = program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase();
+        program.starts_with(name).then_some((handle, program))
+    })
+}
+
 /// Whether a window is still there.
 pub(crate) fn is_window(handle: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(handle as _))).as_bool() }

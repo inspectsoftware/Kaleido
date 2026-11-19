@@ -233,6 +233,14 @@ impl Stage {
     }
 }
 
+/// What a pick by hand leaves pinned: the same program twice lets go.
+fn toggled(pinned: Option<String>, picked: Option<String>) -> Option<String> {
+    match (pinned, picked) {
+        (Some(old), Some(new)) if old == new => None,
+        (_, picked) => picked,
+    }
+}
+
 /// Whether a program is one the stage may show.
 fn listed(program: &str, programs: &[String]) -> bool {
     programs.iter().any(|name| !name.is_empty() && program.starts_with(name.as_str()))
@@ -242,16 +250,26 @@ fn listed(program: &str, programs: &[String]) -> bool {
 /// the listed program the user last had in front, on a thread of its own.
 pub struct StageFeed {
     programs: Arc<Mutex<Vec<String>>>,
+    /// A program picked by hand (a hotkey): shown whatever is in front, until
+    /// the same pick again, or `None`, hands back to the program in front.
+    pinned: Arc<Mutex<Option<String>>>,
     quit: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl StageFeed {
     pub fn start(stage: isize, programs: Vec<String>) -> Self {
-        let (programs, quit) = (Arc::new(Mutex::new(programs)), Arc::new(AtomicBool::new(false)));
-        let (list, stop) = (programs.clone(), quit.clone());
-        let thread = std::thread::Builder::new().name("glassview-stage-feed".into()).spawn(move || feed(stage, &list, &stop)).ok();
-        Self { programs, quit, thread }
+        let (programs, pinned, quit) = (Arc::new(Mutex::new(programs)), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
+        let (list, pick, stop) = (programs.clone(), pinned.clone(), quit.clone());
+        let thread = std::thread::Builder::new().name("glassview-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop)).ok();
+        Self { programs, pinned, quit, thread }
+    }
+
+    /// Show this program whatever is in front, listed or not. The same program
+    /// again, or `None`, goes back to following the program in front.
+    pub fn pin(&self, program: Option<String>) {
+        let mut pinned = self.pinned.lock().unwrap();
+        *pinned = toggled(pinned.take(), program);
     }
 
     /// Another list of programs, without starting again.
@@ -285,7 +303,7 @@ impl Shown {
     }
 }
 
-fn feed(stage: isize, programs: &Mutex<Vec<String>>, quit: &AtomicBool) {
+fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<Option<String>>, quit: &AtomicBool) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -294,21 +312,28 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, quit: &AtomicBool) {
     let period = Duration::from_secs_f64(1.0 / FEED_FPS as f64);
     let mut shown: Option<Shown> = None;
     let mut looked = Instant::now() - LOOK;
+    let mut list_before: Option<Vec<String>> = None;
     while !quit.load(Relaxed) {
         if looked.elapsed() >= LOOK {
             looked = Instant::now();
             let list = programs.lock().unwrap().clone();
-            // A program taken off the list is not shown any more.
-            if shown.as_ref().is_some_and(|now| !listed(&now.program, &list)) {
+            // A program the user has just taken off the list is not shown any more.
+            if list_before.as_ref().is_some_and(|before| *before != list) && shown.as_ref().is_some_and(|now| !listed(&now.program, &list)) {
                 shown = None;
             }
-            if let Some((window, program)) = desktop::front_window() {
-                if listed(&program, &list) && shown.as_ref().map(|now| now.window) != Some(window) {
-                    // One swap chain to a window at a time: the old one goes first.
-                    drop(shown.take());
-                    shown = Shown::open(window, program, &display, stage);
-                }
+            let pick = pinned.lock().unwrap().clone();
+            // Picked by hand: that program's window, if it has one open.
+            let wanted = match &pick {
+                Some(name) if shown.as_ref().is_some_and(|now| now.program.starts_with(name.as_str())) => None,
+                Some(name) => desktop::window_of(name),
+                None => desktop::front_window().filter(|(window, program)| listed(program, &list) && shown.as_ref().map(|now| now.window) != Some(*window)),
+            };
+            if let Some((window, program)) = wanted {
+                // One swap chain to a window at a time: the old one goes first.
+                drop(shown.take());
+                shown = Shown::open(window, program, &display, stage);
             }
+            list_before = Some(list);
         }
         let Some(now) = &mut shown else {
             std::thread::sleep(period);
@@ -329,6 +354,15 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, quit: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picking_the_pinned_program_again_lets_go() {
+        let (discord, fortnite) = (Some("discord".to_owned()), Some("fortnite".to_owned()));
+        assert_eq!(toggled(None, discord.clone()), discord);
+        assert_eq!(toggled(discord.clone(), fortnite.clone()), fortnite, "another program takes its place");
+        assert_eq!(toggled(fortnite.clone(), fortnite.clone()), None);
+        assert_eq!(toggled(discord, None), None);
+    }
 
     #[test]
     fn a_listed_name_takes_in_longer_program_names_it_begins() {

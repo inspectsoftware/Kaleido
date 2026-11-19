@@ -86,6 +86,7 @@ impl App {
         *shared.auto_list.lock().unwrap() = state.programs("apps.record");
         shared.mark.store(state.get("app.mark"), Relaxed);
         shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
+        *shared.stage_programs.lock().unwrap() = state.stage_programs();
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -213,6 +214,7 @@ impl App {
         if std::mem::take(&mut state.changed) {
             self.engine.send(Command::Apply(state.settings()));
             self.engine.send(Command::Stage(state.stage_mode()));
+            *self.shared.stage_programs.lock().unwrap() = state.stage_programs();
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
             *self.shared.keys.lock().unwrap() = state.hotkeys();

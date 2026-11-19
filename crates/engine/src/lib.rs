@@ -169,6 +169,11 @@ pub enum Command {
     /// capture starts again and while what it shows changes, so a share that
     /// picked it goes on.
     Stage(StageMode),
+    /// With the stage showing listed programs: show this program now, listed or
+    /// not, whatever is in front (its file name without ".exe", in small
+    /// letters, or the start of it). The same program again, or `None`, goes
+    /// back to following the program in front.
+    StageShow(Option<String>),
 }
 
 /// Where a live stream goes.

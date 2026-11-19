@@ -170,6 +170,10 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                     }
                     stage_mode = mode;
                 }
+                Ok(Message::Command(Command::StageShow(program))) => match &feed {
+                    Some(running) => running.pin(program),
+                    None => shared.fail("To pick a program for the output window, set it to show listed programs"),
+                },
                 Ok(Message::Command(command)) => match (&mut pipeline, command) {
                     (Some(running), command) => running.command(command, &settings, &shared, &mut writers),
                     // Capture is on its way back: a recording asked for now starts with it.
@@ -748,7 +752,7 @@ impl Pipeline {
             Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             // The engine loop handles the stage itself.
-            Command::Record(true) | Command::Apply(_) | Command::Stage(_) => {}
+            Command::Record(true) | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) => {}
         }
     }
 

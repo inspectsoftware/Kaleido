@@ -108,6 +108,17 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
         ]),
+        ("Output window", &[
+            item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
+            item("key.stage1", "Show program 1", "", Ctl::Key("Ctrl + Alt + 1"), 0),
+            item("stage.p2", "Program 2", "", Ctl::Words("fortnite"), 0),
+            item("key.stage2", "Show program 2", "", Ctl::Key("Ctrl + Alt + 2"), 0),
+            item("stage.p3", "Program 3", "", Ctl::Words("spotify"), 0),
+            item("key.stage3", "Show program 3", "", Ctl::Key("Ctrl + Alt + 3"), 0),
+            item("stage.p4", "Program 4", "", Ctl::Words("steam"), 0),
+            item("key.stage4", "Show program 4", "", Ctl::Key("Ctrl + Alt + 4"), 0),
+            item("key.stage0", "Back to the program in front", "", Ctl::Key("Ctrl + Alt + 0"), 0),
+        ]),
     ]),
     ("Stream", &[
         ("", &[
