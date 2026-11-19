@@ -278,7 +278,13 @@ fn extra_record(ui: &mut Ui, s: &mut State) {
                 Some(target) => match choices.iter().position(|source| source.target == target) {
                     Some(at) => at + 1,
                     None => {
-                        names.push(s.extra_state(slot).map_or("Window · not there".to_owned(), |state| format!("Window · {}", if state.name.is_empty() { "not there" } else { &state.name })));
+                        // Or one that has since become the main source, which waits in its slot.
+                        let display = s.sources.iter().find(|source| source.target == target && !matches!(target, glassview_engine::Target::Window(_)));
+                        names.push(match (display, s.extra_state(slot)) {
+                            (Some(display), _) => format!("{} · the main source now", display.name),
+                            (None, Some(state)) if !state.name.is_empty() => format!("Window · {}", state.name),
+                            _ => "Window · not there".to_owned(),
+                        });
                         names.len() - 1
                     }
                 },
@@ -317,7 +323,8 @@ fn extra_record(ui: &mut Ui, s: &mut State) {
                 Some(state) if state.problem.is_some() => (state.problem.clone().unwrap_or_default(), kit::ACCENT),
                 Some(state) if !state.encoder.is_empty() => (format!("{:.0} fps · {}{}", state.encoded_fps, crate::studio::encoder(&state.encoder), state.replay.map_or(String::new(), |(kept, _)| format!(" · replay {}", kit::mmss(kept.as_secs() as u32)))), kit::DIM),
                 Some(state) if !state.name.is_empty() => ("Captured; encoded while replay or a recording runs".to_owned(), kit::DIM),
-                _ => ("Starting".to_owned(), kit::FAINT),
+                Some(_) => ("Starting".to_owned(), kit::FAINT),
+                None => ("Not recorded again: the main source captures it".to_owned(), kit::FAINT),
             };
             let words = ui.painter().layout(words, kit::f(12.5), colour, w);
             let (line, _) = ui.allocate_exact_size(words.size() + vec2(0.0, 6.0), Sense::hover());

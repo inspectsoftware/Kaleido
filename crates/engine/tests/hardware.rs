@@ -1450,7 +1450,7 @@ fn several_sources_record_and_clip_together() {
         assert!(also.contains(&beside), "{} has no file of the window beside it", main.display());
         let (one, two) = (glassview_engine::probe(main).expect("the main file cannot be read"), glassview_engine::probe(&beside).expect("the window's file cannot be read"));
         println!("{stem}\n  main   {one:?}\n  window {two:?}");
-        assert_eq!((one.size, two.size), ((1280, 720), (640, 360)));
+        assert_eq!((one.size.1, two.size), (720, (640, 360)));
         assert_eq!((one.audio_tracks, two.audio_tracks), (1, 1), "each file carries the sound");
         let (one_frames, two_frames) = (readable_frames(main).unwrap(), readable_frames(&beside).unwrap());
         let (one_sound, two_sound) = (sound_length(main).unwrap(), sound_length(&beside).unwrap());

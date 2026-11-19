@@ -1139,7 +1139,7 @@ mod tests {
         assert_eq!(state.settings().extra_sources.iter().map(|extra| extra.target).collect::<Vec<_>>(), [Target::Display(1)]);
         assert_eq!(state.extra_state(0).map(|extra| extra.name.as_str()), Some(""), "the first the engine reports is now slot 0's");
         state.target = Target::Region(1, [0, 0, 640, 360]);
-        assert!(state.settings().extra_sources.is_empty());
+        assert_eq!(state.settings().extra_sources.iter().map(|extra| extra.target).collect::<Vec<_>>(), [Target::Window(7)]);
         // An unplugged display leaves its slot; a closed window stays.
         state.target = Target::Display(0);
         state.sources.truncate(1);

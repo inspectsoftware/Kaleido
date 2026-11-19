@@ -1332,7 +1332,7 @@ mod tests {
             "Starfall Clip 2026-11-14 20-15-02 · Display 2 2.mp4",
         ]);
         // One of them is there already: every one takes the next number, so they still match.
-        let names = group(stem, "mp4", &others[..1], |name| name.ends_with("Display 2.mp4"));
+        let names = group(stem, "mp4", &others[..1], |name| name == "Starfall Clip 2026-11-14 20-15-02 · Display 2.mp4");
         assert_eq!(names, ["Starfall Clip 2026-11-14 20-15-02 (2).mp4", "Starfall Clip 2026-11-14 20-15-02 (2) · Display 2.mp4"]);
         // Alone, the main source's file is named as it always was.
         assert_eq!(group(stem, "mp4", &[], |name| !name.contains("(3)")), ["Starfall Clip 2026-11-14 20-15-02 (3).mp4"]);

@@ -502,6 +502,54 @@ mod shots {
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("studio.png")).unwrap();
     }
+    /// The Video page with two sources recorded beside the main one, one of
+    /// which the graphics card gave no encoder, to `target/shots/video.png`.
+    #[test]
+    fn render_video_page() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
+        state.sources = vec![
+            glassview_engine::Source { name: "Display 1 · 2560×1440".into(), width: 2560, height: 1440, refresh: 165, target: Target::Display(0) },
+            glassview_engine::Source { name: "Display 2 · 2560×1440".into(), width: 2560, height: 1440, refresh: 60, target: Target::Display(1) },
+            glassview_engine::Source { name: "#general | Friends - Discord".into(), width: 1600, height: 900, refresh: 165, target: Target::Window(9) },
+        ];
+        state.set_extra(0, Some(Target::Display(1)));
+        state.set_extra(1, Some(Target::Window(9)));
+        state.snap = Snapshot {
+            source: "Display 1 · 2560×1440".into(),
+            input: (2560, 1440),
+            refresh: 165,
+            output: (2560, 1440),
+            fps: 165,
+            encoder: "NVIDIA H.264 Encoder MFT".into(),
+            replay: Some((Duration::from_secs(120), 900 << 20)),
+            encoded_fps: 164.8,
+            extras: vec![
+                glassview_engine::SourceState { name: "Display 2 · 2560×1440".into(), output: (2560, 1440), fps: 60, encoded_fps: 59.9, encoder: "NVIDIA H.264 Encoder MFT".into(), recording: false, replay: Some((Duration::from_secs(118), 400 << 20)), problem: None },
+                glassview_engine::SourceState { name: "#general | Friends - Discord".into(), output: (1600, 900), fps: 60, problem: Some("The graphics card gave it no encoder (The hardware is busy): it may run only so many at once. Asked again every 10 seconds".into()), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        state.tab = 0;
+        let mut step = 0;
+        // Tall, so that the extra sources, under the main source's own settings, show without scrolling.
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 1640.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            if state.preview.is_none() {
+                let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
+                state.preview = Some(ui.ctx().load_texture("preview", ColorImage::new([320, 180], pixels.collect()), TextureOptions::LINEAR));
+            }
+            draw(ui, &mut state);
+        });
+        harness.run_steps(4);
+        harness.render().unwrap().save(out.join("video.png")).unwrap();
+    }
+
     /// The library, off screen, to `target/shots/library.png`, from made-up files.
     #[test]
     fn render_library() {
