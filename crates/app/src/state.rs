@@ -343,11 +343,11 @@ impl State {
     }
 
     /// The hotkeys in the order of what they set off (clip, record, screenshot,
-    /// pause, screenshot of the window in front, bookmark): each as its text, and
-    /// as Windows needs it.
+    /// pause, screenshot of the window in front, bookmark, the output window's
+    /// five, the overlay): each as its text, and as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.alert1", "key.alert2", "key.alert3", "key.alert4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
     }
 
     /// The length the replay buffer is set to.

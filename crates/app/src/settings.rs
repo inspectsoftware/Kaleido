@@ -113,6 +113,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + F3"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
+            item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Glassview does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
         ]),
         ("Output window", &[
             item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
