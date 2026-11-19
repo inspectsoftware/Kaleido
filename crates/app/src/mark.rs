@@ -175,6 +175,7 @@ mod tests {
             voice: Default::default(),
             bitrate: None,
             resize: Resize::NewFile,
+            extra_sources: Vec::new(),
         };
         let engine = Engine::start(settings);
         // The mark's red dot, as the engine sees that corner. This thread has to

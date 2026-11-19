@@ -9,7 +9,7 @@ and what is built so far.
 
 | Term | Meaning |
 |---|---|
-| Source | Something that can be captured. Today: a display. |
+| Source | Something that can be captured: a display, a part of one, a window. One is the main source; up to two more can be recorded beside it. |
 | Frame | One captured picture, held as a GPU texture. |
 | Packet | A piece of encoded video or audio, with a timestamp and a keyframe flag. |
 | Recording | Packets written to a file as they are produced. |
@@ -32,6 +32,21 @@ Two rules shape everything else:
 2. **Encode once.** Recording and replay read the same packets. Saving a clip writes
    packets that already exist to a file: no second encode, no frame-rate hit.
 
+With extra sources (`Settings::extra_sources`, at most two in the window), each one
+is a second, smaller copy of the top row, on a thread of its own:
+
+```
+Main source ─► capture ─► convert ─► encoder ─┬─► recording, replay, stream
+                                              │
+Sound ─► mix ─► AAC ──────────────────────────┤  (the same sound packets)
+                                              │
+Display 2 ─► capture ─► convert ─► encoder ───┴─► its own recording and replay buffer
+Discord window ─► capture ─► convert ─► encoder ─► its own recording and replay buffer
+```
+
+Each is still encoded once, on the GPU that drives it; sound is captured and encoded
+once, and its packets go into every source's files.
+
 ## Modules
 
 ### engine (`crates/engine`, built)
@@ -50,7 +65,7 @@ impl Engine {
 }
 
 pub enum Command { Apply(Settings), Record(bool), SaveClip { last: Duration }, Screenshot }
-pub enum Event { RecordingSaved(PathBuf), ClipSaved(PathBuf), ScreenshotSaved(PathBuf), Failed(String) }
+pub enum Event { RecordingSaved(PathBuf), ClipSaved(PathBuf), AlsoSaved(PathBuf), ScreenshotSaved(PathBuf), Failed(String) }
 ```
 
 What a caller must know beyond the types:
@@ -71,6 +86,13 @@ What a caller must know beyond the types:
   `Snapshot::protected` names the program most likely showing it. Nothing stops,
   starts again or loses the replay buffer over it, and nothing tries to get round it.
 - Dropping the engine completes the open recording before it returns.
+- Extra sources record and keep instant replay beside the main one. Record starts a
+  file for every source, and a clip saves the same moments of every source, each
+  file under the main one's name and time stamp with its source's name after it
+  ("Starfall Clip 2026-11-14 20-15-02 · Discord.mp4"), so a save's files sort
+  together. The main file's event is `RecordingSaved` or `ClipSaved`; each extra
+  file's is `AlsoSaved`, so a window says "Clip saved" and beeps once per save.
+  `Snapshot::extras` says how each one is doing, and why one is not recorded.
 
 Inside, one thread runs the loop: wait for the frame's moment, take the newest desktop
 image, draw the cursor, convert, hand to the encoder, route packets. Sound is captured
@@ -88,7 +110,8 @@ holds up capture.
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
 | Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. It also writes AV1 clips and the trimmed copies of HEVC and AV1 files. |
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
-| The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
+| The loop | `pipeline.rs` | Commands, pacing, routing, statistics. The one clock every source and the sound are timed from. Names the files of one save (`group`, unit tested). |
+| Extra sources | `extra.rs` | A source recorded beside the main one, on a thread of its own: capture on the GPU that drives it, convert, its own hardware encoder, replay buffer and recording; the pointer drawn, nothing else. The engine loop hands it the main source's sound packets each frame and tells it to record, pause, bookmark and save a clip from a given moment (`replay::clip_from`, unit tested: so far back from the end of the buffer that is furthest behind that no file is shorter than asked). It asks for an encoder only once the main source has one, and gives its own back when the main source cannot get one (`Shared::yield_encoders`); a refused one says so in its state and asks again every ten seconds. |
 | Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. Which program is showing protected video: a browser or player in front, else the topmost one on screen, else the program in front (`protected_by`, unit tested), looked up on a thread of its own each time the masking starts. |
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
@@ -118,6 +141,12 @@ default output there, which is how test runs stay out of the user's own files.
 
 **Every control in the window works.** A setting that is not implemented yet is not
 shown. Waiting for their feature: HDR, presets.
+
+The Video page's "Also record" picks up to two sources to record beside the main one
+(`State::extras`): displays and open windows from `glassview_engine::sources()`, not
+the main source, each with a size below its own and a frame rate up to its display's
+own (more would only repeat pictures and spend an encoder). Under each, quietly, its
+encoded rate and encoder or why it is not recorded; the top bar has a chip for each.
 
 The mark on screen (`mark.rs`) is a small window of the background thread's: above
 everything, let through for clicks, and kept out of capture by Windows
@@ -221,6 +250,10 @@ Not built: playing with sound inside the window.
   records, clips and takes a screenshot on this PC's display, checks 60 fps is held
   with the preview running, and leaves the files in `target/hardware-test/` for
   ffprobe. Set `GLASSVIEW_SOURCE=1` to run it on the second display.
+- **Several sources** are tested with the display and the stand-in window as a second
+  source: two files each for a recording and a clip, with their lengths and sound,
+  and with the engine allowed one encoder (`glassview_engine::limit_encoders`), the
+  window saying it has none while the display goes on.
 
 ## Decisions
 
@@ -267,6 +300,21 @@ Not built: playing with sound inside the window.
     it; here only the video itself is black.
 9. **A two-second keyframe interval, no B-frames.** That is the grain at which a clip
    or a recording can start, and it keeps packets in display order.
+15. **Several sources: a pipeline each, one sound, files side by side.** Each extra
+    source has its own capture, converter and encoder on a thread of its own, on the
+    GPU that drives it; no compositing, since the owner wants each source as a file
+    of its own, like NVIDIA's instant replay for each. The main source keeps all it
+    had (preview, alerts, output window, stream, screenshots); an extra one has the
+    pointer and nothing else, so it costs a capture, a conversion and an encode.
+    Sound is captured and encoded once, by the main source, and every file carries
+    it: a clip of the Discord window alone is of no use without the voices, AAC
+    packets cost next to nothing to keep twice, and the shared tracks let an editor
+    line the files up by their sound. The engine keeps one clock for its whole life
+    (decision 6), so the extra sources' pictures and the sound handed to them agree,
+    and go on agreeing when the main pipeline starts again. The main source comes
+    first for encoders: an extra one asks once the main one has one, and gives its
+    own back if the main one is refused. Each source has its own replay buffer, in
+    temporary files of its own when long.
 
 ## Known limits
 
@@ -319,6 +367,21 @@ Not built: playing with sound inside the window.
 - Streaming is RTMP without encryption. Services that take only RTMPS (Kick) cannot
   be streamed to; the stream key is kept as plain text in the settings file.
 - Rotated (portrait) displays and HDR are not handled.
+- The files of one save start each on its own keyframe, at or before the moment the
+  clip starts: their starts can be up to two seconds apart. Each is at least as long
+  as asked. Their shared sound lines them up in an editor.
+- An extra source records while instant replay or the main source's recording runs,
+  and only once the main source has an encoder: while the main source cannot be
+  captured, an extra one's encoder goes on but the main source's sound does not
+  reach it.
+- A graphics card's limit on encoders running at once (NVIDIA's consumer cards) is
+  only met by refusing: an extra source then says it has no encoder and asks again
+  every ten seconds. Tested with the engine's own limit (`limit_encoders`), not with a
+  real card's.
+- Each long replay buffer checks the disk's free space for itself when it starts, so
+  three long buffers together can take more than one alone would leave.
+- An extra source that is a window is not kept for the next run, as for the main
+  source; a display is.
 - AV1 clips are written by our own writer, in pieces like a recording, because
   Windows' writer cannot hold AV1. Trimmed copies of HEVC and AV1 files are too:
   given HEVC as a reader hands it out, Windows' writer makes a file with no picture.
@@ -381,7 +444,8 @@ accent `#ED3A0C`.
 ## Not designed yet
 
 - **Several sources in one picture** (OBS scenes): a compositing stage between capture
-  and encoder, inside the engine.
+  and encoder, inside the engine. Several sources as files of their own are built
+  (decision 15).
 - **Overlay drawn inside a game in exclusive fullscreen**: only by hooking the
   game's drawing, which the project rules forbid. Webcam.
 

@@ -220,7 +220,13 @@ impl ReplayBuffer {
     /// Audio from before that keyframe is left out.
     pub fn last(&self, span: Duration) -> Vec<Stored> {
         let Some(end) = self.end() else { return Vec::new() };
-        let cut = end - to_ticks(span);
+        self.since(end - to_ticks(span))
+    }
+
+    /// The packets for a clip from stream time `cut` on: from the keyframe at or
+    /// before it, or from the oldest one kept if `cut` is further back. Audio
+    /// from before that keyframe is left out.
+    pub fn since(&self, cut: i64) -> Vec<Stored> {
         let keys = self.packets.iter().enumerate().filter(|(_, p)| p.track == Track::Video && p.key);
         let (start, from) = keys.take_while(|(i, p)| *i == 0 || p.pts <= cut).last().map_or((0, 0), |(i, p)| (i, p.pts));
         self.packets.iter().skip(start).filter(|p| p.track == Track::Video || p.pts >= from).cloned().collect()
@@ -237,7 +243,7 @@ impl ReplayBuffer {
     }
 
     /// The end of the newest video packet.
-    fn end(&self) -> Option<i64> {
+    pub fn end(&self) -> Option<i64> {
         self.packets.iter().rev().find(|p| p.track == Track::Video).map(|p| p.pts + p.duration)
     }
 
@@ -278,6 +284,15 @@ fn to_ticks(d: Duration) -> i64 {
     (d.as_nanos() / 100) as i64
 }
 
+/// Where a clip of the newest `span` starts when several buffers on one clock
+/// are saved together, one file each: `span` back from the end of the buffer
+/// that is furthest behind, so that no file is shorter than asked. Each file
+/// then starts on its own keyframe at or before that moment. `ends` are the
+/// buffers' `end`s; an empty buffer has none and is left out.
+pub fn clip_from(ends: &[Option<i64>], span: Duration) -> Option<i64> {
+    ends.iter().flatten().min().map(|end| end - to_ticks(span))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +328,33 @@ mod tests {
         assert!(clip[0].key && clip[0].track == Track::Video);
         assert!(clip.iter().all(|p| p.pts >= 17 * SECOND));
         assert_eq!(clip.iter().filter(|p| p.track == Track::Video).count(), 30);
+    }
+
+    #[test]
+    fn buffers_saved_together_cover_the_same_moments() {
+        // Two sources on one clock. The second's encoder is a frame behind,
+        // and its keyframes fall half a second after the first's.
+        let (mut first, mut second) = (ReplayBuffer::new(Duration::from_secs(30), usize::MAX), ReplayBuffer::new(Duration::from_secs(30), usize::MAX));
+        fill(&mut first, 20);
+        for frame in 5..199 {
+            let pts = frame * SECOND / 10;
+            second.push(Packet { track: Track::Video, pts, duration: SECOND / 10, key: frame % 10 == 5, data: vec![0; 100].into() }).unwrap();
+        }
+        let ends = [first.end(), second.end(), ReplayBuffer::new(Duration::from_secs(1), 1).end()];
+        assert_eq!(ends, [Some(20 * SECOND), Some(199 * SECOND / 10), None]);
+        // Ten seconds back from the one behind: 9.9 s, whatever the empty buffer says.
+        let cut = clip_from(&ends, Duration::from_secs(10)).unwrap();
+        assert_eq!(cut, 99 * SECOND / 10);
+        let (one, two) = (first.since(cut), second.since(cut));
+        // Each starts on its own keyframe at or before the cut: 9 s and 9.5 s.
+        assert_eq!((one[0].pts, two[0].pts), (9 * SECOND, 95 * SECOND / 10));
+        assert!(one[0].key && two[0].key);
+        // So each is at least ten seconds long.
+        let length = |clip: &[Stored]| clip.last().unwrap().pts + SECOND / 10 - clip[0].pts;
+        assert!(length(&one) >= 10 * SECOND && length(&two) >= 10 * SECOND);
+        // And a cut further back than a buffer reaches gives all of it.
+        assert_eq!(second.since(0)[0].pts, SECOND / 2);
+        assert_eq!(clip_from(&[None], Duration::from_secs(5)), None);
     }
 
     #[test]

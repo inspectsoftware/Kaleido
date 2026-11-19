@@ -67,6 +67,18 @@ pub struct Pick {
     pub part: Option<[u32; 4]>,
 }
 
+/// A source recorded beside the main one, as picked on the Video page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Extra {
+    pub target: Target,
+    /// Its video's height and frame rate, as places in `SIZES` and `RATES`.
+    pub size: usize,
+    pub rate: usize,
+}
+
+/// How many sources can be recorded beside the main one.
+pub const EXTRAS: usize = 2;
+
 /// A video open in the trim view. Times are seconds into the video.
 pub struct Trim {
     pub path: PathBuf,
@@ -159,6 +171,8 @@ pub struct State {
     pub values: HashMap<&'static str, usize>,
     /// The one being captured.
     pub target: Target,
+    /// The sources recorded beside it, each to files of its own.
+    pub extras: [Option<Extra>; EXTRAS],
     /// The user is marking out a part of a display to capture.
     pub pick: Option<Pick>,
     pub folder: PathBuf,
@@ -217,6 +231,7 @@ impl State {
             codecs: vec![Codec::H264],
             values: settings::items().map(|i| (i.key, i.default)).collect(),
             target: Target::Display(0),
+            extras: [None; EXTRAS],
             pick: None,
             folder,
             knob: [0.0; 2].map(|_| knob_for(1.0)),
@@ -299,6 +314,67 @@ impl State {
             self.target = Target::Display(0);
             self.changed = true;
         }
+        // An extra display that has been unplugged is dropped; a window stays, as above.
+        for slot in &mut self.extras {
+            if slot.is_some_and(|also| matches!(also.target, Target::Display(_)) && !self.sources.iter().any(|source| source.target == also.target)) && !self.sources.is_empty() {
+                *slot = None;
+                self.changed = true;
+            }
+        }
+    }
+
+    /// What can be recorded beside the main source in a slot: the displays and
+    /// the open windows, but not the main source, nor the display a part of
+    /// which it is, nor what the other slot has.
+    pub fn extra_choices(&self, slot: usize) -> Vec<Source> {
+        let main = match self.target {
+            Target::Region(display, _) => Target::Display(display),
+            target => target,
+        };
+        let other = |target: Target| self.extras.iter().enumerate().any(|(at, also)| at != slot && also.is_some_and(|also| also.target == target));
+        self.sources.iter().filter(|source| !matches!(source.target, Target::Region(..)) && source.target != main && !other(source.target)).cloned().collect()
+    }
+
+    /// The sizes and frame rates offered for the source in a slot, as places in
+    /// `SIZES` and `RATES`: sizes below its own, and rates up to its display's
+    /// own. Unlike the main source's, no rate above that: it would only repeat
+    /// pictures, and spend an encoder the card shares between the sources.
+    pub fn extra_offered(&self, slot: usize) -> (Vec<usize>, Vec<usize>) {
+        let source = self.extras[slot].and_then(|also| self.sources.iter().find(|source| source.target == also.target));
+        let sizes = (0..SIZES.len()).filter(|&i| source.is_none_or(|source| SIZES[i].is_none_or(|height| height < source.height))).collect();
+        let rates = (0..RATES.len()).filter(|&i| source.is_none_or(|source| RATES[i] <= source.refresh.max(30))).collect();
+        (sizes, rates)
+    }
+
+    /// The sources to record beside the main one, as the engine takes them,
+    /// with the slot each is in.
+    pub fn extra_sources(&self) -> Vec<(usize, glassview_engine::ExtraSource)> {
+        let nearest = |offered: &[usize], value: usize| offered.iter().copied().filter(|&i| i <= value).next_back().or(offered.first().copied()).unwrap_or(0);
+        // One that has since become the main source waits in its slot until it is not.
+        let main = match self.target {
+            Target::Region(display, _) => Target::Display(display),
+            target => target,
+        };
+        (0..EXTRAS)
+            .filter_map(|slot| {
+                let also = self.extras[slot].filter(|also| also.target != main)?;
+                let (sizes, rates) = self.extra_offered(slot);
+                Some((slot, glassview_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)] }))
+            })
+            .collect()
+    }
+
+    /// What the engine says of the source in a slot, once it has said anything.
+    pub fn extra_state(&self, slot: usize) -> Option<&glassview_engine::SourceState> {
+        let at = self.extra_sources().iter().position(|(of, _)| *of == slot)?;
+        self.snap.extras.get(at)
+    }
+
+    /// Puts a source in a slot, or with `None` empties it. A new one is
+    /// recorded at its own size and 60 fps, or its display's rate if lower.
+    pub fn set_extra(&mut self, slot: usize, target: Option<Target>) {
+        self.extras[slot] = target.map(|target| Extra { target, size: 0, rate: 2 });
+        self.changed = true;
     }
 
     /// A setting's value, moved to the nearest offered choice at or below it when
@@ -439,6 +515,7 @@ impl State {
             },
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
             resize: [glassview_engine::Resize::Fit, glassview_engine::Resize::Stretch, glassview_engine::Resize::NewFile][self.get("video.resize")],
+            extra_sources: self.extra_sources().into_iter().map(|(_, source)| source).collect(),
         }
     }
 
@@ -644,6 +721,12 @@ impl State {
             Target::Region(display, [left, top, width, height]) => lines.push(format!("source=part:{display}:{left},{top},{width},{height}")),
             Target::Window(_) => {}
         }
+        // The same for the sources recorded beside it: a display, its size and its rate.
+        for (slot, also) in self.extras.iter().enumerate() {
+            if let Some(Extra { target: Target::Display(display), size, rate }) = also {
+                lines.push(format!("also{}={display}:{size}:{rate}", slot + 1));
+            }
+        }
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
@@ -671,6 +754,13 @@ impl State {
                         Some(_) => Target::Display(0),
                         None => Target::Display(value.parse().unwrap_or(0)),
                     };
+                }
+                "also1" | "also2" => {
+                    let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
+                    let slot = if key == "also1" { 0 } else { 1 };
+                    if let [display, size, rate] = numbers[..] {
+                        self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1) });
+                    }
                 }
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
@@ -1034,6 +1124,54 @@ mod tests {
         next.load(&file.with_extension("bad"));
         assert_eq!(next.target, Target::Display(0), "a part that cannot be read falls back to the display");
         let _ = (std::fs::remove_file(&file), std::fs::remove_file(file.with_extension("bad")));
+    }
+
+    #[test]
+    fn extra_sources_are_offered_what_they_can_do_and_kept() {
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.sources = vec![
+            Source { name: "Display 1 · 2560×1440".into(), width: 2560, height: 1440, refresh: 165, target: Target::Display(0) },
+            Source { name: "Display 2 · 1920×1080".into(), width: 1920, height: 1080, refresh: 60, target: Target::Display(1) },
+            Source { name: "Discord".into(), width: 1280, height: 720, refresh: 165, target: Target::Window(7) },
+        ];
+        // Not the main source, nor what the other slot has.
+        let names = |state: &State, slot| state.extra_choices(slot).into_iter().map(|source| source.name).collect::<Vec<_>>();
+        assert_eq!(names(&state, 0), ["Display 2 · 1920×1080", "Discord"]);
+        state.set_extra(0, Some(Target::Display(1)));
+        state.set_extra(1, Some(Target::Window(7)));
+        assert_eq!(names(&state, 1), ["Discord"]);
+        // A 60 Hz display is offered no rate above 60; sizes below its own.
+        let (sizes, rates) = state.extra_offered(0);
+        assert_eq!((sizes, rates), (vec![0, 4], vec![0, 1, 2]));
+        state.extras[0] = Some(Extra { rate: 7, size: 2, ..state.extras[0].unwrap() });
+        let extra = state.settings().extra_sources;
+        assert_eq!(extra.len(), 2);
+        assert_eq!((extra[0].fps, extra[0].height), (60, None), "a saved 240 fps and 1440p fall back to what the display can do");
+        assert_eq!((extra[1].target, extra[1].fps), (Target::Window(7), 60));
+
+        // What the engine says of each slot follows the slots.
+        state.snap.extras = vec![Default::default(), glassview_engine::SourceState { name: "Discord".into(), ..Default::default() }];
+        assert_eq!(state.extra_state(1).map(|extra| extra.name.as_str()), Some("Discord"));
+
+        // A display is kept for the next run, a window is not.
+        let file = std::env::temp_dir().join(format!("glassview-settings-extras-{}.txt", std::process::id()));
+        state.save(&file);
+        let mut next = State::new(PathBuf::from("C:\\Clips"));
+        next.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(next.extras, [state.extras[0], None]);
+
+        // One that has become the main source is not recorded twice, nor a display a part of which is the main source.
+        state.target = Target::Window(7);
+        assert_eq!(state.settings().extra_sources.iter().map(|extra| extra.target).collect::<Vec<_>>(), [Target::Display(1)]);
+        assert_eq!(state.extra_state(0).map(|extra| extra.name.as_str()), Some(""), "the first the engine reports is now slot 0's");
+        state.target = Target::Region(1, [0, 0, 640, 360]);
+        assert_eq!(state.settings().extra_sources.iter().map(|extra| extra.target).collect::<Vec<_>>(), [Target::Window(7)]);
+        // An unplugged display leaves its slot; a closed window stays.
+        state.target = Target::Display(0);
+        state.sources.truncate(1);
+        state.settle_source();
+        assert_eq!(state.extras, [None, Some(Extra { target: Target::Window(7), size: 0, rate: 2 })]);
     }
 
     #[test]

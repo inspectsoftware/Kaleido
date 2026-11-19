@@ -2,7 +2,7 @@
 //! Every setting listed here works. One that does not work yet is not listed.
 use crate::{
     kit,
-    state::{Action, PROGRAM_TRACKS, State},
+    state::{Action, EXTRAS, Extra, PROGRAM_TRACKS, State},
 };
 use eframe::egui::*;
 use glassview_engine::Heard;
@@ -195,6 +195,9 @@ pub fn items() -> impl Iterator<Item = &'static Item> {
 }
 
 pub fn reset(s: &mut State, page: usize) {
+    if PAGES[page].0 == "Video" {
+        s.extras = [None; EXTRAS];
+    }
     for it in PAGES[page].1.iter().flat_map(|g| g.1) {
         match it.ctl {
             Ctl::Key(default) => drop(s.keys.insert(it.key, default.to_owned())),
@@ -214,6 +217,11 @@ pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
             let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
             if PAGES[page].0 == "Audio" && (s.get("audio.tracks") != 0 || leaving) {
                 heard(ui, s, leaving);
+                ui.add_space(10.0);
+            }
+            // Under the main source's own video settings, which they share.
+            if PAGES[page].0 == "Video" {
+                extra_record(ui, s);
                 ui.add_space(10.0);
             }
             continue;
@@ -253,6 +261,92 @@ fn heard(ui: &mut Ui, s: &State, leaving: bool) {
             ui.painter().text(line.left_center(), Align2::LEFT_CENTER, track, kit::f(13.0), kit::DIM);
             let programs = kit::elide(ui, &programs, kit::f(13.0), line.width() - 150.0);
             ui.painter().text(line.right_center(), Align2::RIGHT_CENTER, programs, kit::f(13.0), kit::TEXT);
+        }
+    });
+}
+
+/// The sources recorded beside the main one: for each slot, what it records,
+/// at what size and rate, and how it is doing.
+fn extra_record(ui: &mut Ui, s: &mut State) {
+    // The same words as the main source's own choices.
+    let options = |key: &str| match items().find(|item| item.key == key).map(|item| &item.ctl) {
+        Some(Ctl::Drop(options)) => *options,
+        _ => &[],
+    };
+    let (sizes, rates) = (options("video.size"), options("video.rate"));
+    Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
+        let w = ui.available_width();
+        let (head, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Also record", kit::f(13.5), kit::DIM);
+        let about = "Up to two more displays or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
+        let about = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w);
+        let (text, _) = ui.allocate_exact_size(about.size() + vec2(0.0, 8.0), Sense::hover());
+        ui.painter().galley(text.min, about, kit::DIM);
+        for slot in 0..EXTRAS {
+            let choices = s.extra_choices(slot);
+            let mut names: Vec<String> = vec!["Nothing".to_owned()];
+            names.extend(choices.iter().map(|source| match source.target {
+                glassview_engine::Target::Window(_) => format!("Window · {}", source.name),
+                _ => source.name.clone(),
+            }));
+            // A window that has closed is still the choice, as for the main source.
+            let picked = s.extras[slot].map(|also| also.target);
+            let at = match picked {
+                None => 0,
+                Some(target) => match choices.iter().position(|source| source.target == target) {
+                    Some(at) => at + 1,
+                    None => {
+                        // Or one that has since become the main source, which waits in its slot.
+                        let display = s.sources.iter().find(|source| source.target == target && !matches!(target, glassview_engine::Target::Window(_)));
+                        names.push(match (display, s.extra_state(slot)) {
+                            (Some(display), _) => format!("{} · the main source now", display.name),
+                            (None, Some(state)) if !state.name.is_empty() => format!("Window · {}", state.name),
+                            _ => "Window · not there".to_owned(),
+                        });
+                        names.len() - 1
+                    }
+                },
+            };
+            let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.62 - 46.0)).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let (line, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, format!("Source {}", slot + 2), kit::f(14.5), kit::TEXT);
+            let pick = Rect::from_min_max(pos2(line.right() - w * 0.62, line.top() + 4.0), pos2(line.right(), line.bottom() - 4.0));
+            if let Some(choice) = kit::dropdown(ui, pick, ("also", slot), &names, at) {
+                match choice {
+                    0 => s.set_extra(slot, None),
+                    choice if choice <= choices.len() => s.set_extra(slot, Some(choices[choice - 1].target)),
+                    _ => {}
+                }
+            }
+            let Some(also) = s.extras[slot] else { continue };
+            // Its size and rate, from what it can do.
+            let (offered_sizes, offered_rates) = s.extra_offered(slot);
+            let (line, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+            let half = (w * 0.62 - kit::GAP) / 2.0;
+            let rate_at = Rect::from_min_max(pos2(line.right() - half, line.top() + 4.0), pos2(line.right(), line.bottom() - 4.0));
+            let size_at = rate_at.translate(vec2(-half - kit::GAP, 0.0));
+            let shown = |offered: &[usize], labels: &[&'static str]| offered.iter().map(|&i| labels[i]).collect::<Vec<&str>>();
+            let nearest = |offered: &[usize], value: usize| offered.iter().position(|&i| i == value).or_else(|| offered.iter().rposition(|&i| i < value)).unwrap_or(0);
+            if let Some(i) = kit::dropdown(ui, size_at, ("also-size", slot), &shown(&offered_sizes, sizes), nearest(&offered_sizes, also.size)) {
+                s.extras[slot] = Some(Extra { size: offered_sizes[i], ..also });
+                s.changed = true;
+            }
+            if let Some(i) = kit::dropdown(ui, rate_at, ("also-rate", slot), &shown(&offered_rates, rates), nearest(&offered_rates, also.rate)) {
+                s.extras[slot] = Some(Extra { rate: offered_rates[i], ..also });
+                s.changed = true;
+            }
+            // How it is doing, quietly: its rate and encoder, or why it is not recorded.
+            let (words, colour) = match s.extra_state(slot) {
+                Some(state) if state.problem.is_some() => (state.problem.clone().unwrap_or_default(), kit::ACCENT),
+                Some(state) if !state.encoder.is_empty() => (format!("{:.0} fps · {}{}", state.encoded_fps, crate::studio::encoder(&state.encoder), state.replay.map_or(String::new(), |(kept, _)| format!(" · replay {}", kit::mmss(kept.as_secs() as u32)))), kit::DIM),
+                Some(state) if !state.name.is_empty() => ("Captured; encoded while replay or a recording runs".to_owned(), kit::DIM),
+                Some(_) => ("Starting".to_owned(), kit::FAINT),
+                None => ("Not recorded again: the main source captures it".to_owned(), kit::FAINT),
+            };
+            let words = ui.painter().layout(words, kit::f(12.5), colour, w);
+            let (line, _) = ui.allocate_exact_size(words.size() + vec2(0.0, 6.0), Sense::hover());
+            ui.painter().galley(line.min, words, colour);
         }
     });
 }
