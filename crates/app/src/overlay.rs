@@ -625,7 +625,7 @@ pub fn sample() -> View {
         programs: vec!["discord".into(), "fortnite".into(), "spotify".into(), String::new()],
         current: Some(Choice::Show(StagePick::One(StageSource::Program("fortnite".into())))),
         switch_keys: "Win + Alt + O / P".into(),
-        keys: ["Alt + F10", "Alt + F9", "Alt + F1", "Alt + F8", "Alt + F2", "Alt + F3", "Ctrl + Alt + 1", "Ctrl + Alt + 2", "Ctrl + Alt + 3", "Ctrl + Alt + 4", "Ctrl + Alt + 0", "Alt + Z"].map(String::from).to_vec(),
+        keys: ["Alt + C", "Alt + R", "Alt + S", "Alt + Shift + R", "Alt + Shift + S", "Alt + B", "Alt + 1", "Alt + 2", "Alt + 3", "Alt + 4", "Alt + 0", "Alt + Z"].map(String::from).to_vec(),
         problem: None,
     }
 }

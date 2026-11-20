@@ -183,7 +183,7 @@ pub struct State {
     /// music tracks), `apps.leave` (recorded nowhere) and `apps.record`
     /// (recorded by themselves).
     pub words: HashMap<&'static str, String>,
-    /// Each hotkey as its text, such as "Alt + F10", by its setting's key.
+    /// Each hotkey as its text, such as "Alt + C", by its setting's key.
     pub keys: HashMap<&'static str, String>,
     /// The hotkey setting that is waiting for the user to press its new keys.
     pub binding: Option<&'static str>,
@@ -802,6 +802,8 @@ impl State {
                         // The list Kaleido itself wrote before 0.15 gives way to today's, which knows more programs.
                         (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
                         (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File(_))), _) => drop(self.words.insert(key, value.to_owned())),
+                        // An F-key default from before 0.26, never changed, gives way to today's.
+                        (Some((key, settings::Ctl::Key(_))), _) if settings::OLD_KEYS.contains(&(key, value)) => {}
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
                         (Some((key, settings::Ctl::Key(_))), _) => {
                             if crate::hotkey::parse(value).is_some() {
@@ -948,7 +950,7 @@ mod tests {
         assert!(!loaded.settings().separate_audio && loaded.settings().program_tracks == 0);
         assert_eq!(loaded.settings().left_out, ["spotify"], "left out whatever the tracks");
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
-        assert_eq!(loaded.hotkeys()[1].0, "Alt + F9", "a hotkey that was not changed keeps its default");
+        assert_eq!(loaded.hotkeys()[1].0, "Alt + R", "a hotkey that was not changed keeps its default");
         // No stream key, no stream. With one: the service's own address, or the user's.
         assert_eq!(loaded.stream_to(), None);
         loaded.words.insert("stream.key", " live_123 ".into());
@@ -968,7 +970,7 @@ mod tests {
         // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
         let keys = state.hotkeys();
         assert_eq!(keys.len(), 20);
-        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Shift + 5", "Ctrl + Shift + 6", "Ctrl + Shift + 7", "Ctrl + Shift + 8"]);
+        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Alt + Shift + 5", "Alt + Shift + 6", "Alt + Shift + 7", "Alt + Shift + 8"]);
         assert!(keys.iter().all(|(_, key)| key.is_some()));
         let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
         assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");
@@ -983,7 +985,21 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(state.settings().fps, 60, "an out-of-range value must not be taken");
         assert_eq!(state.settings().quality, Quality::Low, "a good line after bad ones is still read");
-        assert_eq!((state.keys["key.clip"].as_str(), state.keys["key.record"].as_str()), ("Alt + F10", "Alt + F9"), "a hotkey that cannot be registered is not taken");
+        assert_eq!((state.keys["key.clip"].as_str(), state.keys["key.record"].as_str()), ("Alt + C", "Alt + R"), "a hotkey that cannot be registered is not taken");
+    }
+
+    #[test]
+    fn the_old_f_key_defaults_give_way_to_alt_keys_but_a_changed_hotkey_stays() {
+        let file = std::env::temp_dir().join(format!("kaleido-settings-old-keys-{}.txt", std::process::id()));
+        std::fs::write(&file, "key.clip=Alt + F10\nkey.record=Alt + F9\nkey.stage1=Ctrl + Alt + 1\nkey.sound4=Ctrl + Shift + 8\nkey.shot=Ctrl + Shift + F1\n").unwrap();
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let key = |k: &str| state.keys[k].clone();
+        assert_eq!([key("key.clip"), key("key.record"), key("key.stage1"), key("key.sound4")], ["Alt + C", "Alt + R", "Alt + 1", "Alt + Shift + 8"]);
+        assert_eq!(key("key.shot"), "Ctrl + Shift + F1", "one the user set is theirs");
+        let fresh = State::new(PathBuf::from("C:\\Clips"));
+        assert!(fresh.hotkeys().iter().all(|(text, _)| !text.contains("+ F") && !text.starts_with("Ctrl")), "no default needs an F-key or Ctrl");
     }
 
     #[test]

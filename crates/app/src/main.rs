@@ -452,15 +452,15 @@ mod shots {
         state.borrow_mut().binding = Some("key.record");
         harness.key_press_modifiers(held, Key::F7);
         harness.run_steps(2);
-        assert_eq!(state.borrow().keys["key.record"], "Alt + F9", "keys that already save a clip cannot also record");
+        assert_eq!(state.borrow().keys["key.record"], "Alt + R", "keys that already save a clip cannot also record");
         harness.key_press(Key::Q);
         harness.run_steps(2);
-        assert_eq!(state.borrow().keys["key.record"], "Alt + F9", "a bare letter is not a hotkey");
+        assert_eq!(state.borrow().keys["key.record"], "Alt + R", "a bare letter is not a hotkey");
         assert_eq!(state.borrow().binding, Some("key.record"), "still waiting for keys that can be used");
         harness.key_press(Key::Escape);
         harness.run_steps(2);
         assert!(state.borrow().binding.is_none());
-        assert_eq!(state.borrow().keys["key.record"], "Alt + F9");
+        assert_eq!(state.borrow().keys["key.record"], "Alt + R");
     }
 
     /// A part of the display is marked by dragging on the preview, and Enter

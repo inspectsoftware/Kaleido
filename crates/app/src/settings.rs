@@ -117,12 +117,12 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Hotkeys", &[
         ("", &[
-            item("key.clip", "Save clip", "How much it saves is set on the Replay page. To change a hotkey, click it and press the new keys", Ctl::Key("Alt + F10"), 0),
-            item("key.record", "Start or stop recording", "", Ctl::Key("Alt + F9"), 0),
-            item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + F8"), 0),
-            item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + F3"), 0),
-            item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
-            item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
+            item("key.clip", "Save clip", "How much it saves is set on the Replay page. To change a hotkey, click it and press the new keys", Ctl::Key("Alt + C"), 0),
+            item("key.record", "Start or stop recording", "", Ctl::Key("Alt + R"), 0),
+            item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + Shift + R"), 0),
+            item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + B"), 0),
+            item("key.shot", "Screenshot", "", Ctl::Key("Alt + S"), 0),
+            item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + Shift + S"), 0),
             item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
         ]),
         ("What Discord sees", &[
@@ -132,14 +132,14 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ]),
         ("Output window", &[
             item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not, and turns on to show listed programs if it was not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
-            item("key.stage1", "Show program 1", "", Ctl::Key("Ctrl + Alt + 1"), 0),
+            item("key.stage1", "Show program 1", "", Ctl::Key("Alt + 1"), 0),
             item("stage.p2", "Program 2", "", Ctl::Words("fortnite"), 0),
-            item("key.stage2", "Show program 2", "", Ctl::Key("Ctrl + Alt + 2"), 0),
+            item("key.stage2", "Show program 2", "", Ctl::Key("Alt + 2"), 0),
             item("stage.p3", "Program 3", "", Ctl::Words("spotify"), 0),
-            item("key.stage3", "Show program 3", "", Ctl::Key("Ctrl + Alt + 3"), 0),
+            item("key.stage3", "Show program 3", "", Ctl::Key("Alt + 3"), 0),
             item("stage.p4", "Program 4", "", Ctl::Words("steam"), 0),
-            item("key.stage4", "Show program 4", "", Ctl::Key("Ctrl + Alt + 4"), 0),
-            item("key.stage0", "Back to the program in front", "", Ctl::Key("Ctrl + Alt + 0"), 0),
+            item("key.stage4", "Show program 4", "", Ctl::Key("Alt + 4"), 0),
+            item("key.stage0", "Back to the program in front", "", Ctl::Key("Alt + 0"), 0),
         ]),
     ]),
     ("Discord", &[
@@ -152,13 +152,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ("Alerts", &[
         ("", &[
             item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File(Media::Picture), 0),
-            item("key.alert1", "Show picture 1", "", Ctl::Key("Ctrl + Shift + 1"), 0),
+            item("key.alert1", "Show picture 1", "", Ctl::Key("Alt + Shift + 1"), 0),
             item("alert.p2", "Picture 2", "", Ctl::File(Media::Picture), 0),
-            item("key.alert2", "Show picture 2", "", Ctl::Key("Ctrl + Shift + 2"), 0),
+            item("key.alert2", "Show picture 2", "", Ctl::Key("Alt + Shift + 2"), 0),
             item("alert.p3", "Picture 3", "", Ctl::File(Media::Picture), 0),
-            item("key.alert3", "Show picture 3", "", Ctl::Key("Ctrl + Shift + 3"), 0),
+            item("key.alert3", "Show picture 3", "", Ctl::Key("Alt + Shift + 3"), 0),
             item("alert.p4", "Picture 4", "", Ctl::File(Media::Picture), 0),
-            item("key.alert4", "Show picture 4", "", Ctl::Key("Ctrl + Shift + 4"), 0),
+            item("key.alert4", "Show picture 4", "", Ctl::Key("Alt + Shift + 4"), 0),
         ]),
         ("How they show", &[
             item("alert.time", "For", "Another picture's hotkey replaces the one on show", Ctl::Seg(&["3 s", "5 s", "10 s"]), 1),
@@ -167,13 +167,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ]),
         ("Sounds", &[
             item("sound.p1", "Sound 1", "A WAV, MP3 or M4A file played into the video at its hotkey: heard in recordings, instant replay and a live stream, never on your speakers, so only those who watch hear it. For now not in the output window for Discord: Discord takes a shared window's sound from the program it belongs to. Up to a minute of it", Ctl::File(Media::Sound), 0),
-            item("key.sound1", "Play sound 1", "", Ctl::Key("Ctrl + Shift + 5"), 0),
+            item("key.sound1", "Play sound 1", "", Ctl::Key("Alt + Shift + 5"), 0),
             item("sound.p2", "Sound 2", "", Ctl::File(Media::Sound), 0),
-            item("key.sound2", "Play sound 2", "", Ctl::Key("Ctrl + Shift + 6"), 0),
+            item("key.sound2", "Play sound 2", "", Ctl::Key("Alt + Shift + 6"), 0),
             item("sound.p3", "Sound 3", "", Ctl::File(Media::Sound), 0),
-            item("key.sound3", "Play sound 3", "", Ctl::Key("Ctrl + Shift + 7"), 0),
+            item("key.sound3", "Play sound 3", "", Ctl::Key("Alt + Shift + 7"), 0),
             item("sound.p4", "Sound 4", "", Ctl::File(Media::Sound), 0),
-            item("key.sound4", "Play sound 4", "", Ctl::Key("Ctrl + Shift + 8"), 0),
+            item("key.sound4", "Play sound 4", "", Ctl::Key("Alt + Shift + 8"), 0),
             item("sound.volume", "Volume", "Against the file as it is. Another sound's hotkey, or the same one again, cuts the one playing short", Ctl::Seg(&["25 %", "50 %", "75 %", "100 %"]), 3),
         ]),
     ]),
@@ -208,6 +208,31 @@ pub const HIDDEN: &[&str] = &["Stream"];
 pub fn shown_pages() -> Vec<usize> {
     (0..PAGES.len()).filter(|&page| !HIDDEN.contains(&PAGES[page].0)).collect()
 }
+
+/// The hotkeys before 0.26, on F-keys and Ctrl, which many keyboards no longer have
+/// or make awkward. A settings file written then holds every one of them; one left
+/// as it was gives way to today's default, one the user changed stays.
+pub const OLD_KEYS: &[(&str, &str)] = &[
+    ("key.clip", "Alt + F10"),
+    ("key.record", "Alt + F9"),
+    ("key.pause", "Alt + F8"),
+    ("key.mark", "Alt + F3"),
+    ("key.shot", "Alt + F1"),
+    ("key.window", "Alt + F2"),
+    ("key.stage1", "Ctrl + Alt + 1"),
+    ("key.stage2", "Ctrl + Alt + 2"),
+    ("key.stage3", "Ctrl + Alt + 3"),
+    ("key.stage4", "Ctrl + Alt + 4"),
+    ("key.stage0", "Ctrl + Alt + 0"),
+    ("key.alert1", "Ctrl + Shift + 1"),
+    ("key.alert2", "Ctrl + Shift + 2"),
+    ("key.alert3", "Ctrl + Shift + 3"),
+    ("key.alert4", "Ctrl + Shift + 4"),
+    ("key.sound1", "Ctrl + Shift + 5"),
+    ("key.sound2", "Ctrl + Shift + 6"),
+    ("key.sound3", "Ctrl + Shift + 7"),
+    ("key.sound4", "Ctrl + Shift + 8"),
+];
 
 pub fn items() -> impl Iterator<Item = &'static Item> {
     PAGES.iter().flat_map(|p| p.1).flat_map(|g| g.1)
