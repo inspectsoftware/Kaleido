@@ -7,7 +7,7 @@
 //!
 //! It leaves its files in `target/hardware-test/` so they can be checked with
 //! other tools (ffprobe, a player).
-use glassview_engine::{AppTrack, Codec, Command, Engine, Event, Quality, Settings, Target, sources};
+use glassview_engine::{AppTrack, Codec, Command, Engine, Event, ExtraSource, Heard, Quality, Resize, Settings, Target, sources};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -66,10 +66,14 @@ fn records_clips_and_takes_a_screenshot() {
         microphone: true,
         separate_audio: true,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
 
@@ -184,10 +188,14 @@ fn child_records_until_killed() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -223,10 +231,15 @@ fn a_killed_recording_still_plays() {
 /// by ffmpeg. The band is that narrow, and that high, so that whatever else the PC
 /// is playing during the test adds next to nothing to it.
 fn tone_level(file: &std::path::Path, track: usize) -> f32 {
+    level_at(file, track, 9000)
+}
+
+/// The same for a tone at another frequency.
+fn level_at(file: &std::path::Path, track: usize, hertz: u32) -> f32 {
     let run = std::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(file)
-        .args(["-map", &format!("0:a:{track}"), "-af", "bandpass=f=9000:width_type=h:w=10,volumedetect", "-f", "null", "-"])
+        .args(["-map", &format!("0:a:{track}"), "-af", &format!("bandpass=f={hertz}:width_type=h:w=10,volumedetect"), "-f", "null", "-"])
         .output()
         .expect("ffmpeg is needed for this test");
     let report = String::from_utf8_lossy(&run.stderr).into_owned();
@@ -262,10 +275,14 @@ fn a_program_gets_its_own_track() {
         microphone: false,
         separate_audio: true,
         app_tracks: vec![AppTrack { name: "Tone".into(), apps: vec!["FFplay".into()] }],
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -278,7 +295,7 @@ fn a_program_gets_its_own_track() {
     let _ = tone.wait();
 
     println!("programs heard: {heard:?}");
-    assert!(heard.contains(&("ffplay".to_owned(), Some(0))), "ffplay was not picked up for its track");
+    assert!(heard.contains(&("ffplay".to_owned(), Heard::Track(3))), "ffplay was not picked up for its track");
     let recording = std::fs::read_dir(&folder).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "mp4")).expect("no recording");
     // Tracks: the mix, every other program, the microphone, then "Tone".
     assert_eq!(streams(&recording).unwrap(), 5);
@@ -289,6 +306,176 @@ fn a_program_gets_its_own_track() {
     // A leak would put the tone there at the level of its own track. What the
     // user's own programs play near 9 kHz while this runs is some 20 dB under it.
     assert!(others < own - 10.0, "the tone leaked into the track for other programs");
+}
+
+/// The names of the audio tracks of a recording, as our own writer puts them
+/// in its header: each track's handler box ends with its name.
+fn track_names(file: &std::path::Path) -> Vec<String> {
+    let bytes = std::fs::read(file).unwrap();
+    let head = &bytes[..bytes.len().min(1 << 16)];
+    let found = head.windows(4).enumerate().filter(|(_, word)| *word == b"hdlr").map(|(at, _)| at);
+    // After "hdlr": version and flags, a zero, the handler type, 12 zero bytes, the name.
+    let audio = found.filter(|&at| head.get(at + 12..at + 16) == Some(&b"soun"[..]));
+    audio.map(|at| head[at + 28..].split(|&byte| byte == 0).next().map(|name| String::from_utf8_lossy(name).into_owned()).unwrap_or_default()).collect()
+}
+
+/// Tracks for programs, with nothing played by the test, so it can run while
+/// the PC is in use: whatever the user's programs play takes the program
+/// tracks. The file has the mix, the microphone and the program tracks, each
+/// named after the program the engine says holds it; a list of programs to
+/// leave out that names none playing changes nothing, and one changed while
+/// sound runs takes effect.
+#[test]
+#[ignore = "needs a display and a hardware encoder"]
+fn program_tracks_are_in_the_file_and_named() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-programs");
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(10)),
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: true,
+        app_tracks: Vec::new(),
+        program_tracks: 3,
+        left_out: vec!["glassview-no-such-program".into()],
+        gain: [1.0, 1.0],
+        audio_kilobits: 128,
+        voice: Default::default(),
+        bitrate: Some(4_000_000),
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
+    };
+    let engine = Engine::start(settings.clone());
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(3));
+    let heard = engine.snapshot().audio_apps;
+    engine.send(Command::SaveClip { last: Duration::from_secs(2) });
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_secs(2));
+    let events = engine.events();
+    println!("programs heard: {heard:?}");
+    // Leaving out one of the user's programs, while sound is captured, takes it
+    // off its track and out of the mix within a second or two.
+    if let Some((program, _)) = heard.first() {
+        engine.send(Command::Apply(Settings { left_out: vec![program.to_uppercase()], ..settings }));
+        std::thread::sleep(Duration::from_millis(2500));
+        let now = engine.snapshot().audio_apps;
+        println!("with {program} left out: {now:?}");
+        assert!(now.iter().any(|(name, to)| name == program && *to == Heard::LeftOut), "{program} was not left out");
+    }
+    drop(engine);
+    let saved = |clip: bool| events.iter().find_map(|event| match event {
+        Event::ClipSaved(path) if clip => Some(path.clone()),
+        Event::RecordingSaved(path) if !clip => Some(path.clone()),
+        _ => None,
+    });
+    let (recording, clip) = (saved(false).expect("no recording"), saved(true).expect("no clip"));
+    assert_eq!(streams(&recording).unwrap(), 6, "the video and five audio tracks");
+    assert_eq!(streams(&clip).unwrap(), 6, "the clip carries every track");
+    assert!(heard.iter().all(|(_, to)| *to != Heard::LeftOut), "nothing playing was to be left out");
+    let names = track_names(&recording);
+    println!("tracks: {names:?}");
+    assert_eq!(names.len(), 5);
+    assert_eq!(names[..2], ["Everything", "Microphone"]);
+    // The recording was named when it started; a program may have taken a
+    // track since, but none gives one up.
+    for (track, name) in names.iter().enumerate().skip(2) {
+        let holder = heard.iter().find(|(_, to)| *to == Heard::Track(track)).map(|(program, _)| program);
+        match holder {
+            Some(program) => assert!(name == program || *name == format!("Program {}", track - 1), "track {track} is named {name} but holds {program}"),
+            None => assert_eq!(*name, format!("Program {}", track - 1), "track {track} is held by nobody"),
+        }
+    }
+}
+
+/// Tracks for programs and a program left out: a tone from ffplay takes a
+/// program track named after it and is in the mix; another tone, from a copy
+/// of ffplay under another name that is left out, is on no track and not in
+/// the mix.
+#[test]
+#[ignore = "needs a display, a hardware encoder, ffmpeg and ffplay; plays two quiet tones for a few seconds"]
+fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-left-out");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let found = std::process::Command::new("where").arg("ffplay").output().expect("ffplay is needed for this test");
+    let ffplay = String::from_utf8_lossy(&found.stdout).lines().next().map(str::trim).map(PathBuf::from).expect("ffplay is needed for this test");
+    let copy = folder.join("glassview-quiet-tone.exe");
+    std::fs::copy(&ffplay, &copy).unwrap();
+    let play = |program: &std::path::Path, hertz: u32| {
+        std::process::Command::new(program).args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={hertz}"), "-volume", "15"]).current_dir(ffplay.parent().unwrap()).spawn().unwrap()
+    };
+    let mut tones = [play(&ffplay, 9000), play(&copy, 7000)];
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(10)),
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: true,
+        app_tracks: Vec::new(),
+        program_tracks: 4,
+        left_out: vec!["Glassview-Quiet-Tone".into()],
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
+    };
+    let engine = Engine::start(settings);
+    // Long enough for both to be found and the tone to take its track before the file starts.
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(5));
+    let heard = engine.snapshot().audio_apps;
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_secs(1));
+    let events = engine.events();
+    drop(engine);
+    for tone in &mut tones {
+        let _ = tone.kill();
+        let _ = tone.wait();
+    }
+
+    println!("programs heard: {heard:?}");
+    assert!(heard.contains(&("glassview-quiet-tone".to_owned(), Heard::LeftOut)), "the copy was not left out");
+    // The user's own programs may have taken tracks first.
+    let Some(&(_, Heard::Track(own))) = heard.iter().find(|(name, _)| name == "ffplay") else { panic!("ffplay took no track") };
+    let recording = events.iter().find_map(|event| if let Event::RecordingSaved(path) = event { Some(path.clone()) } else { None }).expect("no recording");
+    // The video, the mix, the microphone and four program tracks.
+    assert_eq!(streams(&recording).unwrap(), 7);
+    assert_eq!(track_names(&recording)[own], "ffplay");
+    let (mix, on_its_track) = (level_at(&recording, 0, 9000), level_at(&recording, own, 9000));
+    println!("the tone: mix {mix} dB, its own track {on_its_track} dB");
+    assert!(on_its_track > -60.0 && mix > -60.0, "the tone is missing from its track or the mix");
+    // Left out, the other tone would be there at the level of the first.
+    for track in 0..6 {
+        let left_out = level_at(&recording, track, 7000);
+        println!("the left out tone on track {track}: {left_out} dB");
+        assert!(left_out < on_its_track - 10.0, "the left out tone is on track {track}");
+    }
 }
 /// A long replay buffer is kept in temporary files, clips still come out of it,
 /// and the files are gone when the engine is.
@@ -321,10 +508,14 @@ fn a_long_replay_buffer_lives_on_disk() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(7));
@@ -375,10 +566,14 @@ fn a_pause_is_left_out_of_the_recording() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -435,12 +630,16 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         microphone: true,
         separate_audio: true,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         // Push to talk on Scroll Lock, which nobody is holding: the microphone must be silent.
         // With noise suppression and the tone control running too, so that they are met by real sound.
         voice: glassview_engine::Voice { key: Some((0x91, false)), limiter: true, suppress: Some(18.0), tone: [3.0, 0.0, -3.0], ..Default::default() },
         bitrate: Some(4_000_000),
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -574,10 +773,14 @@ fn watch_capture_for_twenty_seconds() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     let started = Instant::now();
@@ -633,10 +836,14 @@ fn a_lost_desktop_does_not_end_the_recording() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -675,6 +882,64 @@ fn a_lost_desktop_does_not_end_the_recording() {
     assert!(readable_frames(files[0]).unwrap() >= 170);
     assert!(readable_frames(files[1]).unwrap() >= 60, "the second file is short");
 }
+/// With `Resize::Fit`, capture starting again at another size (here the same
+/// size, set off by the test switch) keeps the recording in its one file: the
+/// encoder, the file and the replay buffer never notice.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_change_of_size_keeps_the_recording_in_one_file() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-resize");
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(30)),
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+        resize: Resize::Fit,
+        extra_sources: Vec::new(),
+        left_out: Vec::new(),
+        program_tracks: 0,
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(1));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(2));
+    let before = engine.snapshot().replay.map(|(kept, _)| kept).unwrap_or_default();
+    glassview_engine::lose_desktop(true);
+    std::thread::sleep(Duration::from_secs(3));
+    let state = engine.snapshot();
+    println!("after capture started again: recording {:?}, replay {:?} (was {before:?}), problem {:?}", state.recording, state.replay, state.problem);
+    assert!(state.recording.is_some_and(|time| time > Duration::from_secs(4)), "the same recording should have gone on: {:?}", state.recording);
+    assert!(state.replay.is_some_and(|(kept, _)| kept > before), "instant replay should have kept its buffer");
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_millis(1500));
+    let events = engine.events();
+    drop(engine);
+    println!("{events:?}");
+    let files: Vec<&PathBuf> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { Some(path) } else { None }).collect();
+    assert_eq!(files.len(), 1, "one file, through the restart of capture");
+    assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))), "nothing should have failed: {events:?}");
+    let info = glassview_engine::probe(files[0]).expect("the file cannot be read");
+    println!("{info:?}, {} frames", readable_frames(files[0]).unwrap());
+    assert!((4.0..7.0).contains(&info.length.as_secs_f32()), "{info:?}");
+}
+
 /// A stand-in window for capture tests: a plain magenta rectangle. Windows only
 /// captures what a window has painted, and a window only paints what is on a
 /// display, so it has to be on screen. It is kept out of the user's way all the
@@ -766,10 +1031,14 @@ fn a_window_is_captured_by_itself() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -851,10 +1120,14 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -941,10 +1214,14 @@ fn a_picture_of_the_pointer() {
         microphone: false,
         separate_audio: false,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(1));
@@ -988,10 +1265,14 @@ fn a_stream_reaches_a_server() {
         microphone: false,
         separate_audio: true,
         app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
         bitrate: Some(6_000_000),
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(1));
@@ -1059,4 +1340,264 @@ fn a_stream_reaches_a_server() {
     assert!(sound.last().unwrap().parse::<u32>().unwrap() > 200);
     let decoded = std::process::Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(&taken).args(["-f", "null", "-"]).output().unwrap();
     assert!(decoded.stderr.is_empty(), "what arrived does not decode: {}", String::from_utf8_lossy(&decoded.stderr));
+}
+
+/// Writes one second of a 1 kHz tone at half of full scale, 48 kHz stereo, as a WAV.
+fn tone_file(file: &std::path::Path) {
+    let samples: Vec<i16> = (0..48_000).flat_map(|i| [((i as f32 / 48.0 * std::f32::consts::TAU).sin() * 16_384.0) as i16; 2]).collect();
+    let data = samples.len() as u32 * 2;
+    let mut bytes = Vec::new();
+    for part in [&b"RIFF"[..], &(36 + data).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &2u16.to_le_bytes(), &48_000u32.to_le_bytes(), &192_000u32.to_le_bytes(), &4u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &data.to_le_bytes()] {
+        bytes.extend_from_slice(part);
+    }
+    bytes.extend(samples.iter().flat_map(|s| s.to_le_bytes()));
+    std::fs::write(file, bytes).unwrap();
+}
+
+/// Where the sound in a file's mix is loud, in frames from its start: the
+/// first and the last loud frame, and the loudest frame outside them.
+fn loud_stretch(mix: &[[f32; 2]]) -> (usize, usize, f32) {
+    let loud = |frame: &[f32; 2]| frame[0].abs().max(frame[1].abs()) > 0.05;
+    let first = mix.iter().position(loud).expect("no sound in the mix");
+    let last = mix.iter().rposition(loud).unwrap();
+    // A coded sound rings a little past its ends: 50 ms either side are not looked at.
+    let outside = mix[..first.saturating_sub(2400)].iter().chain(&mix[(last + 2400).min(mix.len())..]);
+    (first, last, outside.fold(0f32, |most, frame| most.max(frame[0].abs().max(frame[1].abs()))))
+}
+
+/// Records about eight seconds with a one-second sound at half volume played two
+/// seconds after Record, and saves a clip of the last five. System sound and the
+/// microphone are off, so the sound is all the file can hold. Returns the
+/// recording and the clip.
+fn record_a_sound(folder: &std::path::Path, separate: bool) -> (PathBuf, PathBuf) {
+    let _ = std::fs::remove_dir_all(folder);
+    std::fs::create_dir_all(folder).unwrap();
+    let tone = folder.join("tone.wav");
+    tone_file(&tone);
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(30)),
+        folder: folder.to_owned(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: false,
+        microphone: false,
+        separate_audio: separate,
+        app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
+    };
+    let engine = Engine::start(settings);
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::Record(true));
+    std::thread::sleep(Duration::from_secs(2));
+    engine.send(Command::Sound(glassview_engine::Sound { file: tone, volume: 0.5 }));
+    std::thread::sleep(Duration::from_secs(3));
+    engine.send(Command::SaveClip { last: Duration::from_secs(5) });
+    engine.send(Command::Record(false));
+    std::thread::sleep(Duration::from_secs(2));
+    let events = engine.events();
+    drop(engine);
+    println!("{events:#?}");
+    assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))), "something failed");
+    let saved = |clip: bool| events.iter().find_map(|event| match event {
+        Event::ClipSaved(path) if clip => Some(path.clone()),
+        Event::RecordingSaved(path) if !clip => Some(path.clone()),
+        _ => None,
+    });
+    (saved(false).expect("no recording"), saved(true).expect("no clip"))
+}
+
+/// Sound track `track` of a file, in Windows' numbering.
+fn sound_track(file: &std::path::Path, track: usize) -> Vec<[f32; 2]> {
+    glassview_engine::decode_sound(file, track).unwrap_or_else(|e| panic!("track {track} of {} could not be read back: {e}", file.display()))
+}
+
+fn seconds(frames: usize) -> f32 {
+    frames as f32 / 48_000.0
+}
+
+/// A sound at a hotkey is in the recording and in a clip, at the moment it was
+/// played, as long as the file and at the volume asked for. Nothing is played on
+/// the speakers: the engine has no way to.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_sound_is_in_the_recording_and_not_on_the_speakers() {
+    let (recording, clip) = record_a_sound(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-sound"), false);
+    assert_eq!(streams(&recording).unwrap(), 2, "the video and the mix");
+    let mix = sound_track(&recording, 0);
+    let (first, last, outside) = loud_stretch(&mix);
+    println!("recording: loud from {:.3} s to {:.3} s, the loudest elsewhere {outside}", seconds(first), seconds(last));
+    // The recording starts on a keyframe up to 2 s before Record, and the sound
+    // came 2 s after Record. A keyframe is every 120 pictures at 60 fps: on a PC
+    // that encodes fewer a second (33 on an Iris Xe laptop) they are further apart.
+    assert!((1.8..6.0).contains(&seconds(first)), "the sound starts {} s in", seconds(first));
+    assert!((seconds(last - first) - 1.0).abs() < 0.03, "the one-second sound lasted {} s", seconds(last - first));
+    assert!(outside < 0.01, "the mix is not silent outside the sound: {outside}");
+    // A tone peaking at 0.5, at half volume: its root mean square is 0.25 / √2.
+    let rms = (mix[first..last].iter().map(|frame| frame[0] * frame[0]).sum::<f32>() / (last - first) as f32).sqrt();
+    println!("recording: the sound's level {rms}, 0.177 asked for");
+    assert!((0.16..0.19).contains(&rms), "the sound is at {rms}, not at half volume");
+
+    let (first, last, outside) = loud_stretch(&sound_track(&clip, 0));
+    println!("clip: loud from {:.3} s to {:.3} s, the loudest elsewhere {outside}", seconds(first), seconds(last));
+    assert!((seconds(last - first) - 1.0).abs() < 0.03 && outside < 0.01, "the clip's sound is not whole");
+}
+
+/// With separate tracks the sound is in the mix and on the system sound track,
+/// in the same place, and not on the microphone's. Windows does not number a
+/// file's sound tracks in the file's order, so they are told apart by what
+/// they hold: two carry the sound, one is silent.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn a_sound_is_on_the_mix_and_the_system_sound_track() {
+    let (recording, _) = record_a_sound(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-sound-tracks"), true);
+    assert_eq!(track_names(&recording), ["Everything", "System sound", "Microphone"]);
+    let tracks: Vec<Vec<[f32; 2]>> = (0..3).map(|track| sound_track(&recording, track)).collect();
+    let loudest = |track: &[[f32; 2]]| track.iter().fold(0f32, |most, frame| most.max(frame[0].abs().max(frame[1].abs())));
+    println!("the loudest on each track: {:?}", tracks.iter().map(|track| loudest(track)).collect::<Vec<_>>());
+    let (silent, heard): (Vec<&Vec<[f32; 2]>>, Vec<&Vec<[f32; 2]>>) = tracks.iter().partition(|track| loudest(track) < 0.001);
+    assert_eq!((silent.len(), heard.len()), (1, 2), "the sound should be on two tracks of three");
+    let (a, b) = (loud_stretch(heard[0]), loud_stretch(heard[1]));
+    assert!(a.0.abs_diff(b.0) < 480 && a.1.abs_diff(b.1) < 480, "the two tracks have it in different places: {a:?} and {b:?}");
+    assert!((seconds(a.1 - a.0) - 1.0).abs() < 0.03 && a.2 < 0.01, "{a:?}");
+}
+
+/// How many seconds of sound the first audio track of `file` holds, by Windows' own reader.
+fn sound_length(file: &std::path::Path) -> windows::core::Result<f64> {
+    use windows::{Win32::Media::MediaFoundation::*, core::HSTRING};
+    unsafe {
+        MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file.as_os_str()), None)?;
+        let mut ticks = 0i64;
+        loop {
+            let (mut flags, mut sample) = (0, None);
+            reader.ReadSample(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return Ok(ticks as f64 / 1e7);
+            }
+            if let Some(sample) = sample {
+                ticks += sample.GetSampleDuration()?;
+            }
+        }
+    }
+}
+
+/// Two sources at once, as for a game's display and a Discord window: the
+/// display and a stand-in window. A recording records both, each to a file of
+/// its own under one time stamp; each keeps its own instant replay, and a clip
+/// saves the same moments of both. Both files carry the sound. Then, with the
+/// graphics card allowed one encoder only, the window says it has none and the
+/// display goes on.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn several_sources_record_and_clip_together() {
+    let stand_in = StandIn::open(640, 360);
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-sources");
+    let _ = std::fs::remove_dir_all(&folder);
+    let window = ExtraSource { target: Target::Window(stand_in.handle), height: None, fps: 30 };
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(720),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(30)),
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: Some(folder.with_file_name("hardware-test-sources-data")),
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 192,
+        voice: Default::default(),
+        bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: vec![window],
+    };
+    let engine = Engine::start(settings.clone());
+    watch(&engine, Duration::from_secs(5));
+    let state = engine.snapshot();
+    println!("main: {} at {} fps, problem {:?}\nextras: {:#?}", state.source, state.encoded_fps, state.problem, state.extras);
+    assert_eq!(state.extras.len(), 1);
+    let extra = &state.extras[0];
+    assert_eq!((extra.name.as_str(), extra.output, &extra.problem), ("Glassview stand-in", (640, 360), &None));
+    assert!(!extra.encoder.is_empty() && extra.encoded_fps > 10.0, "the window is not being encoded: {extra:?}");
+    assert!(extra.replay.is_some_and(|(kept, _)| kept > Duration::from_secs(2)), "the window keeps no replay: {extra:?}");
+
+    engine.send(Command::Record(true));
+    watch(&engine, Duration::from_secs(4));
+    assert!(engine.snapshot().extras[0].recording, "the window is not being recorded");
+    engine.send(Command::Record(false));
+    engine.send(Command::SaveClip { last: Duration::from_secs(3) });
+    let mut events = Vec::new();
+    for _ in 0..80 {
+        events.extend(engine.events());
+        if events.iter().filter(|event| matches!(event, Event::RecordingSaved(_) | Event::ClipSaved(_) | Event::AlsoSaved(_))).count() >= 4 {
+            break;
+        }
+        watch(&engine, Duration::from_millis(100));
+    }
+    println!("{events:#?}");
+    assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))), "something failed");
+
+    // With the card allowed one encoder, the window's is refused when it asks
+    // for a new one (a new frame rate makes it), and the display goes on.
+    glassview_engine::limit_encoders(Some(1));
+    engine.send(Command::Apply(Settings { extra_sources: vec![ExtraSource { fps: 24, ..window }], ..settings }));
+    watch(&engine, Duration::from_secs(3));
+    let refused = engine.snapshot();
+    glassview_engine::limit_encoders(None);
+    println!("one encoder only: main {} fps, problem {:?}; window {:?}", refused.encoded_fps, refused.problem, refused.extras[0]);
+    assert!(refused.problem.is_none() && refused.encoded_fps > 10.0, "the display should go on");
+    assert!(refused.extras[0].problem.as_ref().is_some_and(|why| why.contains("no encoder")), "the window should say it has no encoder: {:?}", refused.extras[0]);
+    assert!(refused.extras[0].encoder.is_empty());
+    drop(engine);
+    drop(stand_in);
+
+    let saved = |want: fn(&Event) -> Option<&PathBuf>| events.iter().filter_map(want).cloned().collect::<Vec<PathBuf>>();
+    let (recording, clip, also) = (saved(|e| if let Event::RecordingSaved(path) = e { Some(path) } else { None }), saved(|e| if let Event::ClipSaved(path) = e { Some(path) } else { None }), saved(|e| if let Event::AlsoSaved(path) = e { Some(path) } else { None }));
+    assert_eq!((recording.len(), clip.len(), also.len()), (1, 1, 2), "{events:?}");
+    for main in [&recording[0], &clip[0]] {
+        // The window's file has the main one's name, and says what it is.
+        let stem = main.file_stem().unwrap().to_string_lossy().into_owned();
+        let beside = main.with_file_name(format!("{stem} · Glassview stand-in.mp4"));
+        assert!(also.contains(&beside), "{} has no file of the window beside it", main.display());
+        let (one, two) = (glassview_engine::probe(main).expect("the main file cannot be read"), glassview_engine::probe(&beside).expect("the window's file cannot be read"));
+        println!("{stem}\n  main   {one:?}\n  window {two:?}");
+        assert_eq!((one.size.1, two.size), (720, (640, 360)));
+        assert_eq!((one.audio_tracks, two.audio_tracks), (1, 1), "each file carries the sound");
+        let (one_frames, two_frames) = (readable_frames(main).unwrap(), readable_frames(&beside).unwrap());
+        let (one_sound, two_sound) = (sound_length(main).unwrap(), sound_length(&beside).unwrap());
+        println!("  frames {one_frames} and {two_frames}; sound {one_sound:.2} s and {two_sound:.2} s");
+        assert!(one_frames > 30 && two_frames > 30, "the files cannot be played through");
+        // A recording of four seconds starts up to two seconds early, at the
+        // newest keyframe; a clip of three is at least three, and starts at the
+        // keyframe before.
+        let (least, most) = if *main == recording[0] { (3.5, 6.5) } else { (2.9, 5.5) };
+        for (length, sound) in [(one.length.as_secs_f64(), one_sound), (two.length.as_secs_f64(), two_sound)] {
+            assert!((least..most).contains(&length), "{stem}: {length:.2} s long, not between {least} and {most}");
+            assert!((sound - length).abs() < 0.5, "{stem}: {sound:.2} s of sound in {length:.2} s of picture");
+        }
+    }
 }

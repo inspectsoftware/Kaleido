@@ -16,6 +16,8 @@ mod hotkey;
 mod kit;
 mod library;
 mod mark;
+mod overlay;
+mod raster;
 mod settings;
 mod state;
 mod studio;
@@ -79,12 +81,17 @@ impl App {
         state.prune_thumbnails();
 
         let engine = Arc::new(Engine::start(state.settings()));
+        engine.send(Command::Stage(state.stage_mode()));
         let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), ..Default::default() };
         *shared.keys.lock().unwrap() = state.hotkeys();
         shared.auto.store(state.get("rec.auto"), Relaxed);
         *shared.auto_list.lock().unwrap() = state.programs("apps.record");
         shared.mark.store(state.get("app.mark"), Relaxed);
         shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
+        *shared.stage_programs.lock().unwrap() = state.stage_programs();
+        *shared.alerts.lock().unwrap() = state.alerts();
+        *shared.sounds.lock().unwrap() = state.sounds();
+        shared.switches.lock().unwrap().follow(&state);
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -109,6 +116,36 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
+        // Switches flipped in the overlay. The window may be hidden, so they
+        // are carried out here and not when it is next drawn.
+        let flipped = std::mem::take(&mut self.shared.switches.lock().unwrap().flipped);
+        for key in flipped {
+            let now = self.state.get(key);
+            self.state.set(key, 1 - now);
+        }
+        self.carry_out();
+    }
+
+    /// Hands changed settings to the engine and the background thread, and saves them.
+    fn carry_out(&mut self) {
+        let state = &mut self.state;
+        if std::mem::take(&mut state.changed) {
+            self.engine.send(Command::Apply(state.settings()));
+            self.engine.send(Command::Stage(state.stage_mode()));
+            *self.shared.stage_programs.lock().unwrap() = state.stage_programs();
+            self.shared.switches.lock().unwrap().follow(state);
+            *self.shared.alerts.lock().unwrap() = state.alerts();
+            *self.shared.sounds.lock().unwrap() = state.sounds();
+            self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
+            self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
+            *self.shared.keys.lock().unwrap() = state.hotkeys();
+            self.shared.auto.store(state.get("rec.auto"), Relaxed);
+            *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
+            self.shared.mark.store(state.get("app.mark"), Relaxed);
+            self.shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
+            win::start_with_windows(state.get("app.startup") == 1);
+            state.save(&self.settings_file);
+        }
     }
 
     fn frame(&mut self, ui: &mut Ui) {
@@ -117,7 +154,7 @@ impl App {
             ui.ctx().send_viewport_cmd(ViewportCommand::Visible(false));
         }
         let state = &mut self.state;
-        state.snap = self.engine.snapshot();
+        state.follow(self.engine.snapshot());
         if let Some(preview) = self.engine.preview().filter(|p| p.serial != self.shown) {
             self.shown = preview.serial;
             let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
@@ -145,6 +182,8 @@ impl App {
                     }
                 }
                 Event::RecordingSaved(_) => state.say("Recording saved", false),
+                // The main source's file says it for all of them.
+                Event::AlsoSaved(_) => {}
                 Event::ScreenshotSaved(_) => state.say("Screenshot saved", false),
                 Event::Bookmarked => state.say("Bookmark set", false),
                 Event::Failed(why) => state.say(why, true),
@@ -181,6 +220,34 @@ impl App {
                         state.scan();
                     }
                 }
+                Action::PickFile(key, media) => {
+                    let now = state.words.get(key).map(|file| PathBuf::from(file.trim()));
+                    if let Some(file) = win::pick_file(now.as_deref(), media) {
+                        state.words.insert(key, file.display().to_string());
+                        state.changed = true;
+                    }
+                }
+                Action::TryAlert(key) => {
+                    let at = state::ALERTS.iter().position(|alert| *alert == key).unwrap_or(0);
+                    match state.alerts().get(at).cloned().flatten() {
+                        Some(alert) => self.engine.send(Command::Alert(alert)),
+                        None => state.say("Pick a picture first", true),
+                    }
+                }
+                Action::TrySound(key) => {
+                    let at = state::SOUNDS.iter().position(|sound| *sound == key).unwrap_or(0);
+                    match state.sounds().get(at).cloned().flatten() {
+                        Some(sound) => {
+                            self.engine.send(Command::Sound(sound));
+                            // Silence here is what was asked for. With nothing
+                            // being encoded the engine says why instead.
+                            if !state.snap.encoder.is_empty() {
+                                state.say("Playing into the recording, not on your speakers", false);
+                            }
+                        }
+                        None => state.say("Pick a sound first", true),
+                    }
+                }
                 Action::Open(path) => win::open(&path),
                 Action::Reveal(path) => win::reveal(&path),
                 Action::Delete(path) => {
@@ -209,21 +276,10 @@ impl App {
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
             }
         }
-        if std::mem::take(&mut state.changed) {
-            self.engine.send(Command::Apply(state.settings()));
-            self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
-            self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
-            *self.shared.keys.lock().unwrap() = state.hotkeys();
-            self.shared.auto.store(state.get("rec.auto"), Relaxed);
-            *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
-            self.shared.mark.store(state.get("app.mark"), Relaxed);
-            self.shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
-            win::start_with_windows(state.get("app.startup") == 1);
-            state.save(&self.settings_file);
-        }
+        self.carry_out();
 
         // While a new hotkey is being pressed, the old ones must not fire.
-        self.shared.keys_paused.store(state.binding.is_some(), Relaxed);
+        self.shared.keys_paused.store(self.state.binding.is_some(), Relaxed);
 
         // The preview changes 30 times a second.
         ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -278,7 +334,7 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod shots {
     use super::*;
-    use glassview_engine::Snapshot;
+    use glassview_engine::{Heard, Snapshot};
 
     /// Two off-screen renders at once crash in the graphics driver (an access
     /// violation, on this PC's pair of GPUs): each render test holds this.
@@ -431,16 +487,18 @@ mod shots {
             encode_ms: 5.5,
             megabits: 21.4,
             levels: [0.32, 0.02],
-            audio_apps: vec![("starfall".into(), None), ("chrome".into(), None), ("discord".into(), Some(0)), ("spotify".into(), Some(1))],
+            audio_apps: vec![("Starfall".into(), Heard::Track(2)), ("chrome".into(), Heard::Mix), ("Discord".into(), Heard::Track(3)), ("Spotify".into(), Heard::LeftOut)],
             encoded_fps: 59.9,
             fps_history: (0..120).map(|i| 60.0 - if i > 96 { 1.5 * ((i * 7 % 5) as f32 / 4.0) } else { 0.0 }).collect(),
             dropped: 0,
+            protected: Some("Opera".into()),
             // Whatever the engine reports beyond this is left at its default.
             ..Default::default()
         };
-        // Show the page with the most on it: audio, with separate tracks.
+        // Show the page with the most on it: audio, with a track per program and one left out.
         state.tab = 2;
-        state.set("audio.tracks", 1);
+        state.set("audio.tracks", 2);
+        state.words.insert("apps.leave", "spotify".into());
         let mut step = 0;
         let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
             step += 1;
@@ -460,6 +518,54 @@ mod shots {
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("studio.png")).unwrap();
     }
+    /// The Video page with two sources recorded beside the main one, one of
+    /// which the graphics card gave no encoder, to `target/shots/video.png`.
+    #[test]
+    fn render_video_page() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
+        state.sources = vec![
+            glassview_engine::Source { name: "Display 1 · 2560×1440".into(), width: 2560, height: 1440, refresh: 165, target: Target::Display(0) },
+            glassview_engine::Source { name: "Display 2 · 2560×1440".into(), width: 2560, height: 1440, refresh: 60, target: Target::Display(1) },
+            glassview_engine::Source { name: "#general | Friends - Discord".into(), width: 1600, height: 900, refresh: 165, target: Target::Window(9) },
+        ];
+        state.set_extra(0, Some(Target::Display(1)));
+        state.set_extra(1, Some(Target::Window(9)));
+        state.snap = Snapshot {
+            source: "Display 1 · 2560×1440".into(),
+            input: (2560, 1440),
+            refresh: 165,
+            output: (2560, 1440),
+            fps: 165,
+            encoder: "NVIDIA H.264 Encoder MFT".into(),
+            replay: Some((Duration::from_secs(120), 900 << 20)),
+            encoded_fps: 164.8,
+            extras: vec![
+                glassview_engine::SourceState { name: "Display 2 · 2560×1440".into(), output: (2560, 1440), fps: 60, encoded_fps: 59.9, encoder: "NVIDIA H.264 Encoder MFT".into(), recording: false, replay: Some((Duration::from_secs(118), 400 << 20)), problem: None },
+                glassview_engine::SourceState { name: "#general | Friends - Discord".into(), output: (1600, 900), fps: 60, problem: Some("The graphics card gave it no encoder (The hardware is busy): it may run only so many at once. Asked again every 10 seconds".into()), ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        state.tab = 0;
+        let mut step = 0;
+        // Tall, so that the extra sources, under the main source's own settings, show without scrolling.
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 1640.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            if state.preview.is_none() {
+                let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
+                state.preview = Some(ui.ctx().load_texture("preview", ColorImage::new([320, 180], pixels.collect()), TextureOptions::LINEAR));
+            }
+            draw(ui, &mut state);
+        });
+        harness.run_steps(4);
+        harness.render().unwrap().save(out.join("video.png")).unwrap();
+    }
+
     /// The library, off screen, to `target/shots/library.png`, from made-up files.
     #[test]
     fn render_library() {
@@ -512,6 +618,53 @@ mod shots {
         });
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("library.png")).unwrap();
+    }
+
+    /// The overlay, off screen, to `target/shots/overlay.png`. The same panel is
+    /// also painted on the CPU, as the overlay's window paints it, to
+    /// `overlay-cpu.png`: the two must look the same.
+    #[test]
+    fn render_overlay() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let view = overlay::sample();
+        let mut step = 0;
+        let mut harness = egui_kittest::Harness::builder().with_size(overlay::SIZE).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            overlay::draw(ui, &view);
+        });
+        harness.run_steps(4);
+        let gpu = harness.render().unwrap();
+        gpu.save(out.join("overlay.png")).unwrap();
+        drop(harness);
+
+        let painted = overlay::Painter::new().paint(&view, Vec::new(), 1.5);
+        let cpu = image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied()));
+        cpu.save(out.join("overlay-cpu.png")).unwrap();
+        // And with nothing running, to `overlay-idle.png`.
+        let idle = overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, pinned: None, problem: Some("A protected screen is showing".into()), ..view.clone() };
+        let painted_idle = overlay::Painter::new().paint(&idle, Vec::new(), 1.5);
+        image::RgbaImage::from_fn(painted_idle.width as u32, painted_idle.height as u32, |x, y| image::Rgba(painted_idle.pixels[y as usize * painted_idle.width + x as usize].to_srgba_unmultiplied())).save(out.join("overlay-idle.png")).unwrap();
+        assert_eq!(gpu.dimensions(), cpu.dimensions());
+        // Inside the rounded corners, colour by colour: the two may part only
+        // where edges are smoothed.
+        let (wide, high) = cpu.dimensions();
+        let (mut total, mut far) = (0u64, 0u64);
+        for y in 16..high - 16 {
+            for x in 16..wide - 16 {
+                let (a, b) = (gpu.get_pixel(x, y), cpu.get_pixel(x, y));
+                let off = (0..3).map(|i| a[i].abs_diff(b[i]) as u64).max().unwrap();
+                total += off;
+                far += (off > 48) as u64;
+            }
+        }
+        let count = ((wide - 32) * (high - 32)) as u64;
+        println!("CPU against GPU: {:.2} apart on average, {far} of {count} pixels far apart", total as f64 / count as f64);
+        assert!(total as f64 / (count as f64) < 2.0 && far * 200 < count, "the CPU painting does not match the GPU's");
     }
 
     /// The library with real files, read by the real reader thread: the ones the

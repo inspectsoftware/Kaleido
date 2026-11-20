@@ -108,6 +108,37 @@ pub fn program_path(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// The window in front and its program file's name without ".exe", in small
+/// letters. Not when that is Glassview's own.
+pub(crate) fn front_window() -> Option<(isize, String)> {
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if window.is_invalid() || pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        let program = program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase();
+        Some((window.0 as isize, program))
+    }
+}
+
+/// The open window of a program, by its file name or the start of it, in
+/// small letters: the one nearest the front, if it has several.
+pub(crate) fn window_of(name: &str) -> Option<(isize, String)> {
+    windows().into_iter().find_map(|(handle, ..)| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid)) };
+        let program = program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase();
+        program.starts_with(name).then_some((handle, program))
+    })
+}
+
+/// Whether a window is still there.
+pub(crate) fn is_window(handle: isize) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(handle as _))).as_bool() }
+}
+
 /// The program in front, unless that is the desktop itself or Glassview.
 pub fn foreground() -> Option<Foreground> {
     foreground_area().map(|(front, _)| front)
@@ -138,6 +169,140 @@ pub(crate) fn foreground_area() -> Option<(Foreground, RECT)> {
         let fullscreen = whole.right > whole.left && area.left <= whole.left && area.top <= whole.top && area.right >= whole.right && area.bottom >= whole.bottom;
         let name = product_name(&path).unwrap_or(stem.clone());
         Some((Foreground { name: file_name(&name), program: stem.to_lowercase(), pid, fullscreen }, area))
+    }
+}
+
+/// Programs that play protected video, by their program file's name in small
+/// letters, with the name their users know them by. A store app's window
+/// belongs to "applicationframehost": its title is its name.
+const PLAYERS: [(&str, &str); 11] = [
+    ("chrome", "Chrome"),
+    ("msedge", "Edge"),
+    ("firefox", "Firefox"),
+    ("opera", "Opera"),
+    ("brave", "Brave"),
+    ("vivaldi", "Vivaldi"),
+    ("spotify", "Spotify"),
+    ("netflix", "Netflix"),
+    ("wmplayer", "Windows Media Player"),
+    ("microsoft.media.player", "Media Player"),
+    ("applicationframehost", ""),
+];
+
+/// A window that may be showing protected video.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Showing {
+    /// Its program file's name without ".exe", in small letters.
+    pub program: String,
+    /// The program's own name, where it has been read.
+    pub name: String,
+    pub title: String,
+}
+
+impl Showing {
+    /// What to call it if it plays protected video: `None` if it is not known to.
+    fn player(&self) -> Option<String> {
+        let (_, known) = PLAYERS.iter().find(|(program, _)| *program == self.program)?;
+        Some(if known.is_empty() { self.title.clone() } else { known.to_string() }).filter(|name| !name.is_empty())
+    }
+}
+
+/// Which program is most likely showing the protected video Windows blacked out,
+/// from the program in front and the windows on screen, topmost first. A browser
+/// or player in front is the best guess; then the topmost one on screen; then
+/// whatever is in front. `None` when nothing can be told.
+pub(crate) fn protected_by(front: Option<&Showing>, open: &[Showing]) -> Option<String> {
+    front
+        .and_then(Showing::player)
+        .or_else(|| open.iter().find_map(Showing::player))
+        .or_else(|| front.map(|front| if front.name.is_empty() { front.program.clone() } else { front.name.clone() }).filter(|name| !name.is_empty()))
+}
+
+/// Whether a window on screen keeps itself out of capture (Glassview's own mark
+/// and overlay, a password manager, some chat apps). Desktop Duplication blacks
+/// such a window out and reports it exactly as it reports protected video.
+fn kept_out_of_capture_on_screen() -> bool {
+    unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
+        unsafe {
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, &mut cloaked as *mut _ as _, 4);
+            let mut affinity = 0u32;
+            let shown = IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && cloaked == 0;
+            if shown && windows::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(window, &mut affinity).is_ok() && affinity != 0 {
+                *(found.0 as *mut bool) = true;
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    let mut found = false;
+    unsafe {
+        let _ = EnumWindows(Some(look), LPARAM(&mut found as *mut _ as isize));
+    }
+    found
+}
+
+/// Asks Windows which program is most likely showing protected video. `Err`
+/// when a window kept out of capture explains the blacking out instead.
+fn look_for_protected() -> std::result::Result<Option<String>, ()> {
+    if kept_out_of_capture_on_screen() {
+        return Err(());
+    }
+    Ok(look_for_protected_video())
+}
+
+fn look_for_protected_video() -> Option<String> {
+    let program = |handle: isize| unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid));
+        program_path(pid).and_then(|path| Some(path.file_stem()?.to_string_lossy().to_lowercase()))
+    };
+    let front = foreground().map(|front| {
+        let handle = unsafe { GetForegroundWindow() }.0 as isize;
+        Showing { program: front.program, name: front.name, title: window_title(handle) }
+    });
+    let open: Vec<Showing> = windows().into_iter().filter_map(|(handle, title, ..)| Some(Showing { program: program(handle)?, name: String::new(), title })).collect();
+    protected_by(front.as_ref(), &open)
+}
+
+/// Follows protected video being blacked out, and names the program showing it.
+#[derive(Default)]
+pub(crate) struct Masker {
+    name: Option<String>,
+    /// The blacking out is a window kept out of capture, not protected video.
+    explained: bool,
+    asked: Option<std::sync::mpsc::Receiver<std::result::Result<Option<String>, ()>>>,
+}
+
+impl Masker {
+    /// While `masked`: the program showing the protected video, "" if it cannot
+    /// be told, `None` until the lookup is done. The lookup asks about every
+    /// window on screen, which a capture thread at 240 fps has no time for, so
+    /// it runs on a thread of its own, once each time the masking starts.
+    pub fn follow(&mut self, masked: bool) -> Option<String> {
+        if !masked {
+            *self = Self::default();
+            return None;
+        }
+        if self.explained {
+            return None;
+        }
+        if self.name.is_none() {
+            match &self.asked {
+                None => {
+                    let (answer, asked) = std::sync::mpsc::channel();
+                    self.asked = Some(asked);
+                    let _ = std::thread::Builder::new().name("glassview-protected".into()).spawn(move || answer.send(look_for_protected()));
+                }
+                Some(asked) => match asked.try_recv() {
+                    Ok(Ok(name)) => self.name = Some(name.unwrap_or_default()),
+                    Ok(Err(())) => self.explained = true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => self.name = Some(String::new()),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                },
+            }
+        }
+        self.name.clone()
     }
 }
 
@@ -256,6 +421,41 @@ mod tests {
         super::keep_marks(&folder, film, &[25_000_000, 615_000_000]);
         assert_eq!(super::marks(&folder, film), [std::time::Duration::from_millis(2500), std::time::Duration::from_millis(61_500)]);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn protected_video_is_put_down_to_the_likeliest_program() {
+        use super::{Showing, protected_by};
+        let window = |program: &str, name: &str, title: &str| Showing { program: program.into(), name: name.into(), title: title.into() };
+        let opera = window("opera", "Opera Internet Browser", "Netflix - Opera");
+        let discord = window("discord", "Discord", "Discord");
+        let game = window("cs2", "Counter-Strike 2", "Counter-Strike 2");
+        assert_eq!(protected_by(Some(&opera), &[]).as_deref(), Some("Opera"), "a browser in front, by its short name");
+        assert_eq!(protected_by(Some(&discord), &[discord.clone(), opera.clone()]).as_deref(), Some("Opera"), "a browser on screen beats a chat in front");
+        let chrome = window("chrome", "", "Spotify - Google Chrome");
+        assert_eq!(protected_by(None, &[chrome, opera.clone()]).as_deref(), Some("Chrome"), "the topmost browser on screen");
+        assert_eq!(protected_by(Some(&game), &[game.clone()]).as_deref(), Some("Counter-Strike 2"), "with no browser or player, the program in front");
+        let store = window("applicationframehost", "", "Netflix");
+        assert_eq!(protected_by(Some(&store), &[]).as_deref(), Some("Netflix"), "a store app by its window's title");
+        assert_eq!(protected_by(None, &[game]), None, "nothing to go by");
+        assert_eq!(protected_by(Some(&window("unknown", "", "")), &[]).as_deref(), Some("unknown"), "a program without a name, by its file");
+    }
+
+    #[test]
+    fn the_name_is_looked_up_once_each_time_the_masking_starts() {
+        let mut masker = super::Masker::default();
+        assert_eq!(masker.follow(false), None);
+        let patience = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let named = loop {
+            if let Some(name) = masker.follow(true) {
+                break name;
+            }
+            assert!(std::time::Instant::now() < patience, "the lookup never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(masker.follow(true), Some(named), "the name stays while the masking lasts");
+        assert_eq!(masker.follow(false), None, "and goes with it");
+        assert!(masker.asked.is_none() && masker.name.is_none(), "the next masking looks again");
     }
 
     #[test]

@@ -18,6 +18,12 @@ pub enum Action {
     /// Of the whole display, or of just the window in front.
     Screenshot { window: bool },
     PickFolder,
+    /// Pick the picture or the sound for an alert, by its setting's key.
+    PickFile(&'static str, settings::Media),
+    /// Show an alert's picture in the video now, by its setting's key.
+    TryAlert(&'static str),
+    /// Play an alert's sound into the video now, by its setting's key.
+    TrySound(&'static str),
     /// Open a file with its usual program, or a folder in Explorer.
     Open(PathBuf),
     /// Show a file in its folder.
@@ -60,6 +66,18 @@ pub struct Pick {
     /// What is marked so far: left, top, width and height in the display's pixels.
     pub part: Option<[u32; 4]>,
 }
+
+/// A source recorded beside the main one, as picked on the Video page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Extra {
+    pub target: Target,
+    /// Its video's height and frame rate, as places in `SIZES` and `RATES`.
+    pub size: usize,
+    pub rate: usize,
+}
+
+/// How many sources can be recorded beside the main one.
+pub const EXTRAS: usize = 2;
 
 /// A video open in the trim view. Times are seconds into the video.
 pub struct Trim {
@@ -153,6 +171,8 @@ pub struct State {
     pub values: HashMap<&'static str, usize>,
     /// The one being captured.
     pub target: Target,
+    /// The sources recorded beside it, each to files of its own.
+    pub extras: [Option<Extra>; EXTRAS],
     /// The user is marking out a part of a display to capture.
     pub pick: Option<Pick>,
     pub folder: PathBuf,
@@ -160,7 +180,8 @@ pub struct State {
     pub knob: [f32; 2],
     /// Lists of programs, each as the user types it, with commas between:
     /// `apps.voice` and `apps.music` (whose sound goes on the voice chat and
-    /// music tracks) and `apps.record` (recorded by themselves).
+    /// music tracks), `apps.leave` (recorded nowhere) and `apps.record`
+    /// (recorded by themselves).
     pub words: HashMap<&'static str, String>,
     /// Each hotkey as its text, such as "Alt + F10", by its setting's key.
     pub keys: HashMap<&'static str, String>,
@@ -210,13 +231,14 @@ impl State {
             codecs: vec![Codec::H264],
             values: settings::items().map(|i| (i.key, i.default)).collect(),
             target: Target::Display(0),
+            extras: [None; EXTRAS],
             pick: None,
             folder,
             knob: [0.0; 2].map(|_| knob_for(1.0)),
             words: settings::items()
                 .filter_map(|item| match item.ctl {
                     settings::Ctl::Words(default) => Some((item.key, default.to_owned())),
-                    settings::Ctl::Text(_) | settings::Ctl::Secret(_) => Some((item.key, String::new())),
+                    settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File(_) => Some((item.key, String::new())),
                     _ => None,
                 })
                 .collect(),
@@ -292,6 +314,67 @@ impl State {
             self.target = Target::Display(0);
             self.changed = true;
         }
+        // An extra display that has been unplugged is dropped; a window stays, as above.
+        for slot in &mut self.extras {
+            if slot.is_some_and(|also| matches!(also.target, Target::Display(_)) && !self.sources.iter().any(|source| source.target == also.target)) && !self.sources.is_empty() {
+                *slot = None;
+                self.changed = true;
+            }
+        }
+    }
+
+    /// What can be recorded beside the main source in a slot: the displays and
+    /// the open windows, but not the main source, nor the display a part of
+    /// which it is, nor what the other slot has.
+    pub fn extra_choices(&self, slot: usize) -> Vec<Source> {
+        let main = match self.target {
+            Target::Region(display, _) => Target::Display(display),
+            target => target,
+        };
+        let other = |target: Target| self.extras.iter().enumerate().any(|(at, also)| at != slot && also.is_some_and(|also| also.target == target));
+        self.sources.iter().filter(|source| !matches!(source.target, Target::Region(..)) && source.target != main && !other(source.target)).cloned().collect()
+    }
+
+    /// The sizes and frame rates offered for the source in a slot, as places in
+    /// `SIZES` and `RATES`: sizes below its own, and rates up to its display's
+    /// own. Unlike the main source's, no rate above that: it would only repeat
+    /// pictures, and spend an encoder the card shares between the sources.
+    pub fn extra_offered(&self, slot: usize) -> (Vec<usize>, Vec<usize>) {
+        let source = self.extras[slot].and_then(|also| self.sources.iter().find(|source| source.target == also.target));
+        let sizes = (0..SIZES.len()).filter(|&i| source.is_none_or(|source| SIZES[i].is_none_or(|height| height < source.height))).collect();
+        let rates = (0..RATES.len()).filter(|&i| source.is_none_or(|source| RATES[i] <= source.refresh.max(30))).collect();
+        (sizes, rates)
+    }
+
+    /// The sources to record beside the main one, as the engine takes them,
+    /// with the slot each is in.
+    pub fn extra_sources(&self) -> Vec<(usize, glassview_engine::ExtraSource)> {
+        let nearest = |offered: &[usize], value: usize| offered.iter().copied().filter(|&i| i <= value).next_back().or(offered.first().copied()).unwrap_or(0);
+        // One that has since become the main source waits in its slot until it is not.
+        let main = match self.target {
+            Target::Region(display, _) => Target::Display(display),
+            target => target,
+        };
+        (0..EXTRAS)
+            .filter_map(|slot| {
+                let also = self.extras[slot].filter(|also| also.target != main)?;
+                let (sizes, rates) = self.extra_offered(slot);
+                Some((slot, glassview_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)] }))
+            })
+            .collect()
+    }
+
+    /// What the engine says of the source in a slot, once it has said anything.
+    pub fn extra_state(&self, slot: usize) -> Option<&glassview_engine::SourceState> {
+        let at = self.extra_sources().iter().position(|(of, _)| *of == slot)?;
+        self.snap.extras.get(at)
+    }
+
+    /// Puts a source in a slot, or with `None` empties it. A new one is
+    /// recorded at its own size and 60 fps, or its display's rate if lower.
+    pub fn set_extra(&mut self, slot: usize, target: Option<Target>) {
+        self.extras[slot] = target.map(|target| Extra { target, size: 0, rate: 2 });
+        self.changed = true;
     }
 
     /// A setting's value, moved to the nearest offered choice at or below it when
@@ -306,6 +389,18 @@ impl State {
 
     pub fn say(&mut self, text: impl Into<String>, bad: bool) {
         self.toast = Some((text.into(), self.t, bad));
+    }
+
+    /// Takes the engine's newest state, and says what has just begun that the
+    /// user should know: once when it starts, not on every frame.
+    pub fn follow(&mut self, snap: Snapshot) {
+        if let (None, Some(by)) = (&self.snap.protected, &snap.protected) {
+            // Said because a black patch in a clip would otherwise look like
+            // Glassview's fault, and so it is clear nothing has stopped.
+            let words = format!("{} is black in the recording. Recording and replay go on", protected_video(by));
+            self.say(words, true);
+        }
+        self.snap = snap;
     }
 
     /// One of the lists of programs, tidied: names in small letters, without ".exe".
@@ -326,11 +421,12 @@ impl State {
     }
 
     /// The hotkeys in the order of what they set off (clip, record, screenshot,
-    /// pause, screenshot of the window in front, bookmark): each as its text, and
-    /// as Windows needs it.
+    /// pause, screenshot of the window in front, bookmark, the output window's
+    /// five, the overlay, the four alert pictures, the four alert sounds): each
+    /// as its text, and as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -351,6 +447,37 @@ impl State {
         Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
     }
 
+    /// The four alert pictures, as the engine takes them; `None` where no file is picked.
+    pub fn alerts(&self) -> Vec<Option<glassview_engine::Alert>> {
+        use glassview_engine::{Alert, Place};
+        let seconds = [3.0, 5.0, 10.0][self.get("alert.time")];
+        let place = [Place::Middle, Place::TopLeft, Place::TopRight, Place::BottomLeft, Place::BottomRight][self.get("alert.place")];
+        let size = [0.2, 0.34, 0.6][self.get("alert.size")];
+        ALERTS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| Alert { file: PathBuf::from(file), seconds, place, size })).to_vec()
+    }
+
+    /// The four alert sounds, as the engine takes them; `None` where no file is picked.
+    pub fn sounds(&self) -> Vec<Option<glassview_engine::Sound>> {
+        let volume = [0.25, 0.5, 0.75, 1.0][self.get("sound.volume")];
+        SOUNDS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| glassview_engine::Sound { file: PathBuf::from(file), volume })).to_vec()
+    }
+
+    /// The programs the output window's hotkeys pick, in order. An empty field
+    /// picks nothing.
+    pub fn stage_programs(&self) -> Vec<String> {
+        ["stage.p1", "stage.p2", "stage.p3", "stage.p4"].map(|key| programs(self.words.get(key).map_or("", String::as_str)).into_iter().next().unwrap_or_default()).to_vec()
+    }
+
+    /// What the output window for Discord shows, if it is on.
+    pub fn stage_mode(&self) -> glassview_engine::StageMode {
+        use glassview_engine::StageMode;
+        match (self.get("stage.on"), self.get("stage.show")) {
+            (0, _) => StageMode::Off,
+            (_, 0) => StageMode::Recorded,
+            _ => StageMode::Programs(self.programs("apps.stage")),
+        }
+    }
+
     /// What the engine should be doing, from what the user has set.
     pub fn settings(&self) -> Settings {
         Settings {
@@ -368,8 +495,10 @@ impl State {
             library_data: self.thumbs.clone(),
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
-            separate_audio: self.get("audio.tracks") == 1,
+            separate_audio: self.get("audio.tracks") != 0,
             app_tracks: vec![AppTrack { name: "Voice chat".into(), apps: self.programs("apps.voice") }, AppTrack { name: "Music".into(), apps: self.programs("apps.music") }],
+            program_tracks: if self.get("audio.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
+            left_out: self.programs("apps.leave"),
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
             voice: Voice {
@@ -385,6 +514,8 @@ impl State {
                 },
             },
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            resize: [glassview_engine::Resize::Fit, glassview_engine::Resize::Stretch, glassview_engine::Resize::NewFile][self.get("video.resize")],
+            extra_sources: self.extra_sources().into_iter().map(|(_, source)| source).collect(),
         }
     }
 
@@ -590,6 +721,12 @@ impl State {
             Target::Region(display, [left, top, width, height]) => lines.push(format!("source=part:{display}:{left},{top},{width},{height}")),
             Target::Window(_) => {}
         }
+        // The same for the sources recorded beside it: a display, its size and its rate.
+        for (slot, also) in self.extras.iter().enumerate() {
+            if let Some(Extra { target: Target::Display(display), size, rate }) = also {
+                lines.push(format!("also{}={display}:{size}:{rate}", slot + 1));
+            }
+        }
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
@@ -618,6 +755,13 @@ impl State {
                         None => Target::Display(value.parse().unwrap_or(0)),
                     };
                 }
+                "also1" | "also2" => {
+                    let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
+                    let slot = if key == "also1" { 0 } else { 1 };
+                    if let [display, size, rate] = numbers[..] {
+                        self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1) });
+                    }
+                }
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
@@ -634,7 +778,7 @@ impl State {
                     match (known.map(|item| (item.key, &item.ctl)), value.parse::<usize>()) {
                         // The list Glassview itself wrote before 0.15 gives way to today's, which knows more programs.
                         (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
-                        (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_))), _) => drop(self.words.insert(key, value.to_owned())),
+                        (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File(_))), _) => drop(self.words.insert(key, value.to_owned())),
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
                         (Some((key, settings::Ctl::Key(_))), _) => {
                             if crate::hotkey::parse(value).is_some() {
@@ -650,6 +794,10 @@ impl State {
     }
 }
 
+/// How many tracks "Per program" keeps for programs: a game, voice chat, music
+/// and one more. A free one is written all the same, as silence.
+pub const PROGRAM_TRACKS: usize = 4;
+
 /// What the video settings' choices stand for, in the order the window lists them.
 const RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
 const SIZES: [Option<u32>; 5] = [None, Some(2160), Some(1440), Some(1080), Some(720)];
@@ -661,6 +809,11 @@ const TALK_KEYS: [u32; 7] = [0x05, 0x06, 0xA3, 0xA5, 0x14, 0x56, 0xC0];
 
 
 /// A comma-separated list of program names, tidied.
+/// The settings that hold the four alert pictures, in the order of their hotkeys.
+pub const ALERTS: [&str; 4] = ["alert.p1", "alert.p2", "alert.p3", "alert.p4"];
+/// The settings that hold the four alert sounds, in the order of their hotkeys.
+pub const SOUNDS: [&str; 4] = ["sound.p1", "sound.p2", "sound.p3", "sound.p4"];
+
 fn programs(list: &str) -> Vec<String> {
     list.split(',').map(|name| name.trim().trim_end_matches(".exe").to_lowercase()).filter(|name| !name.is_empty()).collect()
 }
@@ -690,9 +843,32 @@ fn knob_for(gain: f32) -> f32 {
     (20.0 * gain.log10() + 30.0) / 36.0
 }
 
+/// "Protected video in Opera", or without a name when none could be told.
+pub fn protected_video(by: &str) -> String {
+    if by.is_empty() { "Protected video".to_owned() } else { format!("Protected video in {by}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_video_is_told_once_when_it_starts() {
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        let masked = |by: Option<&str>| Snapshot { protected: by.map(str::to_owned), ..Default::default() };
+        state.follow(masked(None));
+        assert!(state.toast.is_none());
+        state.follow(masked(Some("Opera")));
+        let (text, _, bad) = state.toast.clone().expect("nothing was said");
+        assert_eq!(text, "Protected video in Opera is black in the recording. Recording and replay go on");
+        assert!(bad, "it stays up as long as bad news does");
+        state.toast = None;
+        state.follow(masked(Some("Opera")));
+        assert!(state.toast.is_none(), "not said again while it lasts");
+        state.follow(masked(None));
+        state.follow(masked(Some("")));
+        assert_eq!(state.toast.as_ref().map(|(text, ..)| text.as_str()), Some("Protected video is black in the recording. Recording and replay go on"), "said again when it comes back");
+    }
 
     #[test]
     fn settings_survive_a_save_and_a_load() {
@@ -703,6 +879,8 @@ mod tests {
         state.knob = [0.25, 0.5];
         state.target = Target::Display(1);
         state.words.insert("apps.music", "Spotify.exe, VLC ".into());
+        state.words.insert("apps.leave", " Spotify, ".into());
+        state.set("audio.tracks", 2);
         state.keys.insert("key.clip", "Ctrl + Shift + F10".into());
         state.favor(Path::new("C:\\Clips\\Best = ever.mp4"));
         state.tags.insert(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".into());
@@ -728,6 +906,14 @@ mod tests {
         assert_eq!(loaded.favorites, state.favorites);
         assert_eq!(loaded.tags, HashMap::from([(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".to_owned())]), "empty tags are not kept");
         assert_eq!(loaded.settings().app_tracks[1].apps, ["spotify", "vlc"]);
+        assert_eq!(loaded.settings().left_out, ["spotify"]);
+        assert!(loaded.settings().separate_audio && loaded.settings().program_tracks == PROGRAM_TRACKS);
+        // The two older choices are as they were.
+        loaded.set("audio.tracks", 1);
+        assert!(loaded.settings().separate_audio && loaded.settings().program_tracks == 0);
+        loaded.set("audio.tracks", 0);
+        assert!(!loaded.settings().separate_audio && loaded.settings().program_tracks == 0);
+        assert_eq!(loaded.settings().left_out, ["spotify"], "left out whatever the tracks");
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
         assert_eq!(loaded.hotkeys()[1].0, "Alt + F9", "a hotkey that was not changed keeps its default");
         // No stream key, no stream. With one: the service's own address, or the user's.
@@ -737,6 +923,22 @@ mod tests {
         loaded.set("stream.to", 2);
         loaded.words.insert("stream.url", "rtmp://10.0.0.2/live".into());
         assert_eq!(loaded.stream_to().unwrap().url, "rtmp://10.0.0.2/live");
+    }
+
+    #[test]
+    fn alert_sounds_go_to_the_engine_with_their_volume_and_have_hotkeys_17_to_20() {
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        assert_eq!(state.sounds(), [None, None, None, None]);
+        state.words.insert("sound.p2", " C:\\Sounds\\horn.mp3 ".into());
+        state.set("sound.volume", 1);
+        assert_eq!(state.sounds()[1], Some(glassview_engine::Sound { file: PathBuf::from("C:\\Sounds\\horn.mp3"), volume: 0.5 }));
+        // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
+        let keys = state.hotkeys();
+        assert_eq!(keys.len(), 20);
+        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Shift + 5", "Ctrl + Shift + 6", "Ctrl + Shift + 7", "Ctrl + Shift + 8"]);
+        assert!(keys.iter().all(|(_, key)| key.is_some()));
+        let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
+        assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");
     }
 
     #[test]
@@ -922,6 +1124,54 @@ mod tests {
         next.load(&file.with_extension("bad"));
         assert_eq!(next.target, Target::Display(0), "a part that cannot be read falls back to the display");
         let _ = (std::fs::remove_file(&file), std::fs::remove_file(file.with_extension("bad")));
+    }
+
+    #[test]
+    fn extra_sources_are_offered_what_they_can_do_and_kept() {
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.sources = vec![
+            Source { name: "Display 1 · 2560×1440".into(), width: 2560, height: 1440, refresh: 165, target: Target::Display(0) },
+            Source { name: "Display 2 · 1920×1080".into(), width: 1920, height: 1080, refresh: 60, target: Target::Display(1) },
+            Source { name: "Discord".into(), width: 1280, height: 720, refresh: 165, target: Target::Window(7) },
+        ];
+        // Not the main source, nor what the other slot has.
+        let names = |state: &State, slot| state.extra_choices(slot).into_iter().map(|source| source.name).collect::<Vec<_>>();
+        assert_eq!(names(&state, 0), ["Display 2 · 1920×1080", "Discord"]);
+        state.set_extra(0, Some(Target::Display(1)));
+        state.set_extra(1, Some(Target::Window(7)));
+        assert_eq!(names(&state, 1), ["Discord"]);
+        // A 60 Hz display is offered no rate above 60; sizes below its own.
+        let (sizes, rates) = state.extra_offered(0);
+        assert_eq!((sizes, rates), (vec![0, 4], vec![0, 1, 2]));
+        state.extras[0] = Some(Extra { rate: 7, size: 2, ..state.extras[0].unwrap() });
+        let extra = state.settings().extra_sources;
+        assert_eq!(extra.len(), 2);
+        assert_eq!((extra[0].fps, extra[0].height), (60, None), "a saved 240 fps and 1440p fall back to what the display can do");
+        assert_eq!((extra[1].target, extra[1].fps), (Target::Window(7), 60));
+
+        // What the engine says of each slot follows the slots.
+        state.snap.extras = vec![Default::default(), glassview_engine::SourceState { name: "Discord".into(), ..Default::default() }];
+        assert_eq!(state.extra_state(1).map(|extra| extra.name.as_str()), Some("Discord"));
+
+        // A display is kept for the next run, a window is not.
+        let file = std::env::temp_dir().join(format!("glassview-settings-extras-{}.txt", std::process::id()));
+        state.save(&file);
+        let mut next = State::new(PathBuf::from("C:\\Clips"));
+        next.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(next.extras, [state.extras[0], None]);
+
+        // One that has become the main source is not recorded twice, nor a display a part of which is the main source.
+        state.target = Target::Window(7);
+        assert_eq!(state.settings().extra_sources.iter().map(|extra| extra.target).collect::<Vec<_>>(), [Target::Display(1)]);
+        assert_eq!(state.extra_state(0).map(|extra| extra.name.as_str()), Some(""), "the first the engine reports is now slot 0's");
+        state.target = Target::Region(1, [0, 0, 640, 360]);
+        assert_eq!(state.settings().extra_sources.iter().map(|extra| extra.target).collect::<Vec<_>>(), [Target::Window(7)]);
+        // An unplugged display leaves its slot; a closed window stays.
+        state.target = Target::Display(0);
+        state.sources.truncate(1);
+        state.settle_source();
+        assert_eq!(state.extras, [None, Some(Extra { target: Target::Window(7), size: 0, rate: 2 })]);
     }
 
     #[test]

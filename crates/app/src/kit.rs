@@ -317,9 +317,19 @@ pub fn dropdown(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) ->
     picked
 }
 pub fn tabs(ui: &Ui, r: Rect, salt: impl Salt, names: &[&str], sel: usize) -> Option<usize> {
-    let (w, mut hit) = (r.width() / names.len() as f32, None);
+    // Each tab as wide as its name, the room left over shared out; with too
+    // many names for the row, the type gets smaller before any is cut.
+    let mut size = 14.0;
+    let widths = |size: f32| names.iter().map(|n| text_w(ui, n, f(size))).collect::<Vec<f32>>();
+    while size > 11.0 && widths(size).iter().sum::<f32>() + 16.0 * names.len() as f32 > r.width() {
+        size -= 0.5;
+    }
+    let texts = widths(size);
+    let spare = ((r.width() - texts.iter().sum::<f32>()) / names.len() as f32).max(0.0);
+    let (mut x, mut hit) = (r.left(), None);
     for (i, n) in names.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(r.left() + w * i as f32, r.top()), vec2(w, r.height()));
+        let cell = Rect::from_min_size(pos2(x, r.top()), vec2(texts[i] + spare, r.height()));
+        x += texts[i] + spare;
         let resp = ui.interact(cell, ui.scope_id().with((salt, i)), Sense::click());
         if resp.clicked() {
             hit = Some(i);
@@ -328,7 +338,7 @@ pub fn tabs(ui: &Ui, r: Rect, salt: impl Salt, names: &[&str], sel: usize) -> Op
             ui.painter().rect_filled(cell.shrink2(vec2(1.5, 0.0)), R, RAISED);
         }
         let fg = if i == sel || resp.hovered() { TEXT } else { DIM };
-        ui.painter().text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, n, f(14.0), fg);
+        ui.painter().text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, n, f(size), fg);
     }
     hit
 }

@@ -7,6 +7,8 @@
 //! - Changing the source, size, frame rate, quality or audio bit rate while a
 //!   recording runs takes effect when that recording stops.
 //! - Dropping the [`Engine`] finishes the open recording before it returns.
+//! - Protected video (DRM) is black where Windows blacks it out, and
+//!   [`Snapshot::protected`] says so; nothing else stops or starts again.
 //! - When Windows takes the desktop away for a moment, everything keeps running
 //!   on the last picture. When capture has to start again (the display changed
 //!   its size), a running recording is completed and goes on in a new file.
@@ -15,11 +17,17 @@
 //!   a build using every core does not cost frames.
 //! - Frames stay on the GPU from capture to encoder. Video is encoded once: the
 //!   recording and the replay buffer get the same packets.
+//! - Sources in [`Settings::extra_sources`] are recorded beside the main one,
+//!   each with its own capture, encoder and replay buffer, each to files of its
+//!   own that carry the main source's sound. A recording or a clip makes a file
+//!   for every source.
+mod alert;
 mod audio;
 mod capture;
 mod convert;
 mod desktop;
 mod encode;
+mod extra;
 mod fmp4;
 mod gif;
 mod mux;
@@ -29,16 +37,25 @@ mod probe;
 mod reader;
 pub mod replay;
 mod rtmp;
+mod sound;
+mod stage;
 mod voice;
 
-pub use audio::{AppTrack, MICROPHONE, SYSTEM};
+pub use alert::{Alert, Place};
+pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, codecs};
+#[doc(hidden)]
+pub use encode::limit_encoders;
 pub use gif::gif;
 pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};
+pub use sound::Sound;
+#[doc(hidden)]
+pub use sound::decode_track as decode_sound;
+pub use stage::{StageMode, TITLE as STAGE_TITLE};
 pub use voice::Voice;
 
 use std::{
@@ -81,6 +98,21 @@ pub fn sources() -> Vec<Source> {
     let displays = displays.iter().enumerate().map(|(i, d)| Source { name: d.name.clone(), width: d.width, height: d.height, refresh: d.refresh, target: Target::Display(i) });
     let windows = desktop::windows().into_iter().map(|(handle, name, width, height)| Source { name, width, height, refresh, target: Target::Window(handle) });
     displays.chain(windows).collect()
+}
+
+/// What happens when the captured picture changes size while it is being
+/// recorded: a game switching from 2560×1440 to a stretched 1280×960, a window
+/// dragged to another size.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Resize {
+    /// The recording goes on in a new file, at the new size.
+    NewFile,
+    /// The file goes on at its size; the new picture is fitted in, with black
+    /// bars where its shape differs.
+    #[default]
+    Fit,
+    /// The file goes on at its size; the new picture is stretched to fill it.
+    Stretch,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +165,15 @@ pub struct Settings {
     /// With `separate_audio`: programs that get a track of their own. The tracks
     /// are then the mix, every other program, the microphone, and one per entry.
     pub app_tracks: Vec<AppTrack>,
+    /// With `separate_audio`, when above 0, `app_tracks` is not used: the tracks
+    /// are the mix, the microphone, and this many tracks that programs take as
+    /// they start making sound. Each is named after its program and keeps it
+    /// while the engine's sound runs. A program that comes when all are taken
+    /// is in the mix only.
+    pub program_tracks: usize,
+    /// Programs recorded nowhere, not even in the mix, in any layout: names
+    /// without ".exe". Case does not matter. Changing it takes effect at once.
+    pub left_out: Vec<String>,
     /// Volume of each as a multiplier, 1.0 for unchanged: `[SYSTEM, MICROPHONE]`.
     pub gain: [f32; 2],
     /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.
@@ -142,6 +183,26 @@ pub struct Settings {
     /// The video bit rate, in bits a second. `None` works it out from the
     /// picture size, the frame rate and `quality`.
     pub bitrate: Option<u32>,
+    /// What a change of the captured picture's size does to what is recorded.
+    pub resize: Resize,
+    /// Sources recorded beside `source`, each to files of its own: another
+    /// display, a window. Each keeps its own instant replay; a clip saves the
+    /// same moments of every source, and a recording records them all. They
+    /// take the codec, quality, pointer and replay settings above. Nothing is
+    /// drawn on them (alerts, the output window, the stream and screenshots are
+    /// `source`'s alone), and each needs a hardware encoder of its own: one the
+    /// graphics card will not give is a problem in [`Snapshot::extras`], and
+    /// the others go on.
+    pub extra_sources: Vec<ExtraSource>,
+}
+
+/// A source recorded beside the main one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ExtraSource {
+    pub target: Target,
+    /// As [`Settings::height`].
+    pub height: Option<u32>,
+    pub fps: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +223,25 @@ pub enum Command {
     /// sent is what is being encoded anyway: the same picture, size and bit rate
     /// as a recording, and the first sound track. It has to be H.264.
     Stream(Option<StreamTo>),
+    /// Open or close the stage, or change what it shows: a window named
+    /// [`STAGE_TITLE`] for Discord's screen share to pick up. It stays open while
+    /// capture starts again and while what it shows changes, so a share that
+    /// picked it goes on.
+    Stage(StageMode),
+    /// With the stage showing listed programs: show this program now, listed or
+    /// not, whatever is in front (its file name without ".exe", in small
+    /// letters, or the start of it). The same program again, or `None`, goes
+    /// back to following the program in front.
+    StageShow(Option<String>),
+    /// Lay a picture over the video for a while: into what is recorded, instant
+    /// replay and the output window, never onto the user's screen. It takes the
+    /// place of one already on show.
+    Alert(Alert),
+    /// Play a sound into the video: into what is recorded, instant replay and
+    /// a live stream, never on the user's speakers. It takes the place of one
+    /// playing. With nothing being encoded there is nothing to play it into,
+    /// and an event says so.
+    Sound(Sound),
 }
 
 /// Where a live stream goes.
@@ -185,6 +265,10 @@ impl std::fmt::Debug for StreamTo {
 pub enum Event {
     RecordingSaved(PathBuf),
     ClipSaved(PathBuf),
+    /// The file of an extra source made with the recording or clip of the main
+    /// one, under the same time stamp. Not news of its own: the main one's
+    /// event says it.
+    AlsoSaved(PathBuf),
     ScreenshotSaved(PathBuf),
     Bookmarked,
     /// A command, or the engine itself, hit a problem. The text is for the user.
@@ -226,10 +310,10 @@ pub struct Snapshot {
     pub megabits: f32,
     /// Loudest recent sample of each input after gain, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub levels: [f32; 2],
-    /// With app tracks: the programs whose sound is being captured, and the
-    /// index in `Settings::app_tracks` of the track each goes to. `None` is
-    /// the track for every other program.
-    pub audio_apps: Vec<(String, Option<usize>)>,
+    /// Where each program's sound goes: the programs whose sound is being
+    /// captured on their own (with tracks for programs, or some left out), and
+    /// the programs that hold a program track while they are not playing.
+    pub audio_apps: Vec<(String, Heard)>,
     pub encoded_fps: f32,
     /// `encoded_fps` over the last minute, oldest first, two values a second.
     pub fps_history: Vec<f32>,
@@ -241,11 +325,37 @@ pub struct Snapshot {
     pub frozen: bool,
     /// How many times that has happened, and passed, since capture started.
     pub recovered: u32,
+    /// Windows is blacking out protected video (DRM: a film or music service
+    /// in a browser with hardware-protected playback) in the captured display,
+    /// with the program most likely showing it, or "" when that cannot be told.
+    /// Only that video is black: capture, recording and instant replay go on.
+    /// Glassview never tries to get round it. Always `None` for a captured
+    /// window, where Windows does not say.
+    pub protected: Option<String>,
     /// A window is being captured and Windows is drawing a yellow border round
     /// it on screen (not in the recording). Only Windows 11 lets a program
     /// turn that off.
     pub bordered: bool,
     /// Why capture is not running, when it is not.
+    pub problem: Option<String>,
+    /// Each of [`Settings::extra_sources`], in that order.
+    pub extras: Vec<SourceState>,
+}
+
+/// How an extra source is doing.
+#[derive(Clone, Debug, Default)]
+pub struct SourceState {
+    /// As [`Snapshot::source`]; empty until it is captured.
+    pub name: String,
+    pub output: (u32, u32),
+    pub fps: u32,
+    pub encoded_fps: f32,
+    /// Which hardware encoder it has; empty while it has none.
+    pub encoder: String,
+    pub recording: bool,
+    pub replay: Option<(Duration, usize)>,
+    /// Why it is not being captured or encoded, when it is not: the window is
+    /// gone, the graphics card would not give it an encoder.
     pub problem: Option<String>,
 }
 
@@ -272,6 +382,9 @@ impl Engine {
             events: Mutex::new(Vec::new()),
             preview: Mutex::new(None),
             preview_asked: Mutex::new(Instant::now()),
+            sound: Mutex::new(None),
+            extras: Mutex::new(Vec::new()),
+            yield_encoders: Default::default(),
         });
         let for_thread = shared.clone();
         let thread = std::thread::Builder::new().name("glassview-engine".into()).spawn(move || pipeline::run(inbox, for_thread, settings));
@@ -283,7 +396,9 @@ impl Engine {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.shared.snapshot.lock().unwrap().clone()
+        let mut snapshot = self.shared.snapshot.lock().unwrap().clone();
+        snapshot.extras = self.shared.extras.lock().unwrap().iter().map(|state| state.lock().unwrap().clone()).collect();
+        snapshot
     }
 
     /// Everything that happened since the last call.

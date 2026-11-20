@@ -2,9 +2,10 @@
 //! Every setting listed here works. One that does not work yet is not listed.
 use crate::{
     kit,
-    state::{Action, State},
+    state::{Action, EXTRAS, Extra, PROGRAM_TRACKS, State},
 };
 use eframe::egui::*;
+use glassview_engine::Heard;
 
 pub enum Ctl {
     Toggle,
@@ -19,6 +20,16 @@ pub enum Ctl {
     Secret(&'static str),
     /// The output folder: shows the path, a click picks another.
     Folder,
+    /// A file for an alert, a picture or a sound: shows its name, a click
+    /// picks another, and a button beside it shows or plays it in the video now.
+    File(Media),
+}
+
+/// What an alert's file holds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Media {
+    Picture,
+    Sound,
 }
 
 pub struct Item {
@@ -35,7 +46,7 @@ impl Item {
         match self.ctl {
             Ctl::Toggle => 2,
             Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
-            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder => 1,
+            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => 1,
         }
     }
 }
@@ -55,6 +66,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
             item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate: 240 fps takes about two and a half times as much, not four", Ctl::Seg(&["Low", "Medium", "High"]), 2),
             item("video.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
+            item("video.resize", "When the picture changes size", "A game switching resolution, say 2560×1440 to a stretched 1280×960, or a window being resized. Fit and Stretch keep one file at its first size; Stretch fills it, as stretched games look to the player", Ctl::Seg(&["Fit", "Stretch", "New file"]), 0),
             item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
             item("video.clicks", "Show mouse clicks", "A ring round the pointer at each click: yellow for the left button, red for the right. On displays; a captured window draws its own pointer", Ctl::Toggle, 0),
             item("rec.countdown", "Countdown before recording", "For the Record button. The hotkey always starts at once", Ctl::Seg(&["Off", "3 s", "5 s"]), 0),
@@ -79,10 +91,11 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
             item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
-            item("audio.tracks", "Tracks", "Separate adds four tracks after the mix: games and other programs, the microphone, voice chat, and music. Players play the mix; an editor shows all five", Ctl::Seg(&["One, mixed", "Mix + separate"]), 0),
+            item("audio.tracks", "Tracks", "Players play the mix; an editor shows every track. Separate adds games and other programs, the microphone, voice chat and music. Per program adds the microphone and a track for each of the first four programs to make sound, named after it", Ctl::Seg(&["One, mixed", "Mix + separate", "Per program"]), 0),
             item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
-            item("apps.voice", "Voice chat programs", "With separate tracks, their sound goes on the voice chat track. Names without .exe, with commas between", Ctl::Words("discord, discordptb, discordcanary, vesktop, teamspeak, ts3client_win64, mumble, skype, ms-teams, zoom, slack, telegram"), 0),
+            item("apps.voice", "Voice chat programs", "With Mix + separate, their sound goes on the voice chat track. Names without .exe, with commas between", Ctl::Words("discord, discordptb, discordcanary, vesktop, teamspeak, ts3client_win64, mumble, skype, ms-teams, zoom, slack, telegram"), 0),
             item("apps.music", "Music programs", "Their sound goes on the music track", Ctl::Words("spotify, itunes, applemusic, foobar2000, musicbee, aimp, tidal, deezer, winamp"), 0),
+            item("apps.leave", "Leave out", "Programs that are not recorded at all, not even in the mix, whatever the tracks. Names without .exe, with commas between", Ctl::Words(""), 0),
         ]),
         ("Microphone", &[
             item("mic.talk", "Open", "With a key: hold it to talk, or hold it to be silent", Ctl::Seg(&["Always", "Push to talk", "Push to mute"]), 0),
@@ -107,6 +120,53 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + F3"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
+            item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Glassview does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
+        ]),
+        ("Output window", &[
+            item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
+            item("key.stage1", "Show program 1", "", Ctl::Key("Ctrl + Alt + 1"), 0),
+            item("stage.p2", "Program 2", "", Ctl::Words("fortnite"), 0),
+            item("key.stage2", "Show program 2", "", Ctl::Key("Ctrl + Alt + 2"), 0),
+            item("stage.p3", "Program 3", "", Ctl::Words("spotify"), 0),
+            item("key.stage3", "Show program 3", "", Ctl::Key("Ctrl + Alt + 3"), 0),
+            item("stage.p4", "Program 4", "", Ctl::Words("steam"), 0),
+            item("key.stage4", "Show program 4", "", Ctl::Key("Ctrl + Alt + 4"), 0),
+            item("key.stage0", "Back to the program in front", "", Ctl::Key("Ctrl + Alt + 0"), 0),
+        ]),
+    ]),
+    ("Discord", &[
+        ("", &[
+            item("stage.on", "Output window", "Opens a window named Glassview Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
+            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
+            item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
+        ]),
+    ]),
+    ("Alerts", &[
+        ("", &[
+            item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File(Media::Picture), 0),
+            item("key.alert1", "Show picture 1", "", Ctl::Key("Ctrl + Shift + 1"), 0),
+            item("alert.p2", "Picture 2", "", Ctl::File(Media::Picture), 0),
+            item("key.alert2", "Show picture 2", "", Ctl::Key("Ctrl + Shift + 2"), 0),
+            item("alert.p3", "Picture 3", "", Ctl::File(Media::Picture), 0),
+            item("key.alert3", "Show picture 3", "", Ctl::Key("Ctrl + Shift + 3"), 0),
+            item("alert.p4", "Picture 4", "", Ctl::File(Media::Picture), 0),
+            item("key.alert4", "Show picture 4", "", Ctl::Key("Ctrl + Shift + 4"), 0),
+        ]),
+        ("How they show", &[
+            item("alert.time", "For", "Another picture's hotkey replaces the one on show", Ctl::Seg(&["3 s", "5 s", "10 s"]), 1),
+            item("alert.place", "Where", "", Ctl::Drop(&["In the middle", "Top left", "Top right", "Bottom left", "Bottom right"]), 2),
+            item("alert.size", "Size", "Its height against the video's: a fifth, a third, or more than half", Ctl::Seg(&["Small", "Medium", "Large"]), 1),
+        ]),
+        ("Sounds", &[
+            item("sound.p1", "Sound 1", "A WAV, MP3 or M4A file played into the video at its hotkey: heard in recordings, instant replay and a live stream, never on your speakers, so only those who watch hear it. For now not in the output window for Discord: Discord takes a shared window's sound from the program it belongs to. Up to a minute of it", Ctl::File(Media::Sound), 0),
+            item("key.sound1", "Play sound 1", "", Ctl::Key("Ctrl + Shift + 5"), 0),
+            item("sound.p2", "Sound 2", "", Ctl::File(Media::Sound), 0),
+            item("key.sound2", "Play sound 2", "", Ctl::Key("Ctrl + Shift + 6"), 0),
+            item("sound.p3", "Sound 3", "", Ctl::File(Media::Sound), 0),
+            item("key.sound3", "Play sound 3", "", Ctl::Key("Ctrl + Shift + 7"), 0),
+            item("sound.p4", "Sound 4", "", Ctl::File(Media::Sound), 0),
+            item("key.sound4", "Play sound 4", "", Ctl::Key("Ctrl + Shift + 8"), 0),
+            item("sound.volume", "Volume", "Against the file as it is. Another sound's hotkey, or the same one again, cuts the one playing short", Ctl::Seg(&["25 %", "50 %", "75 %", "100 %"]), 3),
         ]),
     ]),
     ("Stream", &[
@@ -132,16 +192,28 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
 ];
 
+/// Pages that are kept, with their settings, but not shown: streaming to a
+/// service is not wanted for now (the owner, 2026-11-19).
+pub const HIDDEN: &[&str] = &["Stream"];
+
+/// The pages shown, as their places in `PAGES`.
+pub fn shown_pages() -> Vec<usize> {
+    (0..PAGES.len()).filter(|&page| !HIDDEN.contains(&PAGES[page].0)).collect()
+}
+
 pub fn items() -> impl Iterator<Item = &'static Item> {
     PAGES.iter().flat_map(|p| p.1).flat_map(|g| g.1)
 }
 
 pub fn reset(s: &mut State, page: usize) {
+    if PAGES[page].0 == "Video" {
+        s.extras = [None; EXTRAS];
+    }
     for it in PAGES[page].1.iter().flat_map(|g| g.1) {
         match it.ctl {
             Ctl::Key(default) => drop(s.keys.insert(it.key, default.to_owned())),
             Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
-            Ctl::Text(_) | Ctl::Secret(_) => drop(s.words.insert(it.key, String::new())),
+            Ctl::Text(_) | Ctl::Secret(_) | Ctl::File(_) => drop(s.words.insert(it.key, String::new())),
             _ => {}
         }
         s.set(it.key, it.default);
@@ -152,6 +224,17 @@ pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
     for (group, items) in PAGES[page].1 {
         if group.is_empty() {
             items.iter().for_each(|it| row(ui, it, s));
+            // Right under the tracks and the lists it follows, above the microphone's own settings.
+            let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
+            if PAGES[page].0 == "Audio" && (s.get("audio.tracks") != 0 || leaving) {
+                heard(ui, s, leaving);
+                ui.add_space(10.0);
+            }
+            // Under the main source's own video settings, which they share.
+            if PAGES[page].0 == "Video" {
+                extra_record(ui, s);
+                ui.add_space(10.0);
+            }
             continue;
         }
         Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
@@ -162,27 +245,119 @@ pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
         });
         ui.add_space(10.0);
     }
-    if PAGES[page].0 == "Audio" && s.get("audio.tracks") == 1 {
-        heard(ui, s);
-    }
 }
 
 /// Which program's sound is going to which track, live. It answers "is my voice
 /// chat really on its own track?" before the recording, not after.
-fn heard(ui: &mut Ui, s: &State) {
-    let on = |track: Option<usize>| -> String {
-        let names: Vec<&str> = s.snap.audio_apps.iter().filter(|(_, to)| *to == track).map(|(name, _)| name.as_str()).collect();
-        if names.is_empty() { "-".to_owned() } else { names.join(", ") }
+fn heard(ui: &mut Ui, s: &State, leaving: bool) {
+    let on = |to: Heard, none: &str| -> String {
+        let names: Vec<&str> = s.snap.audio_apps.iter().filter(|(_, heard)| *heard == to).map(|(name, _)| name.as_str()).collect();
+        if names.is_empty() { none.to_owned() } else { names.join(", ") }
     };
+    let mut rows: Vec<(String, String)> = match s.get("audio.tracks") {
+        1 => vec![("2 · Games and others".into(), on(Heard::Track(1), "-")), ("4 · Voice chat".into(), on(Heard::Track(3), "-")), ("5 · Music".into(), on(Heard::Track(4), "-"))],
+        // A program track's number in the file, counted from 1 as editors do, and who holds it.
+        2 => (2..2 + PROGRAM_TRACKS).map(|track| (format!("Track {}", track + 1), on(Heard::Track(track), "Free"))).chain([("Mix only".to_owned(), on(Heard::Mix, "-"))]).collect(),
+        _ => Vec::new(),
+    };
+    if leaving {
+        rows.push(("Left out".into(), on(Heard::LeftOut, "-")));
+    }
     Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Heard right now", kit::f(13.5), kit::DIM);
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Where the sound goes", kit::f(13.5), kit::DIM);
         ui.add_space(4.0);
-        for (track, programs) in [("2 · Games and others", on(None)), ("4 · Voice chat", on(Some(0))), ("5 · Music", on(Some(1)))] {
+        for (track, programs) in rows {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
             ui.painter().text(line.left_center(), Align2::LEFT_CENTER, track, kit::f(13.0), kit::DIM);
             let programs = kit::elide(ui, &programs, kit::f(13.0), line.width() - 150.0);
             ui.painter().text(line.right_center(), Align2::RIGHT_CENTER, programs, kit::f(13.0), kit::TEXT);
+        }
+    });
+}
+
+/// The sources recorded beside the main one: for each slot, what it records,
+/// at what size and rate, and how it is doing.
+fn extra_record(ui: &mut Ui, s: &mut State) {
+    // The same words as the main source's own choices.
+    let options = |key: &str| match items().find(|item| item.key == key).map(|item| &item.ctl) {
+        Some(Ctl::Drop(options)) => *options,
+        _ => &[],
+    };
+    let (sizes, rates) = (options("video.size"), options("video.rate"));
+    Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
+        let w = ui.available_width();
+        let (head, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Also record", kit::f(13.5), kit::DIM);
+        let about = "Up to two more displays or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
+        let about = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w);
+        let (text, _) = ui.allocate_exact_size(about.size() + vec2(0.0, 8.0), Sense::hover());
+        ui.painter().galley(text.min, about, kit::DIM);
+        for slot in 0..EXTRAS {
+            let choices = s.extra_choices(slot);
+            let mut names: Vec<String> = vec!["Nothing".to_owned()];
+            names.extend(choices.iter().map(|source| match source.target {
+                glassview_engine::Target::Window(_) => format!("Window · {}", source.name),
+                _ => source.name.clone(),
+            }));
+            // A window that has closed is still the choice, as for the main source.
+            let picked = s.extras[slot].map(|also| also.target);
+            let at = match picked {
+                None => 0,
+                Some(target) => match choices.iter().position(|source| source.target == target) {
+                    Some(at) => at + 1,
+                    None => {
+                        // Or one that has since become the main source, which waits in its slot.
+                        let display = s.sources.iter().find(|source| source.target == target && !matches!(target, glassview_engine::Target::Window(_)));
+                        names.push(match (display, s.extra_state(slot)) {
+                            (Some(display), _) => format!("{} · the main source now", display.name),
+                            (None, Some(state)) if !state.name.is_empty() => format!("Window · {}", state.name),
+                            _ => "Window · not there".to_owned(),
+                        });
+                        names.len() - 1
+                    }
+                },
+            };
+            let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.62 - 46.0)).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let (line, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, format!("Source {}", slot + 2), kit::f(14.5), kit::TEXT);
+            let pick = Rect::from_min_max(pos2(line.right() - w * 0.62, line.top() + 4.0), pos2(line.right(), line.bottom() - 4.0));
+            if let Some(choice) = kit::dropdown(ui, pick, ("also", slot), &names, at) {
+                match choice {
+                    0 => s.set_extra(slot, None),
+                    choice if choice <= choices.len() => s.set_extra(slot, Some(choices[choice - 1].target)),
+                    _ => {}
+                }
+            }
+            let Some(also) = s.extras[slot] else { continue };
+            // Its size and rate, from what it can do.
+            let (offered_sizes, offered_rates) = s.extra_offered(slot);
+            let (line, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+            let half = (w * 0.62 - kit::GAP) / 2.0;
+            let rate_at = Rect::from_min_max(pos2(line.right() - half, line.top() + 4.0), pos2(line.right(), line.bottom() - 4.0));
+            let size_at = rate_at.translate(vec2(-half - kit::GAP, 0.0));
+            let shown = |offered: &[usize], labels: &[&'static str]| offered.iter().map(|&i| labels[i]).collect::<Vec<&str>>();
+            let nearest = |offered: &[usize], value: usize| offered.iter().position(|&i| i == value).or_else(|| offered.iter().rposition(|&i| i < value)).unwrap_or(0);
+            if let Some(i) = kit::dropdown(ui, size_at, ("also-size", slot), &shown(&offered_sizes, sizes), nearest(&offered_sizes, also.size)) {
+                s.extras[slot] = Some(Extra { size: offered_sizes[i], ..also });
+                s.changed = true;
+            }
+            if let Some(i) = kit::dropdown(ui, rate_at, ("also-rate", slot), &shown(&offered_rates, rates), nearest(&offered_rates, also.rate)) {
+                s.extras[slot] = Some(Extra { rate: offered_rates[i], ..also });
+                s.changed = true;
+            }
+            // How it is doing, quietly: its rate and encoder, or why it is not recorded.
+            let (words, colour) = match s.extra_state(slot) {
+                Some(state) if state.problem.is_some() => (state.problem.clone().unwrap_or_default(), kit::ACCENT),
+                Some(state) if !state.encoder.is_empty() => (format!("{:.0} fps · {}{}", state.encoded_fps, crate::studio::encoder(&state.encoder), state.replay.map_or(String::new(), |(kept, _)| format!(" · replay {}", kit::mmss(kept.as_secs() as u32)))), kit::DIM),
+                Some(state) if !state.name.is_empty() => ("Captured; encoded while replay or a recording runs".to_owned(), kit::DIM),
+                Some(_) => ("Starting".to_owned(), kit::FAINT),
+                None => ("Not recorded again: the main source captures it".to_owned(), kit::FAINT),
+            };
+            let words = ui.painter().layout(words, kit::f(12.5), colour, w);
+            let (line, _) = ui.allocate_exact_size(words.size() + vec2(0.0, 6.0), Sense::hover());
+            ui.painter().galley(line.min, words, colour);
         }
     });
 }
@@ -206,7 +381,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
         Ctl::Key(_) => (kit::chip_w(ui, &keys), 26.0),
-        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder => (avail, 36.0),
+        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => (avail, 36.0),
     };
     // A control too wide to share the line goes under its title, as in the reference.
     let stacked = cw > avail * 0.5;
@@ -270,6 +445,24 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
             // change of tracks starts capture again.
             if typed.lost_focus() {
                 s.changed = true;
+            }
+            None
+        }
+        Ctl::File(media) => {
+            let (empty, now) = match media {
+                Media::Picture => ("Pick a picture or GIF", "Show now"),
+                Media::Sound => ("Pick a sound", "Play now"),
+            };
+            let try_w = kit::button_w(ui, "", now, false);
+            let file = s.words.get(it.key).map(|path| path.trim().to_owned()).unwrap_or_default();
+            let name = if file.is_empty() { empty.to_owned() } else { kit::elide_front(ui, &file, kit::f(13.5), c.width() - try_w - 40.0) };
+            let pick = Rect::from_min_max(c.min, pos2(c.right() - try_w - kit::GAP, c.bottom()));
+            if kit::well_button(ui, pick, it.key, &name).clicked() {
+                s.actions.push(Action::PickFile(it.key, media));
+            }
+            let show = Rect::from_min_max(pos2(pick.right() + kit::GAP, c.top()), c.max);
+            if kit::button(ui, show, (it.key, "show"), "", now, false, kit::Kind::Plain).clicked() {
+                s.actions.push(if media == Media::Sound { Action::TrySound(it.key) } else { Action::TryAlert(it.key) });
             }
             None
         }

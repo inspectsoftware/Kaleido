@@ -9,7 +9,7 @@ and what is built so far.
 
 | Term | Meaning |
 |---|---|
-| Source | Something that can be captured. Today: a display. |
+| Source | Something that can be captured: a display, a part of one, a window. One is the main source; up to two more can be recorded beside it. |
 | Frame | One captured picture, held as a GPU texture. |
 | Packet | A piece of encoded video or audio, with a timestamp and a keyframe flag. |
 | Recording | Packets written to a file as they are produced. |
@@ -32,6 +32,21 @@ Two rules shape everything else:
 2. **Encode once.** Recording and replay read the same packets. Saving a clip writes
    packets that already exist to a file: no second encode, no frame-rate hit.
 
+With extra sources (`Settings::extra_sources`, at most two in the window), each one
+is a second, smaller copy of the top row, on a thread of its own:
+
+```
+Main source ─► capture ─► convert ─► encoder ─┬─► recording, replay, stream
+                                              │
+Sound ─► mix ─► AAC ──────────────────────────┤  (the same sound packets)
+                                              │
+Display 2 ─► capture ─► convert ─► encoder ───┴─► its own recording and replay buffer
+Discord window ─► capture ─► convert ─► encoder ─► its own recording and replay buffer
+```
+
+Each is still encoded once, on the GPU that drives it; sound is captured and encoded
+once, and its packets go into every source's files.
+
 ## Modules
 
 ### engine (`crates/engine`, built)
@@ -50,7 +65,7 @@ impl Engine {
 }
 
 pub enum Command { Apply(Settings), Record(bool), SaveClip { last: Duration }, Screenshot }
-pub enum Event { RecordingSaved(PathBuf), ClipSaved(PathBuf), ScreenshotSaved(PathBuf), Failed(String) }
+pub enum Event { RecordingSaved(PathBuf), ClipSaved(PathBuf), AlsoSaved(PathBuf), ScreenshotSaved(PathBuf), Failed(String) }
 ```
 
 What a caller must know beyond the types:
@@ -67,7 +82,17 @@ What a caller must know beyond the types:
 - If capture cannot run (the display changed mode, a protected screen is showing, no
   hardware encoder), `Snapshot::problem` says why and the engine keeps retrying. An
   open recording is completed first.
+- Protected video (DRM) is black in the picture where Windows blacks it out, and
+  `Snapshot::protected` names the program most likely showing it. Nothing stops,
+  starts again or loses the replay buffer over it, and nothing tries to get round it.
 - Dropping the engine completes the open recording before it returns.
+- Extra sources record and keep instant replay beside the main one. Record starts a
+  file for every source, and a clip saves the same moments of every source, each
+  file under the main one's name and time stamp with its source's name after it
+  ("Starfall Clip 2026-11-14 20-15-02 · Discord.mp4"), so a save's files sort
+  together. The main file's event is `RecordingSaved` or `ClipSaved`; each extra
+  file's is `AlsoSaved`, so a window says "Clip saved" and beeps once per save.
+  `Snapshot::extras` says how each one is doing, and why one is not recorded.
 
 Inside, one thread runs the loop: wait for the frame's moment, take the newest desktop
 image, draw the cursor, convert, hand to the encoder, route packets. Sound is captured
@@ -80,16 +105,20 @@ holds up capture.
 | Capture | `capture.rs` | A display, with Desktop Duplication: the device is created on the GPU that drives the display. Or one window, with Windows Graphics Capture. Both end in the same texture, so nothing after capture knows which it is. |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. It can take just a part of the source, which is how a part of a display is captured: capture itself still takes the whole display. |
 | Video encoder | `encode.rs` | Media Foundation hardware H.264, HEVC or AV1. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
-| Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music). Each program is captured on its own with process loopback and sorted by name. |
+| Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music); or the mix, the microphone and a fixed number of program tracks. Each program is captured on its own with process loopback and sorted by name, or takes the first free program track when it is first heard above -60 dB, and keeps it while the sound thread runs (`Slots`, plain logic, unit tested): a file's tracks are fixed when it starts, and the replay buffer spans many files. A program left out is in no track; while one plays, system sound is put together from the other programs, because Windows' loopback holds it too. Where two captured programs are parent and child, only the child's capture is used. |
 | Microphone treatment | `voice.rs` | Talk key, delay, noise suppression (spectral subtraction over 257 bands), a three-band tone control, noise gate, compressor, limiter: plain arithmetic on samples, unit tested. Runs in the sound thread on the microphone alone, before the mix. |
 | Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
 | Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. It also writes AV1 clips and the trimmed copies of HEVC and AV1 files. |
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
-| The loop | `pipeline.rs` | Commands, pacing, routing, statistics. |
-| Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. |
+| The loop | `pipeline.rs` | Commands, pacing, routing, statistics. The one clock every source and the sound are timed from. Names the files of one save (`group`, unit tested). |
+| Extra sources | `extra.rs` | A source recorded beside the main one, on a thread of its own: capture on the GPU that drives it, convert, its own hardware encoder, replay buffer and recording; the pointer drawn, nothing else. The engine loop hands it the main source's sound packets each frame and tells it to record, pause, bookmark and save a clip from a given moment (`replay::clip_from`, unit tested: so far back from the end of the buffer that is furthest behind that no file is shorter than asked). It asks for an encoder only once the main source has one, and gives its own back when the main source cannot get one (`Shared::yield_encoders`); a refused one says so in its state and asks again every ten seconds. |
+| Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. Which program is showing protected video: a browser or player in front, else the topmost one on screen, else the program in front (`protected_by`, unit tested), looked up on a thread of its own each time the masking starts. |
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
 | Live stream | `rtmp.rs` | One more taker of the encoder's packets: RTMP to a streaming service, on a thread of its own. It skips to the next keyframe when the network falls two seconds behind and makes a lost connection again. H.264 and the first sound track only. |
+| Stage | `stage.rs` | The output window, "Glassview Output", for Discord's screen share to pick up. The engine loop owns the window, so it outlives a pipeline and a share goes on when capture starts again; each pipeline draws into it with a flip-model swap chain on the capture device, through the video processor, letterboxed to the window's size. Or, with listed programs, a feed of its own (`StageFeed`, its own thread and device) captures the window of the listed program in front, looked for ten times a second; another program in front leaves the last listed one on show, so a browser is never shared by accident. Four hotkeys (`Command::StageShow`) pin a program of the user's choosing, listed or not, by its window nearest the front; the same key again, or a fifth, hands back to the program in front. A minimised window gives no pictures, so a pinned program that is minimised is not found. Present never waits: a picture the window is not ready for is left out. No minimise or close button, because a minimised window gives Discord nothing. Discord does not list windows of a process running as administrator. |
+| Alerts | `alert.rs` | A picture at a hotkey (PNG, JPEG, BMP or GIF), laid over the frame on the GPU right after the pointer, so it is in recordings, instant replay and the output window but never on the user's screen. The file is read on a thread of its own (Windows' imaging component); a GIF's frames are put together as browsers do (disposal, delays under 20 ms shown at 100 ms), kept at most 1080 px on the long side and 400 frames, and turned into textures as each is first shown. The pipeline and the stage feed each draw it with a `Drawer` of their own device. |
+| Sounds | `sound.rs` | A sound at a hotkey (`Command::Sound`: WAV, MP3, M4A, whatever Windows decodes), mixed into what is recorded and never played: nothing in Glassview opens an output device for it, so the user does not hear it and whoever watches the recording does. The file is decoded on a thread of its own by Media Foundation's source reader to 48 kHz stereo (Windows resamples; where it will not, `fit` does by straight lines), at most a minute of it, and left on a `Deck` that outlives pipelines. The sound thread takes it up and lays it on its own timeline at the moment it was asked for, or at the first frame not yet mixed when decoding took longer (`Player`, plain logic, unit tested). It goes into the mix, and with separate tracks also into the system sound track ("System sound", "Games and other programs"), where it would be had it been played out loud like any program's sound; it has no track of its own, so a file's tracks stay what the layout says, and with tracks per program it is in the mix only. One plays at a time: a new one cuts the one playing short, so hotkeys pressed in a hurry never stack loud sounds onto the mix. Asked for while nothing is encoded, it is refused with a message: there is nothing to play it into. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
 
 Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
@@ -110,13 +139,54 @@ it to the tray; Quit is in the tray menu. Only one Glassview runs: starting it a
 brings the first one's window up. `GLASSVIEW_DATA=<folder>` moves its settings and
 default output there, which is how test runs stay out of the user's own files.
 
+The settings pages: Video, Replay, Audio, Hotkeys, Discord (the output window), Alerts, Output. The Stream page is kept with its settings but not shown (`settings::HIDDEN`): streaming to a service is not wanted for now. The tabs are as wide as their names, and their type gets smaller before a name would be cut.
+
 **Every control in the window works.** A setting that is not implemented yet is not
 shown. Waiting for their feature: HDR, presets.
+
+The Video page's "Also record" picks up to two sources to record beside the main one
+(`State::extras`): displays and open windows from `glassview_engine::sources()`, not
+the main source, each with a size below its own and a frame rate up to its display's
+own (more would only repeat pictures and spend an encoder). Under each, quietly, its
+encoded rate and encoder or why it is not recorded; the top bar has a chip for each.
 
 The mark on screen (`mark.rs`) is a small window of the background thread's: above
 everything, let through for clicks, and kept out of capture by Windows
 (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 version 2004 and later; on an older Windows
 no mark is shown, because it would be recorded).
+
+The overlay (`overlay.rs`, hotkey Alt + Z by default) is GeForce Experience's
+Alt + Z for Glassview: a panel in the middle of the display in front, with
+recording and its time, pause, instant replay (save a clip, on and off), screenshot,
+bookmark, the microphone on and off, and the output window's five program picks.
+Esc, the hotkey again or a click on another window puts it away. It is a window of
+the background thread's, so it works with the main window in the tray, and it is
+kept out of capture like the mark: never in a recording, the replay buffer or the
+output window. It takes the keyboard while open and hands it back to the game.
+
+- How it is drawn: `overlay::draw` lays it out with egui from plain data (`View`),
+  in the kit's tiles, and returns what was clicked. A `Painter` runs egui for it on
+  its own `Context`, `raster.rs` paints egui's triangles into pixels on the CPU,
+  and `UpdateLayeredWindow` shows them with their own see-through corners. Not a
+  second eframe viewport: eframe runs no egui pass for a hidden main window, so a
+  viewport would depend on drawing the whole studio unseen while in the tray, and
+  eframe does not hand out the window to be kept out of capture. Not a second GPU
+  device either: the CPU takes nothing from the GPU the game is using, and the
+  panel is painted only when what it shows changes (the time, once a second) or
+  the pointer moves on it. The same pixels are painted off screen in a test.
+- A click that makes a file (record, clip, screenshot, bookmark) puts the overlay
+  away first: files are named after the program in front, which must be the game.
+  Switches (pause, replay, microphone, the output window's program) leave it open.
+  Replay and the microphone are settings, which the window owns: the overlay
+  queues the flip (`Shared::switches`) and the window carries it out in `logic`,
+  which eframe runs while the window is hidden.
+- Exclusive fullscreen: nothing can be shown over a game that owns the display
+  without reaching into the game, which the project rules forbid. When Windows
+  reports one (`SHQueryUserNotificationState`), the overlay does not open, since
+  taking the keyboard would knock the game out of fullscreen, and says why.
+  Borderless and windowed games are covered like any window.
+- The program the output window is showing is as last asked for by a hotkey or the
+  overlay: the engine does not report it.
 
 Hotkeys are the user's: a click on one, then the new keys (`hotkey.rs` turns them
 into text and into what Windows registers). While one waits for its keys, none is
@@ -162,7 +232,10 @@ Not built: playing with sound inside the window.
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p glassview` draws the real window from made-up engine
-  state, off screen, to `target/shots/studio.png` and `library.png`. Two tests
+  state, off screen, to `target/shots/studio.png` and `library.png`, and the
+  overlay to `overlay.png`, which the overlay's own CPU painting
+  (`overlay-cpu.png`) must match. The overlay's window is tested off every
+  display and without taking the keyboard: clicks are posted to it. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
   `cargo test -p glassview -- --ignored --test-threads=1`.
 - **Streaming** is tested against ffmpeg playing the RTMP server on this PC: it
@@ -179,6 +252,10 @@ Not built: playing with sound inside the window.
   records, clips and takes a screenshot on this PC's display, checks 60 fps is held
   with the preview running, and leaves the files in `target/hardware-test/` for
   ffprobe. Set `GLASSVIEW_SOURCE=1` to run it on the second display.
+- **Several sources** are tested with the display and the stand-in window as a second
+  source: two files each for a recording and a clip, with their lengths and sound,
+  and with the engine allowed one encoder (`glassview_engine::limit_encoders`), the
+  window saying it has none while the display goes on.
 
 ## Decisions
 
@@ -217,12 +294,39 @@ Not built: playing with sound inside the window.
     rings are drawn there by a shader (`pointer.rs`): through GDI they cost 2 ms a
     frame, half of a frame at 240 fps. Screenshots and thumbnails are copied on
     the GPU and collected by the thread that writes the file (`capture::Grab`).
+14. **Protected video is told, not fought.** Desktop Duplication says on each
+    picture whether Windows blacked out protected content
+    (`ProtectedContentMaskedOut`). `Capture` keeps that for two seconds, since a
+    picture that only moved the pointer says nothing, and the window says it once
+    and keeps a quiet mark. NVIDIA's recorder turns recording and replay off for
+    it; here only the video itself is black.
 9. **A two-second keyframe interval, no B-frames.** That is the grain at which a clip
    or a recording can start, and it keeps packets in display order.
+15. **Several sources: a pipeline each, one sound, files side by side.** Each extra
+    source has its own capture, converter and encoder on a thread of its own, on the
+    GPU that drives it; no compositing, since the owner wants each source as a file
+    of its own, like NVIDIA's instant replay for each. The main source keeps all it
+    had (preview, alerts, output window, stream, screenshots); an extra one has the
+    pointer and nothing else, so it costs a capture, a conversion and an encode.
+    Sound is captured and encoded once, by the main source, and every file carries
+    it: a clip of the Discord window alone is of no use without the voices, AAC
+    packets cost next to nothing to keep twice, and the shared tracks let an editor
+    line the files up by their sound. The engine keeps one clock for its whole life
+    (decision 6), so the extra sources' pictures and the sound handed to them agree,
+    and go on agreeing when the main pipeline starts again. The main source comes
+    first for encoders: an extra one asks once the main one has one, and gives its
+    own back if the main one is refused. Each source has its own replay buffer, in
+    temporary files of its own when long.
 
 ## Known limits
 
+- Desktop Duplication reports a window that keeps itself out of capture (Glassview's own mark and overlay, some password managers and chat apps) exactly as it reports protected video. While such a window is on screen, a blacking out is put down to it and nothing is said, so protected video played at the same time goes unmentioned.
 - An animated pointer (the busy ring) is drawn as its first picture.
+- Protected video is noticed on displays only: Windows Graphics Capture does not
+  say when it blacks out a captured window's video. The program it is put down to
+  is a guess from the windows on screen; a film playing in a browser behind
+  another browser can be put down to the wrong one. It has not been tried with
+  real protected video on this PC.
 - The automatic bit rate grows with the frame rate up to 60 fps and with its power
   0.65 above (1080p High: 35 Mb/s at 60, 55 at 120, 86 at 240). A judgment, not a
   measurement of picture quality.
@@ -233,9 +337,19 @@ Not built: playing with sound inside the window.
   interpolation.
 - A recording's sound ends about 0.15 s before its picture.
 - With separate tracks, a program's first second of sound can miss its own track
-  (it is always in the mix): programs are looked for once a second.
-- If a program and one it started both play sound, the second is heard twice on
-  its track.
+  (it is always in the mix): programs are looked for once a second. For the same
+  reason a program that is left out can be heard in the mix for its first second.
+- Process loopback takes a program with every program it started. When both have
+  sound open, only the one it started is used, so the first one's own sound is lost
+  meanwhile; the one it started is never heard twice.
+- While a program that is left out plays, the mix is put together from the other
+  programs: Windows' own sounds, and programs Windows will not hand over, are
+  missing from it meanwhile.
+- A program track goes to whoever is heard first, for good: a browser that only
+  played a notification keeps its track until the sound thread starts again (a
+  change of source, size, frame rate, codec, quality, a bit rate or the tracks, or
+  replay, recording and stream all off). A file names its tracks when it starts: a recording that began before
+  a program took a track calls it "Program 2".
 - A captured window that changes size restarts capture once it has kept the new size
   for a second, and a running recording goes on in a new file. While it is being
   dragged, its picture is cut or padded to the old size.
@@ -255,6 +369,21 @@ Not built: playing with sound inside the window.
 - Streaming is RTMP without encryption. Services that take only RTMPS (Kick) cannot
   be streamed to; the stream key is kept as plain text in the settings file.
 - Rotated (portrait) displays and HDR are not handled.
+- The files of one save start each on its own keyframe, at or before the moment the
+  clip starts: their starts can be up to two seconds apart. Each is at least as long
+  as asked. Their shared sound lines them up in an editor.
+- An extra source records while instant replay or the main source's recording runs,
+  and only once the main source has an encoder: while the main source cannot be
+  captured, an extra one's encoder goes on but the main source's sound does not
+  reach it.
+- A graphics card's limit on encoders running at once (NVIDIA's consumer cards) is
+  only met by refusing: an extra source then says it has no encoder and asks again
+  every ten seconds. Tested with the engine's own limit (`limit_encoders`), not with a
+  real card's.
+- Each long replay buffer checks the disk's free space for itself when it starts, so
+  three long buffers together can take more than one alone would leave.
+- An extra source that is a window is not kept for the next run, as for the main
+  source; a display is.
 - AV1 clips are written by our own writer, in pieces like a recording, because
   Windows' writer cannot hold AV1. Trimmed copies of HEVC and AV1 files are too:
   given HEVC as a reader hands it out, Windows' writer makes a file with no picture.
@@ -273,6 +402,15 @@ Not built: playing with sound inside the window.
   decoder; Windows ships none.
 - Started with `--hidden` (Start with Windows), the window shows for one frame
   before it hides: eframe shows it after its first paint whatever it is told.
+- Alert sounds are not in the output window for Discord: Discord takes a shared
+  window's sound from the process that owns it, and playing them there would
+  mean playing them on the user's speakers. They are in recordings, instant
+  replay and a live stream. A sound longer than a minute is cut there. Of a file
+  with several sound tracks, the one Windows lists first is played: for a
+  Glassview recording or clip that is its last track, not the mix.
+- The overlay does not open over a game in exclusive fullscreen. If Windows does not
+  let it take the keyboard (it is allowed to after its own hotkey), Esc and a click
+  elsewhere do not close it; the hotkey always does.
 
 ## Look
 
@@ -308,8 +446,10 @@ accent `#ED3A0C`.
 ## Not designed yet
 
 - **Several sources in one picture** (OBS scenes): a compositing stage between capture
-  and encoder, inside the engine.
-- **Overlay drawn inside a fullscreen game**, webcam.
+  and encoder, inside the engine. Several sources as files of their own are built
+  (decision 15).
+- **Overlay drawn inside a game in exclusive fullscreen**: only by hooking the
+  game's drawing, which the project rules forbid. Webcam.
 
 ## Layout
 

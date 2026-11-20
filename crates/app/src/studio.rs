@@ -3,7 +3,7 @@
 use crate::{
     kit::*,
     library, settings,
-    state::{Action, Pick, State, decibels},
+    state::{Action, Pick, State, decibels, protected_video},
 };
 use eframe::egui::*;
 use glassview_engine::{MICROPHONE, SYSTEM, Target};
@@ -133,10 +133,27 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     let output = format!("Output {}×{} · {} fps", s.snap.output.0, s.snap.output.1, s.snap.fps);
     // Said because it would otherwise look like Glassview's doing.
     let border = if s.snap.bordered { "The yellow border is Windows 10's" } else { "" }.to_owned();
-    for text in [input, output, border].into_iter().filter(|text| !text.is_empty()) {
+    let mut chips: Vec<(String, Color32)> = [input, output, border].into_iter().filter(|text| !text.is_empty()).map(|text| (text, DIM)).collect();
+    // The sources recorded beside it, quietly: what each encodes, or that it is
+    // not being recorded (the Video page says why).
+    for state in &s.snap.extras {
+        let name = state.name.split(" · ").next().unwrap_or_default();
+        chips.push(match (&state.problem, name.is_empty()) {
+            (Some(_), _) => (format!("+ {}: not recorded", if name.is_empty() { "a source" } else { name }), ACCENT),
+            // Still starting.
+            (None, true) => continue,
+            (None, false) if state.encoder.is_empty() => (format!("+ {name}"), DIM),
+            (None, false) => (format!("+ {name} · {:.0} fps", state.encoded_fps), DIM),
+        });
+    }
+    if s.get("stage.on") == 1 {
+        let shows = if s.get("stage.show") == 1 { "listed programs" } else { "what is recorded" };
+        chips.push((format!("Discord window · {shows}"), DIM));
+    }
+    for (text, colour) in chips {
         let w = chip_w(ui, &text);
         if w <= row.0.width() {
-            chip(ui, row.left(w), &text, DIM, PANEL);
+            chip(ui, row.left(w), &text, colour, PANEL);
         }
     }
 }
@@ -172,8 +189,14 @@ fn preview(ui: &Ui, r: Rect, s: &mut State) {
         let words = if s.snap.stream_live { format!("LIVE {}", mmss(time.as_secs() as u32)) } else { "CONNECTING TO THE STREAM".to_owned() };
         badge(ui, pos2(x, view.top() + 10.0), if s.snap.stream_live { ACCENT } else { DIM }, &words);
     }
+    let mut y = view.top() + 40.0;
     if s.snap.frozen {
-        badge(ui, pos2(view.left() + 10.0, view.top() + 40.0), ACCENT, "WINDOWS IS HIDING THE SCREEN");
+        badge(ui, pos2(view.left() + 10.0, y), ACCENT, "WINDOWS IS HIDING THE SCREEN");
+        y += 30.0;
+    }
+    // Quiet, for as long as it lasts: the toast said it once when it began.
+    if let Some(by) = &s.snap.protected {
+        badge(ui, pos2(view.left() + 10.0, y), DIM, &format!("{} IS BLACK", protected_video(by).to_uppercase()));
     }
     // The countdown, large, over the middle of the picture.
     if let Some(at) = s.countdown {
@@ -269,7 +292,7 @@ fn kv_list(ui: &Ui, r: Rect, rows: &[(&str, String)]) {
 }
 
 /// The driver's name for the encoder, cut down to what fits a tile.
-fn encoder(name: &str) -> String {
+pub fn encoder(name: &str) -> String {
     if name.is_empty() {
         return "Idle".to_owned();
     }
@@ -338,11 +361,14 @@ fn instruments(ui: &Ui, r: Rect, s: &mut State) {
 fn side_panel(ui: &mut Ui, r: Rect, s: &mut State) {
     card(ui, r, PANEL);
     let inner = r.shrink(10.0);
-    let names: Vec<&str> = settings::PAGES.iter().map(|p| p.0).collect();
+    let shown = settings::shown_pages();
+    let names: Vec<&str> = shown.iter().map(|&page| settings::PAGES[page].0).collect();
     let tab_row = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0));
     card(ui, tab_row, SUNK);
-    if let Some(i) = tabs(ui, tab_row.shrink(3.0), "tab", &names, s.tab) {
-        s.tab = i;
+    let at = shown.iter().position(|&page| page == s.tab).unwrap_or(0);
+    s.tab = shown[at];
+    if let Some(i) = tabs(ui, tab_row.shrink(3.0), "tab", &names, at) {
+        s.tab = shown[i];
     }
     let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 56.0), inner.max);
     let page = Rect::from_min_max(pos2(inner.left() + 4.0, tab_row.bottom() + 8.0), pos2(inner.right() - 4.0, foot.top() - 8.0));

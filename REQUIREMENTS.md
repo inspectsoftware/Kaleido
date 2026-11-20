@@ -56,7 +56,11 @@ wait until the engine is competitive.
       by the rule above. Not yet tried with a real fullscreen game
 - [~] Borderless fullscreen capture: works through monitor capture; no per-game source
 - [~] Exclusive fullscreen capture: expected to work through monitor capture; not tested
-- [~] Multiple monitor capture: any one display, picked in the window; not several at once
+- [~] Multiple monitor capture: the main source and up to two more, displays or
+      windows (Video page, "Also record"), each recorded to a file of its own with the
+      same sound, on the GPU that drives it, at its own size and frame rate. Not in
+      one picture. Tested here with one display and a window; three displays and
+      NVIDIA's limit on encoders running at once not yet tried
 - [x] Region/area capture: a part of a display, marked by dragging on the preview and
       recorded at its own size
 - [ ] Webcam capture
@@ -77,7 +81,13 @@ wait until the engine is competitive.
       recording goes on in a new file. Checked with the engine's own test switch;
       not yet with a real change of mode or a real fullscreen game
 - [~] Capture exclusion and protected-content handling: a protected screen pauses
-      capture with a message and capture resumes after it; no exclusion list
+      capture with a message and capture resumes after it. Protected video (DRM:
+      a film or music service in a browser) is black where Windows blacks it out,
+      and nothing else stops: recording and instant replay go on. The window says
+      so once when it starts, naming the likely program ("Protected video in Opera
+      is black in the recording"), and keeps a quiet mark on the preview while it
+      lasts. Displays only: Windows does not say it for a captured window. Not yet
+      tried with real protected video. No exclusion list
 
 ### Recording controls
 
@@ -99,6 +109,12 @@ wait until the engine is competitive.
       time (or, if wanted, that replay is armed). It is seen but not recorded
       (checked on a real display), clicks pass through it, and its corner is a
       setting. A game that takes the whole screen for itself covers it
+- [~] In-game overlay menu, as GeForce Experience's Alt + Z: one hotkey (Alt + Z,
+      the user's to change) brings up a panel over the game with recording, pause,
+      instant replay (save, on and off), screenshot, bookmark, the microphone and
+      the output window's programs. Never recorded; works from the tray. Over
+      borderless and windowed games only: exclusive fullscreen would need hooking
+      the game. Tested off screen; not yet seen on a real screen over a real game
 - [x] Background recording: closing the window keeps Glassview in the tray with replay
       and hotkeys running; it can start with Windows, straight to the tray
 - [~] Automatic recovery after application crashes: Windows is asked to start
@@ -138,6 +154,12 @@ wait until the engine is competitive.
 - [x] Save the previous 30 seconds, minute, 5 minutes, etc.: a setting says how much
       the hotkey saves; the handle under the preview picks the length for the button
 - [x] Save multiple replays without restarting the buffer
+- [~] Instant replay of several sources at once: each extra source keeps its own
+      buffer (in temporary files of its own when long), and the clip hotkey saves the
+      same moments of every source, one file each under one time stamp, with the
+      source's name after it. A source the graphics card gives no encoder says so and
+      the others go on. Checked with a display and a window on this laptop, not on
+      three 2K displays
 - [x] Replay bookmarks: a clip carries every bookmark it reaches back to
 - [ ] Automatic replay segmentation
 - [x] Automatic game-specific replay folders
@@ -163,12 +185,17 @@ on separate tracks.
 - [x] System audio capture
 - [x] Microphone capture
 - [x] Application-specific audio capture: each program's sound is captured on its own
-      and sorted onto tracks by program name. The lists of voice chat and music
-      programs are on the Audio page
+      and sorted onto tracks by program name, or given a track of its own. The lists
+      of voice chat and music programs are on the Audio page
+- [x] Leaving programs out: a list on the Audio page of programs that are recorded on
+      no track and not in the mix, whatever the tracks ("do not record Spotify")
 - [~] Multiple simultaneous audio devices: system output plus one microphone
-- [~] Independent audio tracks: optional. Track 1 everything mixed, 2 games and other
-      programs, 3 microphone, 4 voice chat, 5 music. A track for the game alone needs
-      game detection
+- [~] Independent audio tracks: optional, two ways. Mix + separate: track 1 everything
+      mixed, 2 games and other programs, 3 microphone, 4 voice chat, 5 music. Per
+      program: 1 the mix, 2 the microphone, then four tracks that the first four
+      programs to make sound take, each named after its program and kept for good;
+      programs after them are in the mix only. Which program gets which track goes by
+      who is heard first, not by a fixed order
 - [ ] Microphone monitoring
 - [x] Audio gain control
 - [~] Noise suppression: steady noise (a fan, hiss, hum) is taken out from under the
@@ -190,8 +217,9 @@ on separate tracks.
 - [~] Audio clipping detection: the meter turns red at full scale
 - [ ] Per-application volume control
 - [~] Audio track naming: each track of a recording says what it holds ("Everything",
-      "Microphone", "Voice chat"...), which players and editors show. H.264 and HEVC
-      clips, written by Windows' writer, do not; the names are not the user's to set
+      "Microphone", "Voice chat", "Discord"...), which players and editors show. H.264
+      and HEVC clips, written by Windows' writer, do not; the names are not the user's
+      to set
 
 Essential, in the owner's words: **audio isolation**. Track 1 game, track 2 microphone,
 track 3 voice chat, track 4 music, track 5 everything else, so a recording can be
@@ -216,7 +244,13 @@ this PC (ffmpeg), not yet against Twitch or YouTube themselves.
 - [ ] Source management
 - [ ] Webcam overlays
 - [ ] Browser sources
-- [ ] Image and video sources
+- [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay and the output window for Discord, not on the user's screen. No video files yet
+- [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
+      files (WAV, MP3, M4A) on Ctrl + Shift + 5 to 8 and a volume, mixed into the
+      mix track (and the system sound track, with separate tracks) of recordings,
+      instant replay and a live stream, never played on the speakers. Not in the
+      output window for Discord yet: Discord takes a window's sound from the
+      program that owns it. Checked by reading a recording back
 - [ ] Text overlays
 - [ ] Chroma key
 - [~] Audio mixer: the stream carries the mix of system sound and microphone, with

@@ -26,7 +26,7 @@ fn ticks(time: Duration) -> i64 {
 
 /// Media Foundation, started once for whoever reads files, and left running: the
 /// readers below may outlive any one caller.
-fn media_foundation() {
+pub(crate) fn media_foundation() {
     static STARTED: Once = Once::new();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

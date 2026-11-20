@@ -1,22 +1,26 @@
 //! The engine thread: one loop that captures, converts, encodes and hands the
 //! packets to the replay buffer and the recording.
 use crate::{
-    Command, Event, Preview, Quality, Settings, Snapshot, StreamTo, Target,
+    alert::{self, Board},
+    Command, Event, Preview, Quality, Resize, Settings, Snapshot, StreamTo, Target,
     audio::{Audio, Layout},
     capture::{self, Capture},
     desktop,
     convert::Converter,
     encode::{Codec, Encoder},
+    extra::{Extra, ToExtra},
     fmp4::{Fmp4, VideoFormat},
     mux::Mux,
-    replay::{Packet, ReplayBuffer, SECOND, Track},
+    replay::{self, Packet, ReplayBuffer, SECOND, Track},
     rtmp::Stream,
+    sound::{self, Deck},
+    stage::{Stage, StageFeed, StageMode, StageWindow},
 };
 use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
         mpsc::{Receiver, Sender, TryRecvError, channel},
     },
     thread::JoinHandle,
@@ -42,10 +46,10 @@ use windows::{
 /// Textures the encoder may still be reading. With low-latency encoding it holds
 /// one or two at a time, and three more may be waiting for it; sixteen leaves a
 /// wide margin.
-const RING: usize = 16;
+pub(crate) const RING: usize = 16;
 /// A replay buffer that would weigh more than this is kept in temporary files
 /// instead of in memory.
-const REPLAY_MEMORY: u64 = 1 << 30;
+pub(crate) const REPLAY_MEMORY: u64 = 1 << 30;
 /// The disk space a buffer in files must leave free.
 const DISK_RESERVE: u64 = 4 << 30;
 /// The preview is at most this large, whatever the display is.
@@ -56,10 +60,31 @@ pub(crate) struct Shared {
     pub events: Mutex<Vec<Event>>,
     pub preview: Mutex<Option<Arc<Preview>>>,
     pub preview_asked: Mutex<Instant>,
+    /// The sound every source's files carry, while it runs. There is one sound
+    /// capture, the main source's; the extra sources are handed its packets.
+    pub sound: Mutex<Option<Sound>>,
+    /// What each extra source says about itself, in the order of the settings.
+    pub extras: Mutex<Vec<Arc<Mutex<crate::SourceState>>>>,
+    /// The main source could not get an encoder: the extra sources give theirs
+    /// back, since a graphics card runs only so many at once and the main
+    /// source matters most. Cleared when it has one.
+    pub yield_encoders: AtomicBool,
 }
 
+/// The sound tracks as a file writer needs them described.
+#[derive(Clone)]
+pub(crate) struct Sound {
+    pub types: Vec<IMFMediaType>,
+    pub names: Vec<String>,
+    /// Which tracks at which bit rate: a buffer that holds packets of other
+    /// tracks must start afresh.
+    pub kind: (Layout, u32),
+}
+// Media types are thread-safe, but the bindings cannot know that.
+unsafe impl Send for Sound {}
+
 impl Shared {
-    fn emit(&self, event: Event) {
+    pub(crate) fn emit(&self, event: Event) {
         self.events.lock().unwrap().push(event);
     }
     pub(crate) fn fail(&self, text: impl Into<String>) {
@@ -78,11 +103,20 @@ pub(crate) enum Message {
 }
 
 /// Which audio tracks the settings ask for.
-fn layout(settings: &Settings) -> Layout {
-    match (settings.separate_audio, settings.app_tracks.is_empty()) {
-        (false, _) => Layout::Mixed,
-        (true, true) => Layout::Separate,
-        (true, false) => Layout::Apps(settings.app_tracks.clone()),
+pub(crate) fn layout(settings: &Settings) -> Layout {
+    match (settings.separate_audio, settings.program_tracks, settings.app_tracks.is_empty()) {
+        (false, ..) => Layout::Mixed,
+        (true, 0, true) => Layout::Separate,
+        (true, 0, false) => Layout::Apps(settings.app_tracks.clone()),
+        (true, count, _) => Layout::Programs(count),
+    }
+}
+
+/// A display's name with its new size, after it changed; a window keeps its name.
+fn desktop_name(capture: &Capture, was: &str) -> String {
+    match was.split_once(" · ") {
+        Some((display, _)) if !capture.is_window() && display.starts_with("Display") => format!("{display} · {}×{}", capture.width, capture.height),
+        _ => was.to_owned(),
     }
 }
 
@@ -91,7 +125,7 @@ fn layout(settings: &Settings) -> Layout {
 /// the frame rate; above that more slowly, because frames that close together
 /// differ less: four times the frames (240 fps) get about two and a half times
 /// the bits, not four.
-fn automatic_bitrate(size: (u32, u32), fps: u32, quality: Quality) -> u32 {
+pub(crate) fn automatic_bitrate(size: (u32, u32), fps: u32, quality: Quality) -> u32 {
     // Bits per pixel per frame at 60 fps.
     let density = match quality {
         Quality::Low => 0.07,
@@ -119,15 +153,31 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
         // Without this, waits are rounded up to 15.6 ms and frames come unevenly.
         timeBeginPeriod(1);
     }
+    // The one clock (decision 6): every source's pictures and the sound are
+    // timed from this moment, whichever pipeline makes them. So the extra
+    // sources' files line up with the main one's, and sound handed from one
+    // pipeline to the next goes on where it was.
+    let epoch = Instant::now();
     let mut pipeline: Option<Pipeline> = None;
     let mut wanted = fixed(&settings);
     // Threads still writing a file. They are joined before the engine ends.
     let mut writers: Vec<JoinHandle<()>> = Vec::new();
+    let mut extras: Vec<Extra> = Vec::new();
+    follow_extras(&mut extras, &settings, &shared, epoch, &mut writers);
     let mut retry = Instant::now();
     // A recording that capture's restart cut short: it goes on when capture is back.
     // So does a live stream.
     let mut resume = false;
     let mut resume_stream: Option<StreamTo> = None;
+    // The stage window, when it is wanted. It outlives pipelines. What it shows
+    // is the pipeline's picture, or the feed's.
+    let mut stage: Option<StageWindow> = None;
+    let mut stage_mode = StageMode::Off;
+    let mut feed: Option<StageFeed> = None;
+    // The alert picture on show, for the pipeline and the stage feed to draw.
+    let alerts: Board = Board::default();
+    // The sound asked for at a hotkey, for the sound thread to mix in.
+    let sounds: Deck = Deck::default();
     'engine: loop {
         loop {
             match inbox.try_recv() {
@@ -137,13 +187,125 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                     if let Some(running) = &mut pipeline {
                         running.apply(&settings);
                     }
+                    follow_extras(&mut extras, &settings, &shared, epoch, &mut writers);
                 }
-                Ok(Message::Command(command)) => match (&mut pipeline, command) {
-                    (Some(running), command) => running.command(command, &settings, &shared, &mut writers),
-                    // Capture is on its way back: a recording asked for now starts with it.
-                    (None, Command::Record(on)) => resume = on,
-                    (None, _) => shared.fail("Capture is not running yet"),
+                Ok(Message::Command(Command::Stage(mode))) => {
+                    match (&stage_mode, &mode, &feed) {
+                        (old, new, _) if old == new => {}
+                        (StageMode::Programs(_), StageMode::Programs(list), Some(running)) => running.set_programs(list.clone()),
+                        _ => {
+                            // Whatever drew into the window goes before anything else does.
+                            if let Some(running) = &mut pipeline {
+                                running.stage = None;
+                                running.stage_failed = false;
+                            }
+                            feed = None;
+                            if mode == StageMode::Off {
+                                stage = None;
+                            } else if stage.is_none() {
+                                stage = StageWindow::open();
+                                if stage.is_none() {
+                                    shared.fail("The output window could not be opened");
+                                }
+                            }
+                            if let (StageMode::Programs(list), Some(window)) = (&mode, &stage) {
+                                feed = Some(StageFeed::start(window.handle, list.clone(), alerts.clone()));
+                            }
+                        }
+                    }
+                    stage_mode = mode;
+                }
+                Ok(Message::Command(Command::Alert(picture))) => {
+                    let told = shared.clone();
+                    alert::show(&alerts, picture, move |why| told.fail(why));
+                }
+                Ok(Message::Command(Command::Sound(played))) => match &pipeline {
+                    Some(running) if running.encoder.is_some() => {
+                        let told = shared.clone();
+                        sound::play(&sounds, played, move |why| told.fail(why));
+                    }
+                    _ => shared.fail("Nothing is being recorded to play the sound into: turn on instant replay, or record"),
                 },
+                Ok(Message::Command(Command::StageShow(program))) => match &feed {
+                    Some(running) => running.pin(program),
+                    None => shared.fail("To pick a program for the output window, set it to show listed programs"),
+                },
+                // Every source records, each to a file of its own under one time stamp.
+                Ok(Message::Command(Command::Record(true))) => {
+                    let main = pipeline.as_ref().is_none_or(|running| running.recording.is_none());
+                    let joining: Vec<&Extra> = extras.iter().filter(|extra| extra.can_record()).collect();
+                    if !main && joining.is_empty() {
+                        continue;
+                    }
+                    let names: Vec<String> = joining.iter().map(|extra| extra.name()).collect();
+                    let paths = match files(&settings, "", "mp4", &names) {
+                        Ok(paths) => paths,
+                        Err(e) => {
+                            shared.fail(format!("Cannot record to {}: {e}", settings.folder.display()));
+                            continue;
+                        }
+                    };
+                    match &mut pipeline {
+                        Some(running) if main => running.record(paths[0].clone(), &settings, &shared, &mut writers),
+                        Some(_) => {}
+                        // Capture is on its way back: a recording asked for now starts with it.
+                        None => resume = true,
+                    }
+                    for (extra, path) in joining.into_iter().zip(&paths[1..]) {
+                        extra.send(ToExtra::Record(Some(path.clone())));
+                    }
+                }
+                Ok(Message::Command(Command::Record(false))) => {
+                    resume = false;
+                    if let Some(running) = &mut pipeline {
+                        running.command(Command::Record(false), &settings, &shared, &mut writers);
+                    }
+                    extras.iter().for_each(|extra| extra.send(ToExtra::Record(None)));
+                }
+                // The same moments of every source, each as a file of its own.
+                Ok(Message::Command(Command::SaveClip { last })) => {
+                    if settings.replay.is_none() {
+                        shared.fail("Instant replay is off");
+                        continue;
+                    }
+                    let main = pipeline.as_ref().and_then(|running| running.replay.as_ref()).and_then(ReplayBuffer::end);
+                    let saving: Vec<&Extra> = extras.iter().filter(|extra| extra.end().is_some()).collect();
+                    let ends: Vec<Option<i64>> = std::iter::once(main).chain(saving.iter().map(|extra| extra.end())).collect();
+                    let Some(from) = replay::clip_from(&ends, last) else {
+                        shared.fail("Instant replay has nothing to save yet");
+                        continue;
+                    };
+                    let names: Vec<String> = saving.iter().map(|extra| extra.name()).collect();
+                    let paths = match files(&settings, "Clip ", "mp4", &names) {
+                        Ok(paths) => paths,
+                        Err(e) => {
+                            shared.fail(format!("Cannot save to {}: {e}", settings.folder.display()));
+                            continue;
+                        }
+                    };
+                    match &mut pipeline {
+                        Some(running) => running.save_clip(from, paths[0].clone(), &settings, &shared, &mut writers),
+                        None => shared.fail("Capture is not running yet"),
+                    }
+                    for (extra, path) in saving.into_iter().zip(&paths[1..]) {
+                        extra.send(ToExtra::Clip { from, path: path.clone() });
+                    }
+                }
+                Ok(Message::Command(command)) => {
+                    // What is done to a recording is done to every source's.
+                    match &command {
+                        Command::Pause(pause) => extras.iter().for_each(|extra| extra.send(ToExtra::Pause(*pause))),
+                        Command::Bookmark => {
+                            let now = (epoch.elapsed().as_nanos() / 100) as i64;
+                            extras.iter().for_each(|extra| extra.send(ToExtra::Mark(now)));
+                        }
+                        _ => {}
+                    }
+                    match &mut pipeline {
+                        Some(running) => running.command(command, &settings, &shared, &mut writers),
+                        None => shared.fail("Capture is not running yet"),
+                    }
+                }
                 Ok(Message::Quit) | Err(TryRecvError::Disconnected) => break 'engine,
                 Err(TryRecvError::Empty) => break,
             }
@@ -160,10 +322,13 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 std::thread::sleep(Duration::from_millis(20));
                 continue;
             }
-            match Pipeline::open(&settings) {
+            match Pipeline::open(&settings, alerts.clone(), sounds.clone(), epoch, shared.clone()) {
                 Ok(mut opened) => {
                     if std::mem::take(&mut resume) {
-                        opened.command(Command::Record(true), &settings, &shared, &mut writers);
+                        match files(&settings, "", "mp4", &[]) {
+                            Ok(paths) => opened.record(paths[0].clone(), &settings, &shared, &mut writers),
+                            Err(e) => shared.fail(format!("Cannot record to {}: {e}", settings.folder.display())),
+                        }
                     }
                     if let Some(to) = resume_stream.take() {
                         opened.command(Command::Stream(Some(to)), &settings, &shared, &mut writers);
@@ -177,7 +342,20 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             }
             continue;
         };
-        if let Err(e) = running.tick(&settings, &shared) {
+        running.share_sound = !extras.is_empty();
+        let ticked = running.tick(&settings, &shared, stage.as_ref().filter(|_| stage_mode == StageMode::Recorded));
+        // The sound heard this frame goes into every extra source's files too.
+        if !running.heard.is_empty() {
+            let heard = std::mem::take(&mut running.heard);
+            extras.iter().for_each(|extra| extra.send(ToExtra::Heard(heard.clone())));
+        }
+        // The picture changed size: unless the user wants a new file for that,
+        // capture starts again and everything after it goes on as it was.
+        let ticked = match ticked {
+            Err(e) if e.code() == DXGI_ERROR_MODE_CHANGE_IN_PROGRESS && settings.resize != Resize::NewFile => running.resize(&settings),
+            other => other,
+        };
+        if let Err(e) = ticked {
             // The display changed size, the GPU reset, or the encoder gave up.
             // Dropping the pipeline completes the recording; say why, start again,
             // and go on recording in a new file.
@@ -192,8 +370,12 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
         }
     }
     // Dropping the pipeline closes the recording's channel; its thread then
-    // completes the file, and the join below waits for that.
+    // completes the file, and the join below waits for that. An extra source's
+    // thread does the same for its own files before it ends.
     drop(pipeline);
+    writers.extend(extras.drain(..).filter_map(Extra::stop));
+    drop(feed);
+    drop(stage);
     for writer in writers {
         let _ = writer.join();
     }
@@ -203,8 +385,27 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     }
 }
 
+/// Starts, ends and updates the extra sources to match the settings, keeping
+/// each one that is still asked for: it goes on with its recording and its
+/// replay buffer. One that is no longer asked for completes its files.
+fn follow_extras(extras: &mut Vec<Extra>, settings: &Settings, shared: &Arc<Shared>, epoch: Instant, writers: &mut Vec<JoinHandle<()>>) {
+    let mut old = std::mem::take(extras);
+    for source in &settings.extra_sources {
+        match old.iter().position(|extra| extra.source.target == source.target) {
+            Some(at) => {
+                let mut extra = old.remove(at);
+                extra.apply(settings, *source);
+                extras.push(extra);
+            }
+            None => extras.push(Extra::start(settings.clone(), *source, shared.clone(), epoch)),
+        }
+    }
+    writers.extend(old.into_iter().filter_map(Extra::stop));
+    *shared.extras.lock().unwrap() = extras.iter().map(|extra| extra.state.clone()).collect();
+}
+
 /// What the thread that owns a recording's file is sent.
-enum ToFile {
+pub(crate) enum ToFile {
     /// The video format and each audio track's: sent once, before any packet.
     Formats(Formats),
     Packet(Packet),
@@ -214,7 +415,7 @@ enum ToFile {
 
 /// The format of the video and of each audio track. Media types are thread-safe,
 /// but the bindings cannot know that.
-struct Formats {
+pub(crate) struct Formats {
     /// For Windows' writer, which makes clips: the video, then each audio track.
     sink: (IMFMediaType, Vec<IMFMediaType>),
     /// For our own writer, which makes recordings.
@@ -226,12 +427,19 @@ unsafe impl Send for Formats {}
 
 impl Formats {
     /// `None` until the encoder has put out its first keyframe.
-    fn of(running: &(Encoder, Audio)) -> Option<Self> {
-        Some(Self { sink: (running.0.stream_type()?, running.1.stream_types()), video: running.0.format()?, names: running.1.names.clone() })
+    pub(crate) fn new(video: &Encoder, sound: Option<&Sound>) -> Option<Self> {
+        let (types, names) = sound.map_or((Vec::new(), Vec::new()), |sound| (sound.types.clone(), sound.names.clone()));
+        Some(Self { sink: (video.stream_type()?, types), video: video.format()?, names })
     }
 }
 
-struct Recording {
+impl Sound {
+    fn of(audio: &Audio, kind: (Layout, u32)) -> Self {
+        Self { types: audio.stream_types(), names: audio.names(), kind }
+    }
+}
+
+pub(crate) struct Recording {
     /// Dropping this completes the file.
     to_file: Sender<ToFile>,
     /// The formats have been sent: the first keyframe has arrived.
@@ -254,6 +462,59 @@ struct Recording {
 }
 
 impl Recording {
+    /// Starts the thread that writes the file at `path`. `saved` is the event
+    /// that tells of the finished file; `who` names the source in what goes wrong.
+    pub(crate) fn open(path: PathBuf, settings: &Settings, shared: &Arc<Shared>, thumbnail: Option<capture::Grab>, saved: fn(PathBuf) -> Event, who: String, writers: &mut Vec<JoinHandle<()>>) -> Self {
+        let (to_file, inbox) = channel();
+        let (shared, beside) = (shared.clone(), settings.library_data.clone());
+        writers.push(std::thread::spawn(move || record(path, inbox, shared, beside, thumbnail, saved, &who)));
+        Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN, first: None }
+    }
+
+    /// A file must start on a keyframe. With instant replay on, the newest one
+    /// is already in the buffer, at most two seconds back: the file starts
+    /// from it instead of waiting for the next.
+    pub(crate) fn lead(&mut self, formats: Option<Formats>, replay: Option<&ReplayBuffer>) {
+        let lead = replay.map_or(Vec::new(), |replay| replay.last(Duration::ZERO));
+        if let (Some(formats), false) = (formats, lead.is_empty()) {
+            self.started = self.to_file.send(ToFile::Formats(formats)).is_ok();
+            for packet in lead.iter().filter_map(|stored| stored.load().ok()) {
+                self.take(&packet);
+            }
+        }
+    }
+
+    /// Hands a packet on. The file is told its formats at the first keyframe;
+    /// nothing goes before it. False when the file's thread has gone.
+    pub(crate) fn pass(&mut self, packet: &Packet, formats: impl FnOnce() -> Option<Formats>) -> bool {
+        if !self.started && packet.track == Track::Video && packet.key {
+            if let Some(formats) = formats() {
+                self.started = self.to_file.send(ToFile::Formats(formats)).is_ok();
+            }
+        }
+        !self.started || self.take(packet)
+    }
+
+    /// Holds the recording or goes on with it. True when it goes on: the
+    /// encoder should then make a keyframe, which the file goes on from.
+    pub(crate) fn pause(&mut self, pause: bool) -> bool {
+        match (pause, self.paused.take()) {
+            (true, since) => self.paused = since.or(Some(Instant::now())),
+            (false, Some(since)) => {
+                self.paused_total += since.elapsed();
+                self.resuming = true;
+                return true;
+            }
+            (false, None) => {}
+        }
+        false
+    }
+
+    /// How much it holds so far, standing still while paused.
+    pub(crate) fn length(&self) -> Duration {
+        self.since.elapsed().saturating_sub(self.paused_total + self.paused.map_or(Duration::ZERO, |since| since.elapsed()))
+    }
+
     /// Sends a packet to the file, unless a pause says not to. False when the
     /// file's thread has gone, which means it failed and has said so.
     fn take(&mut self, packet: &Packet) -> bool {
@@ -281,7 +542,7 @@ impl Recording {
 impl Recording {
     /// Passes a bookmark set at stream time `at` on to the file. One set during
     /// a pause marks nothing that is in the file, and is left out.
-    fn mark(&self, at: i64) {
+    pub(crate) fn mark(&self, at: i64) {
         if let (Some(first), None, false) = (self.first, self.paused, self.resuming) {
             let _ = self.to_file.send(ToFile::Mark((at - self.shift - first).max(0)));
         }
@@ -290,11 +551,11 @@ impl Recording {
 
 /// Half a second of measurements, turned into the numbers the snapshot shows.
 #[derive(Default)]
-struct Window {
-    frames: u32,
-    bytes: usize,
-    ticks: u32,
-    work: Duration,
+pub(crate) struct Window {
+    pub frames: u32,
+    pub bytes: usize,
+    pub ticks: u32,
+    pub work: Duration,
 }
 
 struct Pipeline {
@@ -312,7 +573,17 @@ struct Pipeline {
     ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     to_preview: Converter,
     preview: (ID3D11Texture2D, ID3D11VideoProcessorOutputView),
+    preview_size: (u32, u32),
     preview_reader: capture::Readback,
+    /// Drawing into the stage window, while there is one.
+    stage: Option<Stage>,
+    /// Drawing into it failed; not tried again until it is turned off and on.
+    stage_failed: bool,
+    /// The alert picture on show, and what lays it over the frame.
+    alerts: Board,
+    alert_drawer: Option<alert::Drawer>,
+    /// The sound asked for at a hotkey, handed to each sound thread.
+    sounds: Deck,
     /// The encoder and the sound that goes with it. They run only while
     /// something wants their packets.
     encoder: Option<(Encoder, Audio)>,
@@ -333,61 +604,98 @@ struct Pipeline {
     window: Window,
     window_start: Instant,
     shown: Snapshot,
+    /// There are extra sources: the sound packets of each frame are kept in
+    /// `heard` for the engine loop to hand on.
+    share_sound: bool,
+    heard: Vec<Packet>,
+    shared: Arc<Shared>,
+}
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        // Its sound goes with it; the extra sources wait for the next one's.
+        *self.shared.sound.lock().unwrap() = None;
+    }
+}
+
+/// Capture of `target` on the graphics card that drives it, with the source's
+/// name and refresh rate and, for a part of a display, the part: cut to what
+/// the display has, and never tiny.
+pub(crate) fn open_capture(target: Target) -> Result<(Capture, String, u32, Option<[u32; 4]>)> {
+    let displays = capture::displays()?;
+    let first = displays.first().ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
+    let (capture, name, refresh) = match target {
+        Target::Display(index) | Target::Region(index, _) => {
+            let display = displays.get(index).unwrap_or(first);
+            (Capture::open(display)?, display.name.clone(), display.refresh)
+        }
+        // A window is drawn by whichever graphics card; the primary display's does the work.
+        Target::Window(handle) => (Capture::open_window(handle, first)?, desktop::window_title(handle), first.refresh),
+    };
+    let part = match target {
+        Target::Region(_, [left, top, width, height]) => {
+            let (left, top) = (left.min(capture.width.saturating_sub(64)), top.min(capture.height.saturating_sub(64)));
+            Some([left, top, width.clamp(64, capture.width - left) & !1, height.clamp(64, capture.height - top) & !1])
+        }
+        _ => None,
+    };
+    let name = part.map_or(name.clone(), |[.., width, height]| format!("{} · part {width}×{height}", name.split(" · ").next().unwrap_or_default()));
+    Ok((capture, name, refresh, part))
+}
+
+/// The size of what is captured, and of the video made from it at `height`.
+/// Encoders want even sizes.
+pub(crate) fn sizes(capture: &Capture, part: Option<[u32; 4]>, height: Option<u32>) -> ((u32, u32), (u32, u32)) {
+    let (width, high) = part.map_or((capture.width & !1, capture.height & !1), |[.., width, height]| (width, height));
+    let output = match height {
+        Some(target) if target < high => ((width as u64 * target as u64 / high as u64) as u32 & !1, target & !1),
+        _ => (width, high),
+    };
+    ((width, high), output)
+}
+
+/// What hands the capture device to Media Foundation's encoders.
+pub(crate) fn device_manager(device: &ID3D11Device) -> Result<IMFDXGIDeviceManager> {
+    unsafe {
+        let (mut token, mut manager) = (0, None);
+        MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+        let manager = manager.unwrap();
+        manager.ResetDevice(device, token)?;
+        Ok(manager)
+    }
+}
+
+/// The textures frames are converted into for the encoder, used in turn.
+pub(crate) fn encoder_ring(device: &ID3D11Device, to_encoder: &Converter, output: (u32, u32)) -> Result<Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>> {
+    (0..RING)
+        .map(|_| {
+            let texture = capture::texture(device, output.0, output.1, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, 0)?;
+            let view = to_encoder.target(&texture)?;
+            Ok((texture, view))
+        })
+        .collect()
 }
 
 impl Pipeline {
-    fn open(settings: &Settings) -> Result<Self> {
-        let displays = capture::displays()?;
-        let first = displays.first().ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
-        let (capture, name, refresh) = match settings.source {
-            Target::Display(index) | Target::Region(index, _) => {
-                let display = displays.get(index).unwrap_or(first);
-                (Capture::open(display)?, display.name.clone(), display.refresh)
-            }
-            // A window is drawn by whichever graphics card; the primary display's does the work.
-            Target::Window(handle) => (Capture::open_window(handle, first)?, desktop::window_title(handle), first.refresh),
-        };
-        // A part of the display, cut to what the display has, and never tiny.
-        let part = match settings.source {
-            Target::Region(_, [left, top, width, height]) => {
-                let (left, top) = (left.min(capture.width.saturating_sub(64)), top.min(capture.height.saturating_sub(64)));
-                Some([left, top, width.clamp(64, capture.width - left) & !1, height.clamp(64, capture.height - top) & !1])
-            }
-            _ => None,
-        };
-        let name = part.map_or(name.clone(), |[.., width, height]| format!("{} · part {width}×{height}", name.split(" · ").next().unwrap_or_default()));
-        // Encoders want even sizes.
-        let (width, height) = part.map_or((capture.width & !1, capture.height & !1), |[.., width, height]| (width, height));
-        let output = match settings.height {
-            Some(target) if target < height => ((width as u64 * target as u64 / height as u64) as u32 & !1, target & !1),
-            _ => (width, height),
-        };
+    fn open(settings: &Settings, alerts: Board, sounds: Deck, epoch: Instant, shared: Arc<Shared>) -> Result<Self> {
+        let (capture, name, refresh, part) = open_capture(settings.source)?;
+        let ((width, height), output) = sizes(&capture, part, settings.height);
         let scale = (PREVIEW.0 as f64 / width as f64).min(PREVIEW.1 as f64 / height as f64).min(1.0);
         let small = ((width as f64 * scale) as u32 & !1, (height as f64 * scale) as u32 & !1);
         let fps = settings.fps.clamp(1, 240);
         let bitrate = settings.bitrate.unwrap_or(automatic_bitrate(output, fps, settings.quality));
 
         let (device, context) = (&capture.device, &capture.context);
-        let manager = unsafe {
-            let (mut token, mut manager) = (0, None);
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
-            let manager = manager.unwrap();
-            manager.ResetDevice(device, token)?;
-            manager
-        };
+        let manager = device_manager(device)?;
         let from = (capture.width, capture.height);
         let to_encoder = Converter::new(device, context, &capture.frame, from, part, output, fps, true)?;
-        let mut ring = Vec::new();
-        for _ in 0..RING {
-            let texture = capture::texture(device, output.0, output.1, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, 0)?;
-            let view = to_encoder.target(&texture)?;
-            ring.push((texture, view));
-        }
+        let ring = encoder_ring(device, &to_encoder, output)?;
         let to_preview = Converter::new(device, context, &capture.frame, from, part, small, fps, false)?;
         let preview = capture::texture(device, small.0, small.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
         let preview_view = to_preview.target(&preview)?;
         let preview_reader = capture::Readback::new(device, &preview)?;
 
+        let alert_drawer = alert::Drawer::new(&capture.device).ok();
         let mut pipeline = Self {
             fixed: fixed(settings),
             name,
@@ -402,7 +710,13 @@ impl Pipeline {
             ring,
             to_preview,
             preview: (preview, preview_view),
+            preview_size: small,
             preview_reader,
+            stage: None,
+            stage_failed: false,
+            alert_drawer,
+            alerts,
+            sounds,
             encoder: None,
             warming: false,
             replay: None,
@@ -410,12 +724,16 @@ impl Pipeline {
             stream: None,
             stream_sent: 0,
             marks: Vec::new(),
-            epoch: Instant::now(),
-            tick: 0,
+            epoch,
+            // The frame the shared clock is at.
+            tick: (epoch.elapsed().as_secs_f64() * fps as f64) as u64,
             packets: Vec::new(),
             window: Window::default(),
             window_start: Instant::now(),
             shown: Snapshot::default(),
+            share_sound: false,
+            heard: Vec::new(),
+            shared,
         };
         pipeline.apply(settings);
         Ok(pipeline)
@@ -423,31 +741,19 @@ impl Pipeline {
 
     /// Takes over the settings that can change while running.
     fn apply(&mut self, settings: &Settings) {
-        match settings.replay {
-            None => self.replay = None,
-            Some(keep) => {
-                // What the buffer will weigh: the video at its bit rate, plus every audio track.
-                let per_second = self.bitrate as u64 / 8 + layout(settings).tracks() as u64 * settings.audio_kilobits as u64 * 125;
-                let weight = per_second * keep.as_secs().max(1);
-                let on_disk = weight > REPLAY_MEMORY;
-                match &mut self.replay {
-                    Some(buffer) if buffer.is_on_disk() == on_disk => buffer.set_keep(keep),
-                    // A change between memory and files starts the buffer afresh.
-                    _ => self.replay = Some(new_replay(keep, weight)),
-                }
-            }
-        }
+        follow_replay(&mut self.replay, settings, self.bitrate);
         if let Some((_, audio)) = &self.encoder {
             for (which, on) in [settings.system_audio, settings.microphone].into_iter().enumerate() {
                 audio.mixer.enabled[which].store(on, Relaxed);
                 audio.mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
             }
             *audio.mixer.voice.lock().unwrap() = settings.voice;
+            *audio.mixer.left_out.lock().unwrap() = settings.left_out.clone();
         }
     }
 
     /// One frame: wait for its moment, then capture, convert, encode, route.
-    fn tick(&mut self, settings: &Settings, shared: &Arc<Shared>) -> Result<()> {
+    fn tick(&mut self, settings: &Settings, shared: &Arc<Shared>, stage: Option<&StageWindow>) -> Result<()> {
         let period = Duration::from_secs_f64(1.0 / self.fps as f64);
         let deadline = self.epoch + period.mul_f64(self.tick as f64);
         // Waiting on the display paces the loop and keeps the newest image at hand.
@@ -461,6 +767,10 @@ impl Pipeline {
 
         let work_started = Instant::now();
         self.capture.compose(settings.cursor, settings.clicks);
+        if let Some(drawer) = &mut self.alert_drawer {
+            drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), &self.alerts);
+        }
+        self.show_stage(stage, shared);
         // About thirty pictures a second is plenty for the preview, whatever the
         // frame rate, and only while a window shows it.
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_secs(1);
@@ -479,22 +789,33 @@ impl Pipeline {
             self.stream = None;
         }
         if self.replay.is_none() && self.recording.is_none() && self.stream.is_none() {
-            self.encoder = None;
+            if self.encoder.take().is_some() {
+                *shared.sound.lock().unwrap() = None;
+            }
         } else {
             if self.encoder.is_none() {
                 // The bit rate was worked out for H.264; a thriftier codec needs less.
                 // One the user set is taken as it is.
                 let rate = |codec: Codec| if settings.bitrate.is_some() { self.bitrate } else { (self.bitrate as f64 * codec.thrift()) as u32 };
+                // A graphics card runs only so many encoders: if the extra
+                // sources hold them, they give theirs up for this one.
+                let given_up = |e: Error| {
+                    shared.yield_encoders.store(true, Relaxed);
+                    e
+                };
                 let encoder = match Encoder::new(&self.manager, settings.codec, self.output, self.fps, rate(settings.codec)) {
                     Ok(encoder) => encoder,
                     // Every GPU that encodes at all has H.264.
                     Err(_) if settings.codec != Codec::H264 => {
                         shared.fail(format!("This display's graphics card cannot encode {:?}. Using H.264", settings.codec));
-                        Encoder::new(&self.manager, Codec::H264, self.output, self.fps, self.bitrate)?
+                        Encoder::new(&self.manager, Codec::H264, self.output, self.fps, self.bitrate).map_err(given_up)?
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(given_up(e)),
                 };
-                self.encoder = Some((encoder, Audio::start(self.epoch, settings.audio_kilobits, layout(settings))?));
+                shared.yield_encoders.store(false, Relaxed);
+                let audio = Audio::start(self.epoch, settings.audio_kilobits, layout(settings), self.sounds.clone())?;
+                *shared.sound.lock().unwrap() = Some(Sound::of(&audio, (self.fixed.6.clone(), self.fixed.5)));
+                self.encoder = Some((encoder, audio));
                 self.warming = true;
                 self.apply(settings);
             }
@@ -529,14 +850,11 @@ impl Pipeline {
             if packet.track == Track::Video {
                 self.window.frames += 1;
                 self.window.bytes += packet.data.len();
+            } else if self.share_sound {
+                self.heard.push(packet.clone());
             }
-            if let (Some(recording), Some(running)) = (&mut self.recording, &self.encoder) {
-                if !recording.started && packet.track == Track::Video && packet.key {
-                    if let Some(formats) = Formats::of(running) {
-                        recording.started = recording.to_file.send(ToFile::Formats(formats)).is_ok();
-                    }
-                }
-                if recording.started && !recording.take(&packet) {
+            if let Some(recording) = &mut self.recording {
+                if !recording.pass(&packet, || formats(&self.encoder, &self.fixed)) {
                     self.recording = None;
                 }
             }
@@ -571,6 +889,60 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Captures again after the source changed size, keeping the encoder, the
+    /// recording, instant replay and the stream as they are: the new picture is
+    /// fitted into the old size, or stretched to it. A part of a display is
+    /// not followed: the part means nothing at another size.
+    fn resize(&mut self, settings: &Settings) -> Result<()> {
+        if self.part.is_some() {
+            return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
+        }
+        self.stage = None;
+        self.capture.reopen()?;
+        let (device, context) = (&self.capture.device, &self.capture.context);
+        let from = (self.capture.width, self.capture.height);
+        self.to_encoder = Converter::new(device, context, &self.capture.frame, from, None, self.output, self.fps, true)?;
+        let small = self.preview_size;
+        self.to_preview = Converter::new(device, context, &self.capture.frame, from, None, small, self.fps, false)?;
+        if settings.resize == Resize::Fit {
+            self.to_encoder.place(crate::stage::fit(from, self.output));
+        }
+        self.to_preview.place(crate::stage::fit(from, small));
+        for (texture, view) in &mut self.ring {
+            *view = self.to_encoder.target(texture)?;
+        }
+        self.preview.1 = self.to_preview.target(&self.preview.0)?;
+        self.name = desktop_name(&self.capture, &self.name);
+        Ok(())
+    }
+
+    /// Draws the picture into the stage window, if there is one. Trouble there is
+    /// said once and leaves the recording alone.
+    fn show_stage(&mut self, window: Option<&StageWindow>, shared: &Shared) {
+        let Some(window) = window else {
+            self.stage = None;
+            return;
+        };
+        if self.stage_failed {
+            return;
+        }
+        if self.stage.as_ref().map(|stage| stage.handle) != Some(window.handle) {
+            let from = (self.capture.width, self.capture.height);
+            match Stage::new(&self.capture.device, &self.capture.context, &self.capture.frame, from, self.part, self.fps, window.handle) {
+                Ok(opened) => self.stage = Some(opened),
+                Err(e) => {
+                    self.stage_failed = true;
+                    return shared.fail(format!("Glassview could not draw into the output window: {}", e.message()));
+                }
+            }
+        }
+        if let Err(e) = self.stage.as_mut().unwrap().show() {
+            self.stage = None;
+            self.stage_failed = true;
+            shared.fail(format!("The output window stopped showing the picture: {}", e.message()));
+        }
+    }
+
     fn publish(&mut self, shared: &Shared) {
         let elapsed = self.window_start.elapsed();
         if elapsed >= Duration::from_millis(500) {
@@ -585,6 +957,10 @@ impl Pipeline {
             self.shown.stream_megabits = sent.saturating_sub(self.stream_sent) as f32 * 8.0 / 1e6 / elapsed.as_secs_f32();
             self.stream_sent = sent;
             self.window_start = Instant::now();
+            // A program that takes a track names it, in files started from now on.
+            if let (Some((_, audio)), Some(sound)) = (&self.encoder, shared.sound.lock().unwrap().as_mut()) {
+                sound.names = audio.names();
+            }
         }
         self.shown.source = self.name.clone();
         self.shown.input = self.part.map_or((self.capture.width, self.capture.height), |[.., width, height]| (width, height));
@@ -596,7 +972,7 @@ impl Pipeline {
         self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency() * 1000.0);
         self.shown.levels = running.map_or([0.0; 2], |(_, audio)| [0, 1].map(|i| f32::from_bits(audio.mixer.level[i].load(Relaxed))));
         self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
-        self.shown.recording = self.recording.as_ref().map(|r| r.since.elapsed().saturating_sub(r.paused_total + r.paused.map_or(Duration::ZERO, |since| since.elapsed())));
+        self.shown.recording = self.recording.as_ref().map(Recording::length);
         self.shown.paused = self.recording.as_ref().is_some_and(|r| r.paused.is_some());
         self.shown.streaming = self.stream.as_ref().map(|(stream, ..)| stream.since.elapsed());
         self.shown.stream_live = self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.live.load(Relaxed));
@@ -604,47 +980,29 @@ impl Pipeline {
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
         (self.shown.frozen, self.shown.recovered, self.shown.bordered) = (self.capture.lost(), self.capture.recovered, self.capture.bordered());
+        self.shown.protected = self.capture.protected();
         *shared.snapshot.lock().unwrap() = self.shown.clone();
+    }
+
+    /// Starts recording to `path`, unless a recording is running.
+    fn record(&mut self, path: PathBuf, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
+        if self.recording.is_some() {
+            return;
+        }
+        let thumbnail = self.thumbnail(settings);
+        let mut recording = Recording::open(path, settings, shared, thumbnail, Event::RecordingSaved, String::new(), writers);
+        recording.lead(formats(&self.encoder, &self.fixed), self.replay.as_ref());
+        self.recording = Some(recording);
     }
 
     fn command(&mut self, command: Command, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
         match command {
-            Command::Record(true) if self.recording.is_none() => match file(settings, "", "mp4") {
-                Ok(path) => {
-                    let (to_file, inbox) = channel();
-                    let shared = shared.clone();
-                    let (beside, thumbnail) = (settings.library_data.clone(), self.thumbnail(settings));
-                    writers.push(std::thread::spawn(move || record(path, inbox, shared, beside, thumbnail)));
-                    let mut recording = Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN, first: None };
-                    // A file must start on a keyframe. With instant replay on, the
-                    // newest one is already in the buffer, at most two seconds
-                    // back: start from it instead of waiting for the next.
-                    let formats = self.encoder.as_ref().and_then(Formats::of);
-                    let lead = self.replay.as_ref().map_or(Vec::new(), |replay| replay.last(Duration::ZERO));
-                    if let (Some(formats), false) = (formats, lead.is_empty()) {
-                        recording.started = recording.to_file.send(ToFile::Formats(formats)).is_ok();
-                        for packet in lead.iter().filter_map(|stored| stored.load().ok()) {
-                            recording.take(&packet);
-                        }
-                    }
-                    self.recording = Some(recording);
-                }
-                Err(e) => shared.fail(format!("Cannot record to {}: {e}", settings.folder.display())),
-            },
             // Dropping the recording closes its channel; its thread completes the file.
             Command::Record(false) => self.recording = None,
             Command::Pause(pause) => {
                 let Some(recording) = &mut self.recording else { return };
-                match (pause, recording.paused.take()) {
-                    (true, since) => recording.paused = since.or(Some(Instant::now())),
-                    (false, Some(since)) => {
-                        recording.paused_total += since.elapsed();
-                        recording.resuming = true;
-                        if let Some((encoder, _)) = &self.encoder {
-                            encoder.force_keyframe();
-                        }
-                    }
-                    (false, None) => {}
+                if let (true, Some((encoder, _))) = (recording.pause(pause), &self.encoder) {
+                    encoder.force_keyframe();
                 }
             }
             Command::Bookmark => {
@@ -677,63 +1035,23 @@ impl Pipeline {
                 }
             }
             Command::Stream(None) => self.stream = None,
-            Command::SaveClip { last } => self.save_clip(last, settings, shared, writers),
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
-            Command::Record(true) | Command::Apply(_) => {}
+            // The engine loop handles these itself.
+            Command::Record(true) | Command::SaveClip { .. } | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) | Command::Alert(_) | Command::Sound(_) => {}
         }
     }
 
-    fn save_clip(&mut self, last: Duration, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
+    /// Saves the replay buffer from stream time `from` on to `path`.
+    fn save_clip(&mut self, from: i64, path: PathBuf, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
         let Some(replay) = &self.replay else {
             return shared.fail("Instant replay is off");
         };
-        let packets = replay.last(last);
-        let formats = self.encoder.as_ref().and_then(Formats::of);
-        let (Some(formats), false) = (formats, packets.is_empty()) else {
+        let packets = replay.since(from);
+        let (Some(formats), false) = (formats(&self.encoder, &self.fixed), packets.is_empty()) else {
             return shared.fail("Instant replay has nothing to save yet");
         };
-        let path = match file(settings, "Clip ", "mp4") {
-            Ok(path) => path,
-            Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
-        };
-        // The packets are shared with the buffer, not copied, so taking them is
-        // instant, and the file is written off the capture thread.
-        let shared = shared.clone();
-        let (beside, thumbnail) = (settings.library_data.clone(), self.thumbnail(settings));
-        // The bookmarks the clip reaches back to, as times in the clip.
-        let start = packets.iter().find(|stored| stored.track == Track::Video && stored.key).map_or(0, |stored| stored.pts);
-        let marks: Vec<i64> = self.marks.iter().filter(|&&mark| mark >= start).map(|mark| mark - start).collect();
-        writers.push(std::thread::spawn(move || {
-            let formats = formats;
-            let written = (|| {
-                unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
-                // Windows' writer cannot hold AV1: our own writes the clip, in pieces like a recording.
-                if formats.video.codec == Codec::Av1 {
-                    let mut file = Fmp4::create(&path, &formats.video, &formats.names)?;
-                    for stored in &packets {
-                        file.write(&stored.load()?)?;
-                    }
-                    return Ok(file.finish()?);
-                }
-                let mut mux = Mux::create(&path, &formats.sink.0, &formats.sink.1)?;
-                // One packet at a time: a long clip from a buffer on disk never
-                // sits in memory whole.
-                for stored in &packets {
-                    mux.write(&stored.load()?)?;
-                }
-                mux.finish()
-            })();
-            if let (Ok(()), Some(folder)) = (&written, &beside) {
-                if let Some(grab) = thumbnail {
-                    keep_small(folder, &path, grab);
-                }
-                desktop::keep_marks(folder, &path, &marks);
-            }
-            match written {
-                Ok(()) => shared.emit(Event::ClipSaved(path)),
-                Err(e) => shared.fail(format!("The clip could not be saved: {}", e.message())),
-            }
-        }));
+        let thumbnail = self.thumbnail(settings);
+        writers.push(write_clip(path, packets, formats, settings, shared, thumbnail, &self.marks, Event::ClipSaved, String::new()));
     }
 
     /// What is on screen now, on its way from the GPU: the thumbnail of a clip
@@ -791,6 +1109,56 @@ impl Pipeline {
     }
 }
 
+//// The main source's formats: its video, and its own sound.
+fn formats(encoder: &Option<(Encoder, Audio)>, fixed: &Fixed) -> Option<Formats> {
+    let (video, audio) = encoder.as_ref()?;
+    Formats::new(video, Some(&Sound::of(audio, (fixed.6.clone(), fixed.5))))
+}
+
+/// Writes a clip on a thread of its own, from packets shared with the replay
+/// buffer: taking them is instant, and the file is written off the capture
+/// thread. `marks` are the source's bookmarks in stream time; the ones the clip
+/// reaches back to are kept with it. `saved` is the event that tells of it;
+/// `who` names the source in what goes wrong.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_clip(path: PathBuf, packets: Vec<replay::Stored>, formats: Formats, settings: &Settings, shared: &Arc<Shared>, thumbnail: Option<capture::Grab>, marks: &[i64], saved: fn(PathBuf) -> Event, who: String) -> JoinHandle<()> {
+    let (shared, beside) = (shared.clone(), settings.library_data.clone());
+    // The bookmarks the clip reaches back to, as times in the clip.
+    let start = packets.iter().find(|stored| stored.track == Track::Video && stored.key).map_or(0, |stored| stored.pts);
+    let marks: Vec<i64> = marks.iter().filter(|&&mark| mark >= start).map(|mark| mark - start).collect();
+    std::thread::spawn(move || {
+        let formats = formats;
+        let written = (|| {
+            unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+            // Windows' writer cannot hold AV1: our own writes the clip, in pieces like a recording.
+            if formats.video.codec == Codec::Av1 {
+                let mut file = Fmp4::create(&path, &formats.video, &formats.names)?;
+                for stored in &packets {
+                    file.write(&stored.load()?)?;
+                }
+                return Ok(file.finish()?);
+            }
+            let mut mux = Mux::create(&path, &formats.sink.0, &formats.sink.1)?;
+            // One packet at a time: a long clip from a buffer on disk never
+            // sits in memory whole.
+            for stored in &packets {
+                mux.write(&stored.load()?)?;
+            }
+            mux.finish()
+        })();
+        if let (Ok(()), Some(folder)) = (&written, &beside) {
+            if let Some(grab) = thumbnail {
+                keep_small(folder, &path, grab);
+            }
+            desktop::keep_marks(folder, &path, &marks);
+        }
+        match written {
+            Ok(()) => shared.emit(saved(path)),
+            Err(e) => shared.fail(format!("{who}The clip could not be saved: {}", e.message())),
+        }
+    })
+}
+
 /// Collects a thumbnail from the GPU and thins it out: every second or third
 /// pixel, since about 480 across is plenty for a card. Then keeps it beside `of`.
 fn keep_small(folder: &std::path::Path, of: &std::path::Path, grab: capture::Grab) {
@@ -800,19 +1168,42 @@ fn keep_small(folder: &std::path::Path, of: &std::path::Path, grab: capture::Gra
     let small: Vec<u8> = rows.flat_map(|row| row.chunks_exact(4).step_by(step).flatten().copied()).collect();
     desktop::keep_thumbnail(folder, of, &(width.div_ceil(step as u32), height.div_ceil(step as u32), small));
 }
+/// Makes a source's replay buffer what the settings ask for, for video at
+/// `bitrate`: the buffer goes on as it is where it can.
+pub(crate) fn follow_replay(replay: &mut Option<ReplayBuffer>, settings: &Settings, bitrate: u32) {
+    let Some(keep) = settings.replay else {
+        *replay = None;
+        return;
+    };
+    // What the buffer will weigh: the video at its bit rate, plus every audio track.
+    let per_second = bitrate as u64 / 8 + layout(settings).tracks() as u64 * settings.audio_kilobits as u64 * 125;
+    let weight = per_second * keep.as_secs().max(1);
+    let on_disk = weight > REPLAY_MEMORY;
+    match replay {
+        Some(buffer) if buffer.is_on_disk() == on_disk => buffer.set_keep(keep),
+        // A change between memory and files starts the buffer afresh.
+        _ => *replay = Some(new_replay(keep, weight)),
+    }
+}
+
 /// A replay buffer for `keep` that is expected to weigh `weight` bytes: in memory
 /// if that is modest, else in temporary files, as far as the disk has room.
-fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
+/// Each source's buffer has a folder of its own.
+pub(crate) fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
     static MADE: AtomicU32 = AtomicU32::new(0);
     if weight <= REPLAY_MEMORY {
         return ReplayBuffer::new(keep, REPLAY_MEMORY as usize);
     }
     let home = std::env::temp_dir().join("Glassview");
-    let folder = home.join(format!("replay-{}-{}", std::process::id(), MADE.fetch_add(1, Relaxed)));
+    let ours = format!("replay-{}-", std::process::id());
+    let folder = home.join(format!("{ours}{}", MADE.fetch_add(1, Relaxed)));
     // What a crashed Glassview left behind. A running one keeps its files open,
-    // and those cannot be deleted from here.
+    // and those cannot be deleted from here. This one's own are left alone: a
+    // folder another source made a moment ago may not have a file in it yet.
     for stale in std::fs::read_dir(&home).into_iter().flatten().flatten() {
-        let _ = std::fs::remove_dir_all(stale.path());
+        if !stale.file_name().to_string_lossy().starts_with(&ours) {
+            let _ = std::fs::remove_dir_all(stale.path());
+        }
     }
     let _ = std::fs::create_dir_all(&home);
     let mut free = 0u64;
@@ -828,8 +1219,9 @@ fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
 }
 
 /// The thread that owns one recording's file. It ends, and completes the file,
-/// when the engine drops its end of the channel.
-fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: Option<PathBuf>, mut thumbnail: Option<capture::Grab>) {
+/// when the engine drops its end of the channel. `saved` is the event that
+/// tells of the finished file; `who` starts what is said when it goes wrong.
+fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: Option<PathBuf>, mut thumbnail: Option<capture::Grab>, saved: fn(PathBuf) -> Event, who: &str) {
     let mut marks = Vec::new();
     let written = (|| -> std::io::Result<bool> {
         let mut file = None;
@@ -855,9 +1247,9 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: O
         desktop::keep_marks(folder, &path, &marks);
     }
     match written {
-        Ok(true) => shared.emit(Event::RecordingSaved(path)),
-        Ok(false) => shared.fail("The recording was too short to save"),
-        Err(e) => shared.fail(format!("Recording stopped: {e}")),
+        Ok(true) => shared.emit(saved(path)),
+        Ok(false) => shared.fail(format!("{who}The recording was too short to save")),
+        Err(e) => shared.fail(format!("{who}Recording stopped: {e}")),
     }
 }
 
@@ -865,18 +1257,52 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: O
 /// folder per program, it goes into a folder named after the program in front
 /// and carries its name: "Starfall\Starfall Clip 2026-11-14 20-15-02.mp4".
 fn file(settings: &Settings, kind: &str, extension: &str) -> std::io::Result<PathBuf> {
+    Ok(files(settings, kind, extension, &[])?.remove(0))
+}
+
+/// The files of one recording or clip: the main source's, as `file` names
+/// it, then one for each of the `others`, the extra sources, by their names.
+/// All in one folder, under one time stamp, none there yet.
+pub(crate) fn files(settings: &Settings, kind: &str, extension: &str, others: &[String]) -> std::io::Result<Vec<PathBuf>> {
     let front = settings.per_app_folders.then(desktop::foreground).flatten().map(|front| front.name);
     let folder = front.as_ref().map_or(settings.folder.clone(), |name| settings.folder.join(name));
-    let folder = folder.as_path();
-    std::fs::create_dir_all(folder)?;
+    std::fs::create_dir_all(&folder)?;
     let t = unsafe { GetLocalTime() };
     let stem = format!("{} {kind}{:04}-{:02}-{:02} {:02}-{:02}-{:02}", front.as_deref().unwrap_or("Glassview"), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-    let names = (1..).map(|n| if n == 1 { format!("{stem}.{extension}") } else { format!("{stem} ({n}).{extension}") });
-    Ok(names.map(|name| folder.join(name)).find(|path| !path.exists()).unwrap())
+    Ok(group(&stem, extension, others, |name| folder.join(name).exists()).into_iter().map(|name| folder.join(name)).collect())
+}
+
+/// The names of the files of one save, one for each source: `stem` for the
+/// main source, then `stem` and each other source's name, so that they sort
+/// together and say which is which: "Starfall Clip 2026-11-14 20-15-02.mp4",
+/// "Starfall Clip 2026-11-14 20-15-02 · Display 2.mp4". If any is `taken`,
+/// all of them get the next number, so that they keep one stem.
+fn group(stem: &str, extension: &str, others: &[String], taken: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut labels: Vec<String> = Vec::new();
+    for other in others {
+        // A display is its number; its size is in the file. Two sources of one name are told apart.
+        let short = match other.split_once(" · ") {
+            Some((display, _)) if display.starts_with("Display") => display,
+            _ => other,
+        };
+        let label = desktop::file_name(short);
+        let label = match labels.iter().filter(|seen| seen.starts_with(&label)).count() {
+            0 => label,
+            n => format!("{label} {}", n + 1),
+        };
+        labels.push(label);
+    }
+    (1..)
+        .map(|n| {
+            let stem = if n == 1 { stem.to_owned() } else { format!("{stem} ({n})") };
+            std::iter::once(format!("{stem}.{extension}")).chain(labels.iter().map(|label| format!("{stem} · {label}.{extension}"))).collect::<Vec<String>>()
+        })
+        .find(|names| !names.iter().any(|name| taken(name)))
+        .unwrap()
 }
 
 /// Says in the user's terms why capture could not run.
-fn explain(error: &Error) -> String {
+pub(crate) fn explain(error: &Error) -> String {
     let code = error.code();
     if code == DXGI_ERROR_UNSUPPORTED {
         "This display cannot be captured: Windows does not offer Desktop Duplication for it here".to_owned()
@@ -905,5 +1331,30 @@ mod tests {
         assert!((megabits(120) - 54.7).abs() < 0.5);
         assert!((megabits(240) - 85.8).abs() < 0.5, "not the 139 Mb/s that four times 60 fps would be");
         assert!((automatic_bitrate((1280, 720), 60, Quality::Low) as f64 / 1e6 - 3.9).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_files_of_one_save_share_a_stamp_and_sort_together() {
+        let stem = "Starfall Clip 2026-11-14 20-15-02";
+        let others = ["Display 2 · 2560×1440".to_owned(), "#general | Friends - Discord".to_owned(), "Display 2 · 1920×1080".to_owned()];
+        let names = group(stem, "mp4", &others, |_| false);
+        assert_eq!(names, [
+            "Starfall Clip 2026-11-14 20-15-02.mp4",
+            "Starfall Clip 2026-11-14 20-15-02 · Display 2.mp4",
+            "Starfall Clip 2026-11-14 20-15-02 · #general Friends - Discord.mp4",
+            "Starfall Clip 2026-11-14 20-15-02 · Display 2 2.mp4",
+        ]);
+        // One of them is there already: every one takes the next number, so they still match.
+        let names = group(stem, "mp4", &others[..1], |name| name == "Starfall Clip 2026-11-14 20-15-02 · Display 2.mp4");
+        assert_eq!(names, ["Starfall Clip 2026-11-14 20-15-02 (2).mp4", "Starfall Clip 2026-11-14 20-15-02 (2) · Display 2.mp4"]);
+        // Alone, the main source's file is named as it always was.
+        assert_eq!(group(stem, "mp4", &[], |name| !name.contains("(3)")), ["Starfall Clip 2026-11-14 20-15-02 (3).mp4"]);
+        // Sorted by name, a save's files stand together between the saves before and after it.
+        let mut sorted = vec!["Starfall Clip 2026-11-14 20-15-03.mp4".to_owned(), "Starfall Clip 2026-11-14 20-15-01.mp4".to_owned()];
+        let mut save = group(stem, "mp4", &others[..2], |_| false);
+        sorted.extend(save.clone());
+        sorted.sort();
+        save.sort();
+        assert_eq!(&sorted[1..4], &save[..]);
     }
 }
