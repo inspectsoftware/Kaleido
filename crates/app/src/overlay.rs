@@ -417,8 +417,12 @@ impl Overlay {
             RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("GlassviewOverlay"), hCursor: cursor, ..Default::default() });
             // Layered for its see-through corners; a tool window, so it is not on the taskbar.
             let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-            let window = CreateWindowExW(style, w!("GlassviewOverlay"), w!("Glassview overlay"), WS_POPUP, -32000, -32000, 1, 1, None, None, None, None).ok()?;
-            if SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE).is_err() {
+            // Windows 10 refuses the affinity for a layered window with nothing in it
+            // yet (ERROR_NOT_ENOUGH_MEMORY), so it is made layered after.
+            let window = CreateWindowExW(style & !WS_EX_LAYERED, w!("GlassviewOverlay"), w!("Glassview overlay"), WS_POPUP, -32000, -32000, 1, 1, None, None, None, None).ok()?;
+            let kept_out = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
+            SetWindowLongW(window, GWL_EXSTYLE, style.0 as i32);
+            if kept_out.is_err() {
                 let _ = DestroyWindow(window);
                 return None;
             }
