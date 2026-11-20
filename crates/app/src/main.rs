@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")] // no console behind the installed app
-//! Glassview's window. It draws the engine's state and turns clicks into engine
+//! Kaleido's window. It draws the engine's state and turns clicks into engine
 //! commands; it holds no capture logic (DESIGN.md).
 use eframe::egui::*;
-use glassview_engine::{Command, Engine, Event, Target};
+use kaleido_engine::{Command, Engine, Event, Target};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::Ordering::Relaxed},
@@ -69,11 +69,18 @@ struct App {
 impl App {
     fn new(ctx: &Context, hidden: bool) -> Self {
         kit::install(ctx);
+        win::move_glassview_settings();
         let settings_file = win::settings_file();
-        let mut state = State::new(win::videos().join("Glassview"));
+        let mut state = State::new(win::videos().join("Kaleido"));
         state.load(&settings_file);
+        if let Some(moved) = win::glassview_folder_moved(&state.folder) {
+            state.folder = moved;
+            state.save(&settings_file);
+        }
+        // The sign-in entry names the program by its path, which the rename changed.
+        win::start_with_windows(state.get("app.startup") == 1);
         state.thumbs = Some(win::thumbnails());
-        state.sources = glassview_engine::sources();
+        state.sources = kaleido_engine::sources();
         if state.picked().is_none() {
             state.target = Target::Display(0);
         }
@@ -101,7 +108,7 @@ impl App {
     /// Runs whether the window is showing or not: what the tray asked for, and
     /// what closing the window means.
     fn tray(&mut self, ctx: &Context) {
-        // Closing the window keeps Glassview in the tray, so replay and the
+        // Closing the window keeps Kaleido in the tray, so replay and the
         // hotkeys go on. Quit is in the tray menu.
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.state.get("app.close") == 0 {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -166,7 +173,7 @@ impl App {
         // Displays get plugged in and files get deleted behind our back.
         if state.t - self.looked > 2.0 {
             self.looked = state.t;
-            state.sources = glassview_engine::sources();
+            state.sources = kaleido_engine::sources();
             state.settle_source();
             state.scan();
             state.free = win::free_space(&state.folder);
@@ -316,25 +323,25 @@ impl Drop for App {
 }
 
 fn main() -> eframe::Result {
-    // One Glassview at a time: a second start just brings the first one's window up.
+    // One Kaleido at a time: a second start just brings the first one's window up.
     if background::hand_over_to_running() {
         return Ok(());
     }
-    // A test run (CLAUDE.md) must not come back by itself as the user's own Glassview.
-    if std::env::var_os("GLASSVIEW_DATA").is_none() {
+    // A test run (CLAUDE.md) must not come back by itself as the user's own Kaleido.
+    if std::env::var_os("KALEIDO_DATA").is_none() {
         win::restart_if_it_dies();
     }
     // "--hidden" is how Windows starts us at sign-in: straight to the tray.
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon).with_visible(!hidden);
-    eframe::run_native("Glassview", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
+    eframe::run_native("Kaleido", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
 #[cfg(test)]
 mod shots {
     use super::*;
-    use glassview_engine::{Heard, Snapshot};
+    use kaleido_engine::{Heard, Snapshot};
 
     /// Two off-screen renders at once crash in the graphics driver (an access
     /// violation, on this PC's pair of GPUs): each render test holds this.
@@ -419,8 +426,8 @@ mod shots {
     #[test]
     fn a_part_of_the_display_is_marked_on_the_preview() {
         let mut made = State::new(PathBuf::from("C:\\Clips"));
-        made.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
-        made.snap = glassview_engine::Snapshot { input: (1920, 1080), output: (1920, 1080), fps: 60, ..Default::default() };
+        made.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
+        made.snap = kaleido_engine::Snapshot { input: (1920, 1080), output: (1920, 1080), fps: 60, ..Default::default() };
         made.pick = Some(state::Pick { display: 0, from: None, part: None });
         let state = std::rc::Rc::new(std::cell::RefCell::new(made));
         let (shown, mut step) = (state.clone(), 0);
@@ -468,10 +475,10 @@ mod shots {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
-        let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
         state.sources = vec![
-            glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) },
-            glassview_engine::Source { name: "Starfall".into(), width: 1600, height: 900, refresh: 144, target: Target::Window(1) },
+            kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) },
+            kaleido_engine::Source { name: "Starfall".into(), width: 1600, height: 900, refresh: 144, target: Target::Window(1) },
         ];
         state.snap = Snapshot {
             source: "Display 1 · 1920×1080".into(),
@@ -525,11 +532,11 @@ mod shots {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
-        let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
         state.sources = vec![
-            glassview_engine::Source { name: "Display 1 · 2560×1440".into(), width: 2560, height: 1440, refresh: 165, target: Target::Display(0) },
-            glassview_engine::Source { name: "Display 2 · 2560×1440".into(), width: 2560, height: 1440, refresh: 60, target: Target::Display(1) },
-            glassview_engine::Source { name: "#general | Friends - Discord".into(), width: 1600, height: 900, refresh: 165, target: Target::Window(9) },
+            kaleido_engine::Source { name: "Display 1 · 2560×1440".into(), width: 2560, height: 1440, refresh: 165, target: Target::Display(0) },
+            kaleido_engine::Source { name: "Display 2 · 2560×1440".into(), width: 2560, height: 1440, refresh: 60, target: Target::Display(1) },
+            kaleido_engine::Source { name: "#general | Friends - Discord".into(), width: 1600, height: 900, refresh: 165, target: Target::Window(9) },
         ];
         state.set_extra(0, Some(Target::Display(1)));
         state.set_extra(1, Some(Target::Window(9)));
@@ -543,8 +550,8 @@ mod shots {
             replay: Some((Duration::from_secs(120), 900 << 20)),
             encoded_fps: 164.8,
             extras: vec![
-                glassview_engine::SourceState { name: "Display 2 · 2560×1440".into(), output: (2560, 1440), fps: 60, encoded_fps: 59.9, encoder: "NVIDIA H.264 Encoder MFT".into(), recording: false, replay: Some((Duration::from_secs(118), 400 << 20)), problem: None },
-                glassview_engine::SourceState { name: "#general | Friends - Discord".into(), output: (1600, 900), fps: 60, problem: Some("The graphics card gave it no encoder (The hardware is busy): it may run only so many at once. Asked again every 10 seconds".into()), ..Default::default() },
+                kaleido_engine::SourceState { name: "Display 2 · 2560×1440".into(), output: (2560, 1440), fps: 60, encoded_fps: 59.9, encoder: "NVIDIA H.264 Encoder MFT".into(), recording: false, replay: Some((Duration::from_secs(118), 400 << 20)), problem: None },
+                kaleido_engine::SourceState { name: "#general | Friends - Discord".into(), output: (1600, 900), fps: 60, problem: Some("The graphics card gave it no encoder (The hardware is busy): it may run only so many at once. Asked again every 10 seconds".into()), ..Default::default() },
             ],
             ..Default::default()
         };
@@ -574,8 +581,8 @@ mod shots {
         use std::time::SystemTime;
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
-        let mut state = State::new(PathBuf::from("D:\\Videos\\Glassview"));
-        state.sources = vec![glassview_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
+        state.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
         state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
         state.side = 1;
         state.free = Some(212 << 30);
@@ -592,7 +599,7 @@ mod shots {
             let path = state.folder.join(app).join(format!("{name}.mp4"));
             let modified = SystemTime::now() - Duration::from_secs(minutes_old * 60);
             let video = kind != FileKind::Screenshot;
-            let info = glassview_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: 5 };
+            let info = kaleido_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: 5 };
             state.details.insert(path.clone(), Detail { stamp: (modified, 0), info: Some(info), marks: Vec::new(), thumb: None, thumb_asked: n == 4, seen: 0.0 });
             state.items.push(Item { path, name: name.into(), app: app.into(), kind, bytes: (seconds + 1) * (3 << 20), modified });
         }
@@ -670,7 +677,7 @@ mod shots {
     /// The library with real files, read by the real reader thread: the ones the
     /// engine's hardware tests leave in target\hardware-test. To
     /// `target/shots/library-real.png`.
-    /// cargo test -p glassview the_library_reads -- --ignored
+    /// cargo test -p kaleido the_library_reads -- --ignored
     #[test]
     #[ignore]
     fn the_library_reads_real_files() {
@@ -715,7 +722,7 @@ mod shots {
     /// leaves in target\hardware-test-trim): its picture arrives, its bookmarks
     /// show, and the Save button writes a copy that the library then selects.
     /// To `target/shots/trim.png`.
-    /// cargo test -p glassview the_trim_view -- --ignored
+    /// cargo test -p kaleido the_trim_view -- --ignored
     #[test]
     #[ignore]
     fn the_trim_view_shows_a_picture_and_saves_a_copy() {
@@ -771,7 +778,7 @@ mod shots {
         assert_eq!(made.len(), 1, "one new file was expected");
         assert!(state.trim.is_none(), "the trim view should close when the copy is saved");
         assert_eq!(state.selected.as_ref(), Some(&made[0].path));
-        let copy = glassview_engine::probe(&made[0].path).expect("the copy cannot be read");
+        let copy = kaleido_engine::probe(&made[0].path).expect("the copy cannot be read");
         println!("{}: {copy:?}", made[0].name);
         // From the keyframe at or before 2.5 s (they are 2 s apart) to 5 s.
         assert!((2.4..4.8).contains(&copy.length.as_secs_f32()), "{copy:?}");

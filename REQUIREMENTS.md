@@ -1,4 +1,4 @@
-# Glassview requirements
+# Kaleido requirements
 
 The owner's product requirements, received 2026-11-14, with the state of each item.
 `DESIGN.md` says how things are built; this file says what must exist.
@@ -14,7 +14,7 @@ Marks: `[x]` done and checked, `[~]` partly there (the note says what is missing
 4. Advanced features should exist without overwhelming beginners.
 5. Every important operation should be configurable.
 6. The software should work exceptionally well without requiring an NVIDIA GPU.
-   ShadowPlay's hardware ecosystem is NVIDIA's advantage; Glassview competes across
+   ShadowPlay's hardware ecosystem is NVIDIA's advantage; Kaleido competes across
    NVIDIA, AMD and Intel.
 
 Two cautions from the owner, which are rules:
@@ -115,10 +115,10 @@ wait until the engine is competitive.
       the output window's programs. Never recorded; works from the tray. Over
       borderless and windowed games only: exclusive fullscreen would need hooking
       the game. Tested off screen; not yet seen on a real screen over a real game
-- [x] Background recording: closing the window keeps Glassview in the tray with replay
+- [x] Background recording: closing the window keeps Kaleido in the tray with replay
       and hotkeys running; it can start with Windows, straight to the tray
 - [~] Automatic recovery after application crashes: Windows is asked to start
-      Glassview again in the tray if it crashes or hangs (after a minute of running),
+      Kaleido again in the tray if it crashes or hangs (after a minute of running),
       and a recording cut off by the crash plays up to its last second. The
       registration is checked; a real crash was not staged
 - [x] Recording recovery after unexpected shutdown: nothing to recover. A recording
@@ -127,7 +127,7 @@ wait until the engine is competitive.
       program; there is no separate log of sessions
 - [x] Automatic file naming
 - [x] Configurable recording directories: one folder, with a folder per game or program inside it
-- [x] Automatic storage cleanup: optional limit; the oldest Glassview files go first
+- [x] Automatic storage cleanup: optional limit; the oldest Kaleido files go first
 
 ### Video configuration
 
@@ -135,7 +135,7 @@ wait until the engine is competitive.
 |---|---|---|
 | Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 2160p, 1440p, 1080p, 720p; only sizes below the display's are offered |
 | Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, on any display (the owner asked for 240 to be there). Above the display's own rate the extra frames are repeats, which the setting says. Measured here: 240 fps holds at 720p on the NVIDIA GPU and runs at 215 to 240 at 1080p; the AMD integrated GPU's encoder reaches about 200 at 720p |
-| Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU here; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Glassview's own thumbnails and trimming work without |
+| Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU here; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Kaleido's own thumbnails and trimming work without |
 | Container | MP4, MKV, MOV | `[~]` MP4 |
 | Bitrate | Custom and automatic | `[x]` automatic from quality, size and frame rate, or a set rate from 6 to 100 Mb/s, which the encoder treats as a ceiling |
 | Color | SDR, HDR10 where supported | `[~]` SDR |
@@ -286,11 +286,11 @@ this PC (ffmpeg), not yet against Twitch or YouTube themselves.
 - [~] GIF recording: a GIF is made from a saved clip (the trim view), not recorded
       as one
 
-## 2.6 Glassview Replay Library
+## 2.6 Kaleido Replay Library
 
 Users should not have to dig through Windows folders to find their clips.
 
-- [x] Video thumbnail generation: Glassview keeps a small picture of each clip and
+- [x] Video thumbnail generation: Kaleido keeps a small picture of each clip and
       recording as it makes it, and uses Windows' thumbnail for other files. Its own
       is needed for HEVC, which Windows cannot decode without an extra codec
 - [~] Timeline previews: the trim view shows the picture at any moment of a video

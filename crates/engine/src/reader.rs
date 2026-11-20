@@ -157,7 +157,7 @@ impl Viewer {
 /// Copies the part of a video between two moments into a new file, with every
 /// audio track, without encoding anything again: no loss, and fast. A copy can
 /// only start on a keyframe, so it starts on the one at or before `from`, which
-/// is up to two seconds earlier in Glassview's own files.
+/// is up to two seconds earlier in Kaleido's own files.
 pub fn trim(source: &Path, from: Duration, to: Duration, into: &Path) -> Result<()> {
     media_foundation();
     let copied = unsafe { copy(source, ticks(from), ticks(to), into) };

@@ -932,7 +932,7 @@ impl Pipeline {
                 Ok(opened) => self.stage = Some(opened),
                 Err(e) => {
                     self.stage_failed = true;
-                    return shared.fail(format!("Glassview could not draw into the output window: {}", e.message()));
+                    return shared.fail(format!("Kaleido could not draw into the output window: {}", e.message()));
                 }
             }
         }
@@ -1194,10 +1194,10 @@ pub(crate) fn new_replay(keep: Duration, weight: u64) -> ReplayBuffer {
     if weight <= REPLAY_MEMORY {
         return ReplayBuffer::new(keep, REPLAY_MEMORY as usize);
     }
-    let home = std::env::temp_dir().join("Glassview");
+    let home = std::env::temp_dir().join("Kaleido");
     let ours = format!("replay-{}-", std::process::id());
     let folder = home.join(format!("{ours}{}", MADE.fetch_add(1, Relaxed)));
-    // What a crashed Glassview left behind. A running one keeps its files open,
+    // What a crashed Kaleido left behind. A running one keeps its files open,
     // and those cannot be deleted from here. This one's own are left alone: a
     // folder another source made a moment ago may not have a file in it yet.
     for stale in std::fs::read_dir(&home).into_iter().flatten().flatten() {
@@ -1268,7 +1268,7 @@ pub(crate) fn files(settings: &Settings, kind: &str, extension: &str, others: &[
     let folder = front.as_ref().map_or(settings.folder.clone(), |name| settings.folder.join(name));
     std::fs::create_dir_all(&folder)?;
     let t = unsafe { GetLocalTime() };
-    let stem = format!("{} {kind}{:04}-{:02}-{:02} {:02}-{:02}-{:02}", front.as_deref().unwrap_or("Glassview"), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let stem = format!("{} {kind}{:04}-{:02}-{:02} {:02}-{:02}-{:02}", front.as_deref().unwrap_or("Kaleido"), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
     Ok(group(&stem, extension, others, |name| folder.join(name).exists()).into_iter().map(|name| folder.join(name)).collect())
 }
 

@@ -162,7 +162,7 @@ impl ReplayBuffer {
         std::fs::create_dir_all(folder)?;
         let mut buffer = Self::new(keep, budget_bytes);
         let (jobs, inbox) = channel();
-        let writer = std::thread::Builder::new().name("glassview-replay-files".into()).spawn(move || write_files(inbox))?;
+        let writer = std::thread::Builder::new().name("kaleido-replay-files".into()).spawn(move || write_files(inbox))?;
         buffer.spill = Some(Spill { folder: folder.to_owned(), current: None, made: 0, jobs: Some(jobs), writer: Some(writer) });
         Ok(buffer)
     }
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_buffer_on_disk_gives_back_what_went_in_and_cleans_up_after_itself() {
-        let folder = std::env::temp_dir().join(format!("glassview-replay-test-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("kaleido-replay-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let files = || std::fs::read_dir(&folder).map_or(0, |entries| entries.count());
 

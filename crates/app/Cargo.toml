@@ -1,13 +1,13 @@
 [package]
-name = "glassview"
+name = "kaleido"
 version.workspace = true
 edition = "2024"
 publish = false
-description = "Glassview: the window, the settings and the hotkeys"
+description = "Kaleido: the window, the settings and the hotkeys"
 
 [dependencies]
 eframe = "0.37"
-glassview-engine = { path = "../engine" }
+kaleido-engine = { path = "../engine" }
 
 [dependencies.windows]
 version = "0.62"
@@ -33,6 +33,6 @@ features = [
 winresource = "0.1"
 
 [dev-dependencies]
-# Headless render of the window to target/shots/ (cargo test -p glassview).
+# Headless render of the window to target/shots/ (cargo test -p kaleido).
 egui_kittest = { version = "0.37", features = ["wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

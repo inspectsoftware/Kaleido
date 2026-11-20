@@ -1,21 +1,21 @@
 //! Runs the real engine on this PC's display, sound devices and encoder. Not part
 //! of the normal test run, because it needs a desktop session and hardware:
 //!
-//!   cargo test -p glassview-engine --test hardware -- --ignored --test-threads=1 --nocapture
+//!   cargo test -p kaleido-engine --test hardware -- --ignored --test-threads=1 --nocapture
 //!
 //! One at a time: several engines capturing at once starve each other.
 //!
 //! It leaves its files in `target/hardware-test/` so they can be checked with
 //! other tools (ffprobe, a player).
-use glassview_engine::{AppTrack, Codec, Command, Engine, Event, ExtraSource, Heard, Quality, Resize, Settings, Target, sources};
+use kaleido_engine::{AppTrack, Codec, Command, Engine, Event, ExtraSource, Heard, Quality, Resize, Settings, Target, sources};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
-/// The codec under test: H.264 unless `GLASSVIEW_CODEC` says `hevc`.
+/// The codec under test: H.264 unless `KALEIDO_CODEC` says `hevc`.
 fn codec() -> Codec {
-    match std::env::var("GLASSVIEW_CODEC").as_deref() {
+    match std::env::var("KALEIDO_CODEC").as_deref() {
         Ok("hevc") => Codec::Hevc,
         Ok("av1") => Codec::Av1,
         _ => Codec::H264,
@@ -38,17 +38,17 @@ fn watch(engine: &Engine, time: Duration) -> usize {
 #[test]
 #[ignore = "needs a display and a hardware H.264 encoder"]
 fn records_clips_and_takes_a_screenshot() {
-    println!("codecs with a hardware encoder here: {:?}", glassview_engine::codecs());
+    println!("codecs with a hardware encoder here: {:?}", kaleido_engine::codecs());
     for (i, source) in sources().iter().enumerate() {
         println!("source {i}: {} at {} Hz", source.name, source.refresh);
     }
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test");
     let _ = std::fs::remove_dir_all(&folder);
-    let source = std::env::var("GLASSVIEW_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    // 60 fps unless `GLASSVIEW_FPS` asks for another rate.
-    let fps = std::env::var("GLASSVIEW_FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
-    // 720p unless `GLASSVIEW_HEIGHT` asks for another height; 0 is the display's own.
-    let height = std::env::var("GLASSVIEW_HEIGHT").ok().and_then(|s| s.parse().ok()).map_or(Some(720), |height: u32| (height > 0).then_some(height));
+    let source = std::env::var("KALEIDO_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    // 60 fps unless `KALEIDO_FPS` asks for another rate.
+    let fps = std::env::var("KALEIDO_FPS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    // 720p unless `KALEIDO_HEIGHT` asks for another height; 0 is the display's own.
+    let height = std::env::var("KALEIDO_HEIGHT").ok().and_then(|s| s.parse().ok()).map_or(Some(720), |height: u32| (height > 0).then_some(height));
     let settings = Settings {
         source: Target::Display(source),
         height,
@@ -120,15 +120,15 @@ fn records_clips_and_takes_a_screenshot() {
         let entry = entry.unwrap();
         println!("{} ({} bytes)", entry.path().display(), entry.metadata().unwrap().len());
         assert!(entry.metadata().unwrap().len() > 10_000);
-        // Glassview's own thumbnail of each video, for PCs where Windows has none.
+        // Kaleido's own thumbnail of each video, for PCs where Windows has none.
         if entry.path().extension().is_some_and(|e| e == "mp4") {
-            let thumbnail = glassview_engine::thumbnail_file(&folder.with_file_name("hardware-test-thumbnails"), &entry.path());
-            let read = glassview_engine::probe(&thumbnail).expect("no thumbnail was kept");
+            let thumbnail = kaleido_engine::thumbnail_file(&folder.with_file_name("hardware-test-thumbnails"), &entry.path());
+            let read = kaleido_engine::probe(&thumbnail).expect("no thumbnail was kept");
             println!("  thumbnail {:?}", read.size);
             assert!(read.size.0 >= 320 && read.size.0 <= 480, "{read:?}");
         }
         // What the library will show for it: its length, its size, its tracks.
-        let info = glassview_engine::probe(&entry.path()).expect("the file cannot be read back");
+        let info = kaleido_engine::probe(&entry.path()).expect("the file cannot be read back");
         println!("  {info:?}");
         assert_eq!(info.size.1, if entry.path().extension().is_some_and(|e| e == "mp4") { 720 } else { 1080 });
         // Video, then the mix, system sound alone and the microphone alone.
@@ -170,7 +170,7 @@ fn readable_frames(file: &std::path::Path) -> windows::core::Result<u32> {
 #[test]
 #[ignore = "helper for a_killed_recording_still_plays"]
 fn child_records_until_killed() {
-    let Ok(folder) = std::env::var("GLASSVIEW_CHILD_FOLDER") else { return };
+    let Ok(folder) = std::env::var("KALEIDO_CHILD_FOLDER") else { return };
     let settings = Settings {
         source: Target::Display(0),
         height: Some(720),
@@ -212,7 +212,7 @@ fn a_killed_recording_still_plays() {
     let _ = std::fs::remove_dir_all(&folder);
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", "child_records_until_killed"])
-        .env("GLASSVIEW_CHILD_FOLDER", &folder)
+        .env("KALEIDO_CHILD_FOLDER", &folder)
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_secs(7));
@@ -348,7 +348,7 @@ fn program_tracks_are_in_the_file_and_named() {
         separate_audio: true,
         app_tracks: Vec::new(),
         program_tracks: 3,
-        left_out: vec!["glassview-no-such-program".into()],
+        left_out: vec!["kaleido-no-such-program".into()],
         gain: [1.0, 1.0],
         audio_kilobits: 128,
         voice: Default::default(),
@@ -412,7 +412,7 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
     std::fs::create_dir_all(&folder).unwrap();
     let found = std::process::Command::new("where").arg("ffplay").output().expect("ffplay is needed for this test");
     let ffplay = String::from_utf8_lossy(&found.stdout).lines().next().map(str::trim).map(PathBuf::from).expect("ffplay is needed for this test");
-    let copy = folder.join("glassview-quiet-tone.exe");
+    let copy = folder.join("kaleido-quiet-tone.exe");
     std::fs::copy(&ffplay, &copy).unwrap();
     let play = |program: &std::path::Path, hertz: u32| {
         std::process::Command::new(program).args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={hertz}"), "-volume", "15"]).current_dir(ffplay.parent().unwrap()).spawn().unwrap()
@@ -436,7 +436,7 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
         separate_audio: true,
         app_tracks: Vec::new(),
         program_tracks: 4,
-        left_out: vec!["Glassview-Quiet-Tone".into()],
+        left_out: vec!["Kaleido-Quiet-Tone".into()],
         gain: [1.0, 1.0],
         audio_kilobits: 192,
         voice: Default::default(),
@@ -460,7 +460,7 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
     }
 
     println!("programs heard: {heard:?}");
-    assert!(heard.contains(&("glassview-quiet-tone".to_owned(), Heard::LeftOut)), "the copy was not left out");
+    assert!(heard.contains(&("kaleido-quiet-tone".to_owned(), Heard::LeftOut)), "the copy was not left out");
     // The user's own programs may have taken tracks first.
     let Some(&(_, Heard::Track(own))) = heard.iter().find(|(name, _)| name == "ffplay") else { panic!("ffplay took no track") };
     let recording = events.iter().find_map(|event| if let Event::RecordingSaved(path) = event { Some(path.clone()) } else { None }).expect("no recording");
@@ -484,7 +484,7 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
 fn a_long_replay_buffer_lives_on_disk() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-long");
     let _ = std::fs::remove_dir_all(&folder);
-    let temporary = std::env::temp_dir().join("Glassview");
+    let temporary = std::env::temp_dir().join("Kaleido");
     let ours = |name: &std::ffi::OsStr| name.to_string_lossy().starts_with(&format!("replay-{}-", std::process::id()));
     let files = || -> usize {
         let folders = std::fs::read_dir(&temporary).into_iter().flatten().flatten().filter(|entry| ours(&entry.file_name()));
@@ -636,7 +636,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         audio_kilobits: 192,
         // Push to talk on Scroll Lock, which nobody is holding: the microphone must be silent.
         // With noise suppression and the tone control running too, so that they are met by real sound.
-        voice: glassview_engine::Voice { key: Some((0x91, false)), limiter: true, suppress: Some(18.0), tone: [3.0, 0.0, -3.0], ..Default::default() },
+        voice: kaleido_engine::Voice { key: Some((0x91, false)), limiter: true, suppress: Some(18.0), tone: [3.0, 0.0, -3.0], ..Default::default() },
         bitrate: Some(4_000_000),
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
@@ -664,14 +664,14 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
 
     // The recording starts on a keyframe up to 2 s before Record, so its marks
     // fall 2 to 4 s and 5 to 7 s in.
-    let marks = glassview_engine::marks(&beside, &recording);
+    let marks = kaleido_engine::marks(&beside, &recording);
     println!("recording marks: {marks:?}");
     assert_eq!(marks.len(), 2);
     assert!((1.8..4.3).contains(&marks[0].as_secs_f32()) && (4.8..7.3).contains(&marks[1].as_secs_f32()), "{marks:?}");
     assert!((2.8..3.2).contains(&(marks[1] - marks[0]).as_secs_f32()), "the marks were set 3 s apart: {marks:?}");
     // The clip of the last 2.5 s starts on a keyframe up to 2 s earlier: after the
     // first mark, set 5 s before it, and before the second, set 2 s before it.
-    let clip_marks = glassview_engine::marks(&beside, &clip);
+    let clip_marks = kaleido_engine::marks(&beside, &clip);
     println!("clip marks: {clip_marks:?}");
     assert_eq!(clip_marks.len(), 1);
     assert!((0.0..2.6).contains(&clip_marks[0].as_secs_f32()), "{clip_marks:?}");
@@ -684,17 +684,17 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
     // The bit rate was set to 4 Mb/s, where automatic would be 7.7. The encoder
     // treats it as a ceiling: a still screen takes far less, so only "not above"
     // can be checked here.
-    let megabits = std::fs::metadata(&recording).unwrap().len() as f32 * 8.0 / 1e6 / glassview_engine::probe(&recording).unwrap().length.as_secs_f32();
+    let megabits = std::fs::metadata(&recording).unwrap().len() as f32 * 8.0 / 1e6 / kaleido_engine::probe(&recording).unwrap().length.as_secs_f32();
     println!("recording: {megabits:.1} Mb/s in all");
     assert!(megabits < 5.2, "4 Mb/s of video and three sound tracks were asked for: {megabits:.1} Mb/s");
 
     // Trim both kinds of file: the recording is fragmented, the clip is not.
-    let whole = glassview_engine::probe(&recording).unwrap();
+    let whole = kaleido_engine::probe(&recording).unwrap();
     // And parts that start inside the first two seconds, before the second keyframe.
     for (n, (source, from, to)) in [(&recording, 2.5, 5.0), (&recording, 0.5, 1.5), (&clip, 1.0, 3.0f32)].into_iter().enumerate() {
         let cut = source.with_file_name(format!("{} trim {n}.mp4", source.file_stem().unwrap().to_string_lossy()));
-        glassview_engine::trim(source, Duration::from_secs_f32(from), Duration::from_secs_f32(to), &cut).expect("the copy failed");
-        let part = glassview_engine::probe(&cut).expect("the copy cannot be read back");
+        kaleido_engine::trim(source, Duration::from_secs_f32(from), Duration::from_secs_f32(to), &cut).expect("the copy failed");
+        let part = kaleido_engine::probe(&cut).expect("the copy cannot be read back");
         println!("trimmed {from} to {to} s: {part:?}");
         // From the keyframe at or before `from` (they are 2 s apart) to `to`.
         let length = part.length.as_secs_f32();
@@ -703,7 +703,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         assert!(readable_frames(&cut).unwrap() as f32 >= (to - from) * 55.0);
 
         // Windows decodes H.264 everywhere; HEVC only with an extra codec.
-        match glassview_engine::Viewer::open(&cut) {
+        match kaleido_engine::Viewer::open(&cut) {
             Some(mut viewer) => {
                 for at in [1.0, 1.5, 0.2] {
                     let (width, height, rgba) = viewer.frame(Duration::from_secs_f32(at)).expect("no picture");
@@ -716,25 +716,25 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         }
     }
     // A whole file reads through to its end. One cut off in the middle of its data is told apart.
-    let (pictures, last) = glassview_engine::verify(&clip).expect("the clip should read through");
+    let (pictures, last) = kaleido_engine::verify(&clip).expect("the clip should read through");
     println!("the clip reads through: {pictures} pictures, the last at {last:?}");
     assert!(pictures >= 140 && last > Duration::from_secs(2));
     let bytes = std::fs::read(&clip).unwrap();
     let cut = folder.join("cut off.mp4");
     std::fs::write(&cut, &bytes[..bytes.len() * 2 / 3]).unwrap();
-    println!("two thirds of it: {:?}", glassview_engine::verify(&cut));
-    assert!(glassview_engine::verify(&cut).is_err(), "a file with a third missing is not whole");
-    assert!(glassview_engine::verify(&folder.join("not there.mp4")).is_err());
+    println!("two thirds of it: {:?}", kaleido_engine::verify(&cut));
+    assert!(kaleido_engine::verify(&cut).is_err(), "a file with a third missing is not whole");
+    assert!(kaleido_engine::verify(&folder.join("not there.mp4")).is_err());
     // A GIF of two seconds of the clip: 30 pictures, 480 wide, that another
     // program reads. Only where Windows can decode the video.
     let moving = folder.join("clip.gif");
-    match glassview_engine::gif(&clip, Duration::from_millis(500), Duration::from_millis(2500), &moving) {
+    match kaleido_engine::gif(&clip, Duration::from_millis(500), Duration::from_millis(2500), &moving) {
         Ok(()) => {
             let read = std::process::Command::new("ffprobe").args(["-v", "error", "-count_frames", "-show_entries", "stream=codec_name,width,height,nb_read_frames", "-of", "csv=p=0"]).arg(&moving).output().expect("ffprobe is needed for this test");
             let seen = String::from_utf8_lossy(&read.stdout).trim().to_owned();
             println!("the GIF, as ffprobe reads it: {seen} ({} bytes)", std::fs::metadata(&moving).unwrap().len());
             assert_eq!(seen, "gif,480,270,30");
-            assert_eq!(glassview_engine::probe(&moving).map(|info| (info.size, info.codec)), Some(((480, 270), "GIF".to_owned())));
+            assert_eq!(kaleido_engine::probe(&moving).map(|info| (info.size, info.codec)), Some(((480, 270), "GIF".to_owned())));
         }
         Err(why) => {
             println!("no GIF: {why}");
@@ -742,22 +742,22 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
             assert!(!moving.exists());
         }
     }
-    assert!(glassview_engine::trim(&recording, Duration::from_secs(50), Duration::from_secs(60), &folder.join("nothing.mp4")).is_err(), "a part past the end is no file");
+    assert!(kaleido_engine::trim(&recording, Duration::from_secs(50), Duration::from_secs(60), &folder.join("nothing.mp4")).is_err(), "a part past the end is no file");
     assert!(!folder.join("nothing.mp4").exists());
 }
 /// A look at how steady capture is on this PC right now: every time capture
 /// stops with a reason, and every time instant replay starts afresh (which is
 /// what a reopened capture does), over twenty seconds. It asserts nothing, and
-/// only runs when asked for by name: set `GLASSVIEW_WATCH=1`.
+/// only runs when asked for by name: set `KALEIDO_WATCH=1`.
 #[test]
 #[ignore = "needs a display and a hardware H.264 encoder"]
 fn watch_capture_for_twenty_seconds() {
-    if std::env::var_os("GLASSVIEW_WATCH").is_none() {
+    if std::env::var_os("KALEIDO_WATCH").is_none() {
         return;
     }
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-watch");
     let settings = Settings {
-        source: Target::Display(std::env::var("GLASSVIEW_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0)),
+        source: Target::Display(std::env::var("KALEIDO_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0)),
         height: Some(720),
         fps: 60,
         codec: codec(),
@@ -850,7 +850,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
     engine.send(Command::Record(true));
     std::thread::sleep(Duration::from_secs(2));
 
-    glassview_engine::lose_desktop(false);
+    kaleido_engine::lose_desktop(false);
     std::thread::sleep(Duration::from_secs(2));
     let (state, events) = (engine.snapshot(), engine.events());
     println!("after the desktop was lost and got back: recording {:?}, recovered {}, frozen {}, {events:?}", state.recording, state.recovered, state.frozen);
@@ -858,7 +858,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
     assert_eq!((state.recovered, state.frozen, &state.problem), (1, false, &None));
     assert!(events.is_empty(), "nothing should have been saved or have failed: {events:?}");
 
-    glassview_engine::lose_desktop(true);
+    kaleido_engine::lose_desktop(true);
     std::thread::sleep(Duration::from_secs(4));
     let state = engine.snapshot();
     println!("after capture started again: recording {:?}, problem {:?}", state.recording, state.problem);
@@ -874,7 +874,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
     assert_eq!(events.iter().filter(|event| matches!(event, Event::Failed(why) if why.contains("new file"))).count(), 1, "the user should be told once");
     assert_eq!(events.len(), 3, "{events:?}");
     // The first holds the four seconds up to the restart, the loss in its middle included.
-    let first = glassview_engine::probe(files[0]).expect("the first file cannot be read");
+    let first = kaleido_engine::probe(files[0]).expect("the first file cannot be read");
     println!("first file: {first:?}, {} frames", readable_frames(files[0]).unwrap());
     assert!((3.5..6.5).contains(&first.length.as_secs_f32()), "{first:?}");
     // Asking Windows for the desktop again takes a moment, in which the last
@@ -921,7 +921,7 @@ fn a_change_of_size_keeps_the_recording_in_one_file() {
     engine.send(Command::Record(true));
     std::thread::sleep(Duration::from_secs(2));
     let before = engine.snapshot().replay.map(|(kept, _)| kept).unwrap_or_default();
-    glassview_engine::lose_desktop(true);
+    kaleido_engine::lose_desktop(true);
     std::thread::sleep(Duration::from_secs(3));
     let state = engine.snapshot();
     println!("after capture started again: recording {:?}, replay {:?} (was {before:?}), problem {:?}", state.recording, state.replay, state.problem);
@@ -935,7 +935,7 @@ fn a_change_of_size_keeps_the_recording_in_one_file() {
     let files: Vec<&PathBuf> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { Some(path) } else { None }).collect();
     assert_eq!(files.len(), 1, "one file, through the restart of capture");
     assert!(!events.iter().any(|event| matches!(event, Event::Failed(_))), "nothing should have failed: {events:?}");
-    let info = glassview_engine::probe(files[0]).expect("the file cannot be read");
+    let info = kaleido_engine::probe(files[0]).expect("the file cannot be read");
     println!("{info:?}, {} frames", readable_frames(files[0]).unwrap());
     assert!((4.0..7.0).contains(&info.length.as_secs_f32()), "{info:?}");
 }
@@ -972,9 +972,9 @@ impl StandIn {
         let (tell, told) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || unsafe {
             // Blue and red full, green none.
-            let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("GlassviewStandIn"), hbrBackground: CreateSolidBrush(COLORREF(0x00FF_00FF)), ..Default::default() };
+            let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("KaleidoStandIn"), hbrBackground: CreateSolidBrush(COLORREF(0x00FF_00FF)), ..Default::default() };
             RegisterClassW(&class);
-            let window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("GlassviewStandIn"), w!("Glassview stand-in"), WS_POPUP, 40, 40, width, height, None, None, None, None).unwrap();
+            let window = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("KaleidoStandIn"), w!("Kaleido stand-in"), WS_POPUP, 40, 40, width, height, None, None, None, None).unwrap();
             let _ = SetLayeredWindowAttributes(window, COLORREF(0), 1, LWA_ALPHA);
             let _ = SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             tell.send(window.0 as isize).unwrap();
@@ -1045,7 +1045,7 @@ fn a_window_is_captured_by_itself() {
     let state = engine.snapshot();
     println!("capturing {:?} at {:?}, problem {:?}", state.source, state.input, state.problem);
     assert_eq!((state.input, &state.problem), ((640, 360), &None));
-    assert_eq!(state.source, "Glassview stand-in");
+    assert_eq!(state.source, "Kaleido stand-in");
     let preview = engine.preview().expect("no picture of the window");
     let magenta = preview.rgba.chunks_exact(4).filter(|pixel| pixel[0] > 200 && pixel[1] < 60 && pixel[2] > 200).count();
     println!("{magenta} of {} pixels are the window's colour", preview.rgba.len() / 4);
@@ -1070,7 +1070,7 @@ fn a_window_is_captured_by_itself() {
     assert!(gone.is_some_and(|why| why.contains("gone")), "the engine should say that the window is gone");
     drop(engine);
 
-    let sizes: Vec<(u32, u32)> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { glassview_engine::probe(path).map(|info| info.size) } else { None }).collect();
+    let sizes: Vec<(u32, u32)> = events.iter().filter_map(|event| if let Event::RecordingSaved(path) = event { kaleido_engine::probe(path).map(|info| info.size) } else { None }).collect();
     assert_eq!(sizes, [(640, 360), (800, 450)], "one file at each size: {events:?}");
 }
 /// A part of a display is recorded at that part's own size, a screenshot is of
@@ -1143,10 +1143,10 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
         picture.rgba.chunks_exact(4).filter(|pixel| pixel[0] > 230 && (190..=240).contains(&pixel[1]) && pixel[2] < 60).count()
     };
     let before = ring(&engine);
-    glassview_engine::pretend_click(true);
+    kaleido_engine::pretend_click(true);
     watch(&engine, Duration::from_millis(500));
     let during = ring(&engine);
-    glassview_engine::pretend_click(false);
+    kaleido_engine::pretend_click(false);
     // The ring is only in the picture if the pointer still is: the user may have
     // moved it to another display, or out of the part, while this ran.
     let mut now = POINT::default();
@@ -1166,7 +1166,7 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
     drop(engine);
     for event in &events {
         let (Event::RecordingSaved(path) | Event::ScreenshotSaved(path)) = event else { panic!("{events:?}") };
-        let held = glassview_engine::probe(path).expect("the file cannot be read");
+        let held = kaleido_engine::probe(path).expect("the file cannot be read");
         println!("{}: {:?}", path.file_name().unwrap().to_string_lossy(), held.size);
         assert_eq!(held.size, (1280, 720));
     }
@@ -1174,7 +1174,7 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
 }
 /// A picture of the pointer as the engine draws it, for a person to look at: a
 /// small part of the display round the pointer, saved as a screenshot. Only runs
-/// when asked for by name: set `GLASSVIEW_WATCH=1`.
+/// when asked for by name: set `KALEIDO_WATCH=1`.
 #[test]
 #[ignore = "needs a display and a hardware H.264 encoder"]
 fn a_picture_of_the_pointer() {
@@ -1183,7 +1183,7 @@ fn a_picture_of_the_pointer() {
         Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint},
         UI::WindowsAndMessaging::GetCursorPos,
     };
-    if std::env::var_os("GLASSVIEW_WATCH").is_none() {
+    if std::env::var_os("KALEIDO_WATCH").is_none() {
         return;
     }
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-pointer");
@@ -1225,11 +1225,11 @@ fn a_picture_of_the_pointer() {
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(1));
-    glassview_engine::pretend_click(true);
+    kaleido_engine::pretend_click(true);
     watch(&engine, Duration::from_millis(300));
     engine.send(Command::Screenshot { window: false });
     watch(&engine, Duration::from_millis(800));
-    glassview_engine::pretend_click(false);
+    kaleido_engine::pretend_click(false);
     println!("{:?}", engine.events());
 }
 /// A live stream reaches an RTMP server whole. ffmpeg plays the server, on this
@@ -1237,7 +1237,7 @@ fn a_picture_of_the_pointer() {
 #[test]
 #[ignore = "needs a display and a hardware H.264 encoder"]
 fn a_stream_reaches_a_server() {
-    use glassview_engine::StreamTo;
+    use kaleido_engine::StreamTo;
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-stream");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
@@ -1404,7 +1404,7 @@ fn record_a_sound(folder: &std::path::Path, separate: bool) -> (PathBuf, PathBuf
     std::thread::sleep(Duration::from_secs(3));
     engine.send(Command::Record(true));
     std::thread::sleep(Duration::from_secs(2));
-    engine.send(Command::Sound(glassview_engine::Sound { file: tone, volume: 0.5 }));
+    engine.send(Command::Sound(kaleido_engine::Sound { file: tone, volume: 0.5 }));
     std::thread::sleep(Duration::from_secs(3));
     engine.send(Command::SaveClip { last: Duration::from_secs(5) });
     engine.send(Command::Record(false));
@@ -1423,7 +1423,7 @@ fn record_a_sound(folder: &std::path::Path, separate: bool) -> (PathBuf, PathBuf
 
 /// Sound track `track` of a file, in Windows' numbering.
 fn sound_track(file: &std::path::Path, track: usize) -> Vec<[f32; 2]> {
-    glassview_engine::decode_sound(file, track).unwrap_or_else(|e| panic!("track {track} of {} could not be read back: {e}", file.display()))
+    kaleido_engine::decode_sound(file, track).unwrap_or_else(|e| panic!("track {track} of {} could not be read back: {e}", file.display()))
 }
 
 fn seconds(frames: usize) -> f32 {
@@ -1541,7 +1541,7 @@ fn several_sources_record_and_clip_together() {
     println!("main: {} at {} fps, problem {:?}\nextras: {:#?}", state.source, state.encoded_fps, state.problem, state.extras);
     assert_eq!(state.extras.len(), 1);
     let extra = &state.extras[0];
-    assert_eq!((extra.name.as_str(), extra.output, &extra.problem), ("Glassview stand-in", (640, 360), &None));
+    assert_eq!((extra.name.as_str(), extra.output, &extra.problem), ("Kaleido stand-in", (640, 360), &None));
     assert!(!extra.encoder.is_empty() && extra.encoded_fps > 10.0, "the window is not being encoded: {extra:?}");
     assert!(extra.replay.is_some_and(|(kept, _)| kept > Duration::from_secs(2)), "the window keeps no replay: {extra:?}");
 
@@ -1563,11 +1563,11 @@ fn several_sources_record_and_clip_together() {
 
     // With the card allowed one encoder, the window's is refused when it asks
     // for a new one (a new frame rate makes it), and the display goes on.
-    glassview_engine::limit_encoders(Some(1));
+    kaleido_engine::limit_encoders(Some(1));
     engine.send(Command::Apply(Settings { extra_sources: vec![ExtraSource { fps: 24, ..window }], ..settings }));
     watch(&engine, Duration::from_secs(3));
     let refused = engine.snapshot();
-    glassview_engine::limit_encoders(None);
+    kaleido_engine::limit_encoders(None);
     println!("one encoder only: main {} fps, problem {:?}; window {:?}", refused.encoded_fps, refused.problem, refused.extras[0]);
     assert!(refused.problem.is_none() && refused.encoded_fps > 10.0, "the display should go on");
     assert!(refused.extras[0].problem.as_ref().is_some_and(|why| why.contains("no encoder")), "the window should say it has no encoder: {:?}", refused.extras[0]);
@@ -1581,9 +1581,9 @@ fn several_sources_record_and_clip_together() {
     for main in [&recording[0], &clip[0]] {
         // The window's file has the main one's name, and says what it is.
         let stem = main.file_stem().unwrap().to_string_lossy().into_owned();
-        let beside = main.with_file_name(format!("{stem} · Glassview stand-in.mp4"));
+        let beside = main.with_file_name(format!("{stem} · Kaleido stand-in.mp4"));
         assert!(also.contains(&beside), "{} has no file of the window beside it", main.display());
-        let (one, two) = (glassview_engine::probe(main).expect("the main file cannot be read"), glassview_engine::probe(&beside).expect("the window's file cannot be read"));
+        let (one, two) = (kaleido_engine::probe(main).expect("the main file cannot be read"), kaleido_engine::probe(&beside).expect("the window's file cannot be read"));
         println!("{stem}\n  main   {one:?}\n  window {two:?}");
         assert_eq!((one.size.1, two.size), (720, (640, 360)));
         assert_eq!((one.audio_tracks, two.audio_tracks), (1, 1), "each file carries the sound");

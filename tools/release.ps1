@@ -32,25 +32,25 @@ $text = [IO.File]::ReadAllText($toml, $utf8)
 
 Step "tests" { cargo test --workspace } | Where-Object { $_ -match '^ok:|test result: ok\. [1-9]' }
 if ($Hardware) {
-    Step "hardware tests" { cargo test -p glassview-engine --test hardware -- --ignored --test-threads=1 } | Where-Object { $_ -match '^ok:|test result' }
+    Step "hardware tests" { cargo test -p kaleido-engine --test hardware -- --ignored --test-threads=1 } | Where-Object { $_ -match '^ok:|test result' }
 }
-Step "release build" { cargo build --release -p glassview } | Where-Object { $_ -match '^ok:' }
-Step "installer" { & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Q installer\glassview.iss } | Where-Object { $_ -match '^ok:' }
+Step "release build" { cargo build --release -p kaleido } | Where-Object { $_ -match '^ok:' }
+Step "installer" { & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Q installer\kaleido.iss } | Where-Object { $_ -match '^ok:' }
 
 # Run the built app once, hidden, with its own data folder (CLAUDE.md says why),
 # and close it through its tray window.
-Add-Type -Namespace Glassview -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string cls, string title); [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);'
-$env:GLASSVIEW_DATA = Join-Path $env:TEMP "glassview-release-check"
-$app = Start-Process -FilePath "$root\target\release\glassview.exe" -ArgumentList "--hidden" -PassThru
+Add-Type -Namespace Kaleido -Name Native -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string cls, string title); [DllImport("user32.dll")] public static extern bool PostMessageW(System.IntPtr h, uint m, System.IntPtr w, System.IntPtr l);'
+$env:KALEIDO_DATA = Join-Path $env:TEMP "kaleido-release-check"
+$app = Start-Process -FilePath "$root\target\release\kaleido.exe" -ArgumentList "--hidden" -PassThru
 Start-Sleep -Seconds 6
-$tray = [Glassview.Native]::FindWindowW("GlassviewTrayTest", "Glassview tray")
-if ($app.HasExited -or $tray -eq [IntPtr]::Zero) { $env:GLASSVIEW_DATA = $null; throw "the built app did not stay up" }
-[Glassview.Native]::PostMessageW($tray, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-if (-not $app.WaitForExit(10000)) { Stop-Process -Id $app.Id -Force; $env:GLASSVIEW_DATA = $null; throw "the built app did not quit when asked" }
-$env:GLASSVIEW_DATA = $null
+$tray = [Kaleido.Native]::FindWindowW("KaleidoTrayTest", "Kaleido tray")
+if ($app.HasExited -or $tray -eq [IntPtr]::Zero) { $env:KALEIDO_DATA = $null; throw "the built app did not stay up" }
+[Kaleido.Native]::PostMessageW($tray, 0x8003, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+if (-not $app.WaitForExit(10000)) { Stop-Process -Id $app.Id -Force; $env:KALEIDO_DATA = $null; throw "the built app did not quit when asked" }
+$env:KALEIDO_DATA = $null
 "ok: the built app starts and quits"
 
 git add -A
 git -c core.safecrlf=false commit -q -m $Message -m $Body 2>$null
 "committed " + (git log --oneline -1)
-Get-Item "$root\installers\Glassview-$Version-setup.exe" | ForEach-Object { "installer: $($_.FullName) ($([Math]::Round($_.Length / 1MB, 1)) MB)" }
+Get-Item "$root\installers\Kaleido-$Version-setup.exe" | ForEach-Object { "installer: $($_.FullName) ($([Math]::Round($_.Length / 1MB, 1)) MB)" }

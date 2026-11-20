@@ -5,7 +5,7 @@ members = ["crates/app", "crates/engine"]
 [workspace.package]
 # The installer takes its version and file name from this line. Raise it for every
 # feature or bugfix: see CLAUDE.md.
-version = "0.24.0"
+version = "0.25.0"
 
 # Debug builds of the app, optimised builds of everything else. Unoptimised, egui
 # and the PNG encoder are several times slower, and the engine's pixel loops take
@@ -13,5 +13,5 @@ version = "0.24.0"
 [profile.dev.package."*"]
 opt-level = 2
 
-[profile.dev.package.glassview-engine]
+[profile.dev.package.kaleido-engine]
 opt-level = 2

@@ -2,7 +2,7 @@
 //! it and queues `Action`s; `main` carries those out on the engine.
 use crate::{settings, win};
 use eframe::egui::TextureHandle;
-use glassview_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, StreamTo, Target, Voice};
+use kaleido_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, StreamTo, Target, Voice};
 use std::{
     collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
@@ -108,7 +108,7 @@ pub enum FileKind {
 #[derive(Clone)]
 pub struct Item {
     pub path: PathBuf,
-    /// The file's name without its ending, and without a leading "Glassview".
+    /// The file's name without its ending, and without a leading "Kaleido".
     pub name: String,
     /// The game or program it was made in: the folder it lies in. Empty for a
     /// file in the output folder itself.
@@ -119,7 +119,7 @@ pub struct Item {
 }
 
 impl Item {
-    /// The name without Glassview's time stamp: "Starfall Clip", or "Recording"
+    /// The name without Kaleido's time stamp: "Starfall Clip", or "Recording"
     /// for a recording of the desktop, whose name is nothing but the stamp.
     pub fn title(&self) -> String {
         let Some(at) = stamp(&self.name) else { return self.name.clone() };
@@ -348,7 +348,7 @@ impl State {
 
     /// The sources to record beside the main one, as the engine takes them,
     /// with the slot each is in.
-    pub fn extra_sources(&self) -> Vec<(usize, glassview_engine::ExtraSource)> {
+    pub fn extra_sources(&self) -> Vec<(usize, kaleido_engine::ExtraSource)> {
         let nearest = |offered: &[usize], value: usize| offered.iter().copied().filter(|&i| i <= value).next_back().or(offered.first().copied()).unwrap_or(0);
         // One that has since become the main source waits in its slot until it is not.
         let main = match self.target {
@@ -359,13 +359,13 @@ impl State {
             .filter_map(|slot| {
                 let also = self.extras[slot].filter(|also| also.target != main)?;
                 let (sizes, rates) = self.extra_offered(slot);
-                Some((slot, glassview_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)] }))
+                Some((slot, kaleido_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)] }))
             })
             .collect()
     }
 
     /// What the engine says of the source in a slot, once it has said anything.
-    pub fn extra_state(&self, slot: usize) -> Option<&glassview_engine::SourceState> {
+    pub fn extra_state(&self, slot: usize) -> Option<&kaleido_engine::SourceState> {
         let at = self.extra_sources().iter().position(|(of, _)| *of == slot)?;
         self.snap.extras.get(at)
     }
@@ -396,7 +396,7 @@ impl State {
     pub fn follow(&mut self, snap: Snapshot) {
         if let (None, Some(by)) = (&self.snap.protected, &snap.protected) {
             // Said because a black patch in a clip would otherwise look like
-            // Glassview's fault, and so it is clear nothing has stopped.
+            // Kaleido's fault, and so it is clear nothing has stopped.
             let words = format!("{} is black in the recording. Recording and replay go on", protected_video(by));
             self.say(words, true);
         }
@@ -448,8 +448,8 @@ impl State {
     }
 
     /// The four alert pictures, as the engine takes them; `None` where no file is picked.
-    pub fn alerts(&self) -> Vec<Option<glassview_engine::Alert>> {
-        use glassview_engine::{Alert, Place};
+    pub fn alerts(&self) -> Vec<Option<kaleido_engine::Alert>> {
+        use kaleido_engine::{Alert, Place};
         let seconds = [3.0, 5.0, 10.0][self.get("alert.time")];
         let place = [Place::Middle, Place::TopLeft, Place::TopRight, Place::BottomLeft, Place::BottomRight][self.get("alert.place")];
         let size = [0.2, 0.34, 0.6][self.get("alert.size")];
@@ -457,9 +457,9 @@ impl State {
     }
 
     /// The four alert sounds, as the engine takes them; `None` where no file is picked.
-    pub fn sounds(&self) -> Vec<Option<glassview_engine::Sound>> {
+    pub fn sounds(&self) -> Vec<Option<kaleido_engine::Sound>> {
         let volume = [0.25, 0.5, 0.75, 1.0][self.get("sound.volume")];
-        SOUNDS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| glassview_engine::Sound { file: PathBuf::from(file), volume })).to_vec()
+        SOUNDS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| kaleido_engine::Sound { file: PathBuf::from(file), volume })).to_vec()
     }
 
     /// The programs the output window's hotkeys pick, in order. An empty field
@@ -469,8 +469,8 @@ impl State {
     }
 
     /// What the output window for Discord shows, if it is on.
-    pub fn stage_mode(&self) -> glassview_engine::StageMode {
-        use glassview_engine::StageMode;
+    pub fn stage_mode(&self) -> kaleido_engine::StageMode {
+        use kaleido_engine::StageMode;
         match (self.get("stage.on"), self.get("stage.show")) {
             (0, _) => StageMode::Off,
             (_, 0) => StageMode::Recorded,
@@ -514,7 +514,7 @@ impl State {
                 },
             },
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
-            resize: [glassview_engine::Resize::Fit, glassview_engine::Resize::Stretch, glassview_engine::Resize::NewFile][self.get("video.resize")],
+            resize: [kaleido_engine::Resize::Fit, kaleido_engine::Resize::Stretch, kaleido_engine::Resize::NewFile][self.get("video.resize")],
             extra_sources: self.extra_sources().into_iter().map(|(_, source)| source).collect(),
         }
     }
@@ -523,7 +523,7 @@ impl State {
     pub fn scan(&mut self) {
         let inside = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
         let here = inside(&self.folder);
-        // One level down and no deeper: that is where Glassview itself puts files.
+        // One level down and no deeper: that is where Kaleido itself puts files.
         let below = here.iter().filter(|path| path.is_dir()).flat_map(|folder| inside(folder));
         let mut items: Vec<Item> = here
             .iter()
@@ -533,7 +533,9 @@ impl State {
                 let meta = path.metadata().ok()?;
                 let ending = path.extension()?.to_str()?.to_owned();
                 let known = matches!(ending.as_str(), "mp4" | "png" | "jpg" | "gif");
-                let name = path.file_stem()?.to_str()?.trim_start_matches("Glassview ").to_owned();
+                let stem = path.file_stem()?.to_str()?;
+                // Files made before 0.25, when Kaleido was called Glassview, carry the old name.
+                let name = stem.strip_prefix("Kaleido ").or(stem.strip_prefix("Glassview ")).unwrap_or(stem).to_owned();
                 let app = path.parent().filter(|folder| *folder != self.folder).and_then(|folder| folder.file_name()).map_or(String::new(), |folder| folder.to_string_lossy().into_owned());
                 let kind = match stamp(&name) {
                     _ if ending != "mp4" => FileKind::Screenshot,
@@ -586,12 +588,12 @@ impl State {
         detail.thumb.clone()
     }
 
-    /// Drops what Glassview keeps about a file that has been deleted: its
+    /// Drops what Kaleido keeps about a file that has been deleted: its
     /// favorite mark and its thumbnail.
     pub fn forget(&mut self, path: &Path) {
         self.changed |= self.favorites.remove(path) | self.tags.remove(path).is_some();
         if let Some(thumbs) = &self.thumbs {
-            glassview_engine::forget(thumbs, path);
+            kaleido_engine::forget(thumbs, path);
         }
     }
 
@@ -686,8 +688,8 @@ impl State {
         [None, Some(10), Some(25), Some(50), Some(100), Some(250)][self.get("out.limit")].map(|gigabytes: u64| gigabytes << 30)
     }
 
-    /// Deletes Glassview's oldest files until what is left fits the limit, and
-    /// returns how many went. Only files with Glassview's time stamp in the name
+    /// Deletes Kaleido's oldest files until what is left fits the limit, and
+    /// returns how many went. Only files with Kaleido's time stamp in the name
     /// are ever touched, and never one written in the last minute.
     pub fn clean_up(&mut self) -> usize {
         let Some(limit) = self.limit() else { return 0 };
@@ -776,7 +778,7 @@ impl State {
                     // Only known settings, and only values the control can show.
                     let known = settings::items().find(|item| item.key == key);
                     match (known.map(|item| (item.key, &item.ctl)), value.parse::<usize>()) {
-                        // The list Glassview itself wrote before 0.15 gives way to today's, which knows more programs.
+                        // The list Kaleido itself wrote before 0.15 gives way to today's, which knows more programs.
                         (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
                         (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File(_))), _) => drop(self.words.insert(key, value.to_owned())),
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
@@ -818,7 +820,7 @@ fn programs(list: &str) -> Vec<String> {
     list.split(',').map(|name| name.trim().trim_end_matches(".exe").to_lowercase()).filter(|name| !name.is_empty()).collect()
 }
 
-/// Whether a file name carries the time stamp Glassview gives its files, as in
+/// Whether a file name carries the time stamp Kaleido gives its files, as in
 /// "Starfall Clip 2026-11-14 20-15-02". Only such files are ever cleaned up.
 pub fn stamped(name: &str) -> bool {
     stamp(name).is_some()
@@ -872,7 +874,7 @@ mod tests {
 
     #[test]
     fn settings_survive_a_save_and_a_load() {
-        let file = std::env::temp_dir().join(format!("glassview-settings-test-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("kaleido-settings-test-{}.txt", std::process::id()));
         let mut state = State::new(PathBuf::from("C:\\Clips"));
         state.set("video.rate", 1);
         state.set("replay.on", 0);
@@ -931,7 +933,7 @@ mod tests {
         assert_eq!(state.sounds(), [None, None, None, None]);
         state.words.insert("sound.p2", " C:\\Sounds\\horn.mp3 ".into());
         state.set("sound.volume", 1);
-        assert_eq!(state.sounds()[1], Some(glassview_engine::Sound { file: PathBuf::from("C:\\Sounds\\horn.mp3"), volume: 0.5 }));
+        assert_eq!(state.sounds()[1], Some(kaleido_engine::Sound { file: PathBuf::from("C:\\Sounds\\horn.mp3"), volume: 0.5 }));
         // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
         let keys = state.hotkeys();
         assert_eq!(keys.len(), 20);
@@ -943,7 +945,7 @@ mod tests {
 
     #[test]
     fn a_damaged_settings_file_is_ignored() {
-        let file = std::env::temp_dir().join(format!("glassview-settings-bad-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("kaleido-settings-bad-{}.txt", std::process::id()));
         std::fs::write(&file, "video.rate=99\nnonsense\nunknown.key=1\nknob.system=abc\nkey.clip=0\nkey.record=Q\nvideo.quality=0").unwrap();
         let mut state = State::new(PathBuf::from("C:\\Clips"));
         state.load(&file);
@@ -955,7 +957,7 @@ mod tests {
 
     #[test]
     fn cleaning_up_deletes_the_oldest_stamped_files_and_nothing_else() {
-        let folder = std::env::temp_dir().join(format!("glassview-cleanup-test-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("kaleido-cleanup-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("Starfall")).unwrap();
         // Four gigabyte-sized files (sparse, so they take no room), oldest first, and a stranger.
@@ -965,10 +967,10 @@ mod tests {
             file.set_modified(SystemTime::now() - Duration::from_secs(minutes_old * 60)).unwrap();
         };
         make("Starfall\\Starfall Clip 2026-11-10 10-00-00.mp4", 400);
-        make("Glassview 2026-11-11 10-00-00.mp4", 300);
+        make("Kaleido 2026-11-11 10-00-00.mp4", 300);
         make("My holiday film.mp4", 200);
-        make("Glassview Clip 2026-11-13 10-00-00.mp4", 100);
-        make("Glassview Clip 2026-11-14 10-00-00.mp4", 0);
+        make("Kaleido Clip 2026-11-13 10-00-00.mp4", 100);
+        make("Kaleido Clip 2026-11-14 10-00-00.mp4", 0);
 
         let mut state = State::new(folder.clone());
         assert_eq!(state.clean_up(), 0, "with no limit nothing is deleted");
@@ -983,9 +985,10 @@ mod tests {
 
     #[test]
     fn the_library_finds_files_by_word_kind_length_and_favorite() {
-        let folder = std::env::temp_dir().join(format!("glassview-library-test-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("kaleido-library-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("Starfall")).unwrap();
+        // The screenshot was made when Kaleido was called Glassview.
         for name in ["Starfall\\Starfall Clip 2026-11-10 10-00-00.mp4", "Starfall\\Starfall 2026-11-10 11-00-00.mp4", "Glassview Screenshot 2026-11-12 09-00-00.png", "My holiday film.mp4"] {
             std::fs::write(folder.join(name), b"x").unwrap();
         }
@@ -1095,7 +1098,7 @@ mod tests {
         state.target = Target::Window(7);
         assert_eq!(state.offered("video.size").unwrap(), [0]);
         assert_eq!(state.settings().source, Target::Window(7));
-        let file = std::env::temp_dir().join(format!("glassview-settings-window-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("kaleido-settings-window-{}.txt", std::process::id()));
         state.save(&file);
         let mut next = State::new(PathBuf::from("C:\\Clips"));
         next.target = Target::Display(1);
@@ -1116,7 +1119,7 @@ mod tests {
         state.target = Target::Region(0, [100, 200, 1280, 720]);
         assert_eq!(state.picked().map(|part| (part.name, part.width, part.height, part.refresh)), Some(("Part of A 1080p display".to_owned(), 1280, 720, 144)));
         assert_eq!(state.offered("video.size").unwrap(), [0], "720p is not smaller than a part that is 720 high");
-        let file = std::env::temp_dir().join(format!("glassview-settings-part-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("kaleido-settings-part-{}.txt", std::process::id()));
         state.save(&file);
         std::fs::write(file.with_extension("bad"), "source=part:x:1,2").unwrap();
         next.load(&file);
@@ -1150,11 +1153,11 @@ mod tests {
         assert_eq!((extra[1].target, extra[1].fps), (Target::Window(7), 60));
 
         // What the engine says of each slot follows the slots.
-        state.snap.extras = vec![Default::default(), glassview_engine::SourceState { name: "Discord".into(), ..Default::default() }];
+        state.snap.extras = vec![Default::default(), kaleido_engine::SourceState { name: "Discord".into(), ..Default::default() }];
         assert_eq!(state.extra_state(1).map(|extra| extra.name.as_str()), Some("Discord"));
 
         // A display is kept for the next run, a window is not.
-        let file = std::env::temp_dir().join(format!("glassview-settings-extras-{}.txt", std::process::id()));
+        let file = std::env::temp_dir().join(format!("kaleido-settings-extras-{}.txt", std::process::id()));
         state.save(&file);
         let mut next = State::new(PathBuf::from("C:\\Clips"));
         next.load(&file);

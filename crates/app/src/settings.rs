@@ -5,7 +5,7 @@ use crate::{
     state::{Action, EXTRAS, Extra, PROGRAM_TRACKS, State},
 };
 use eframe::egui::*;
-use glassview_engine::Heard;
+use kaleido_engine::Heard;
 
 pub enum Ctl {
     Toggle,
@@ -120,7 +120,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + F3"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
-            item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Glassview does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
+            item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
         ]),
         ("Output window", &[
             item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
@@ -136,7 +136,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Discord", &[
         ("", &[
-            item("stage.on", "Output window", "Opens a window named Glassview Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
+            item("stage.on", "Output window", "Opens a window named Kaleido Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
             item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
             item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
         ]),
@@ -173,19 +173,19 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("stream.to", "Stream to", "What is sent is what is being recorded. Before going live, set the codec to H.264 and the bit rate to what the service takes (Twitch: 6 Mb/s) on the Video page", Ctl::Seg(&["Twitch", "YouTube", "Custom"]), 0),
             item("stream.url", "Server", "For Custom only", Ctl::Text("rtmp://server/app"), 0),
-            item("stream.key", "Stream key", "From the service's dashboard. Whoever has it can stream as you. It is kept in Glassview's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
+            item("stream.key", "Stream key", "From the service's dashboard. Whoever has it can stream as you. It is kept in Kaleido's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
         ]),
     ]),
     ("Output", &[
         ("", &[
             item("out.folder", "Save to", "Recordings, clips and screenshots", Ctl::Folder, 0),
             item("out.games", "A folder for each game or program", "Files are named after the program in front when they start", Ctl::Toggle, 1),
-            item("out.limit", "Keep at most", "Past this, Glassview deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
+            item("out.limit", "Keep at most", "Past this, Kaleido deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
             item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
         ]),
-        ("Glassview itself", &[
+        ("Kaleido itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),
-            item("app.mark", "A mark on screen", "A small sign in a corner that Glassview is recording. It is seen but never recorded, and clicks go through it. Not shown over games that take the whole screen for themselves", Ctl::Seg(&["Never", "While recording", "Also for replay"]), 1),
+            item("app.mark", "A mark on screen", "A small sign in a corner that Kaleido is recording. It is seen but never recorded, and clicks go through it. Not shown over games that take the whole screen for themselves", Ctl::Seg(&["Never", "While recording", "Also for replay"]), 1),
             item("app.mark.at", "Its corner", "", Ctl::Drop(&["Top left", "Top right", "Bottom left", "Bottom right"]), 1),
             item("app.startup", "Start with Windows", "Starts in the tray, so replay is armed before you think of it", Ctl::Toggle, 0),
         ]),
@@ -297,7 +297,7 @@ fn extra_record(ui: &mut Ui, s: &mut State) {
             let choices = s.extra_choices(slot);
             let mut names: Vec<String> = vec!["Nothing".to_owned()];
             names.extend(choices.iter().map(|source| match source.target {
-                glassview_engine::Target::Window(_) => format!("Window · {}", source.name),
+                kaleido_engine::Target::Window(_) => format!("Window · {}", source.name),
                 _ => source.name.clone(),
             }));
             // A window that has closed is still the choice, as for the main source.
@@ -308,7 +308,7 @@ fn extra_record(ui: &mut Ui, s: &mut State) {
                     Some(at) => at + 1,
                     None => {
                         // Or one that has since become the main source, which waits in its slot.
-                        let display = s.sources.iter().find(|source| source.target == target && !matches!(target, glassview_engine::Target::Window(_)));
+                        let display = s.sources.iter().find(|source| source.target == target && !matches!(target, kaleido_engine::Target::Window(_)));
                         names.push(match (display, s.extra_state(slot)) {
                             (Some(display), _) => format!("{} · the main source now", display.name),
                             (None, Some(state)) if !state.name.is_empty() => format!("Window · {}", state.name),

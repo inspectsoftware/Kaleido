@@ -1,7 +1,7 @@
 //! Recording that starts and stops by itself: for a game, or for a program the
 //! user has listed. The decision is plain logic; the background thread feeds it
 //! what is in front once a second.
-use glassview_engine::Foreground;
+use kaleido_engine::Foreground;
 
 /// Programs that fill the screen without being games: browsers and players
 /// showing a film. Compared with the program's file name, in small letters.

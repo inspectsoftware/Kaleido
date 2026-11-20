@@ -1,6 +1,6 @@
-# Glassview design
+# Kaleido design
 
-Glassview is a Windows screen recorder and clipper written in Rust. It does three jobs:
+Kaleido is a Windows screen recorder and clipper written in Rust. It does three jobs:
 record to a file, keep the last few minutes in memory and save clips from them, and
 manage what was captured. This file says which modules do that, where the seams are,
 and what is built so far.
@@ -107,7 +107,7 @@ holds up capture.
 | Video encoder | `encode.rs` | Media Foundation hardware H.264, HEVC or AV1. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
 | Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder. One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music); or the mix, the microphone and a fixed number of program tracks. Each program is captured on its own with process loopback and sorted by name, or takes the first free program track when it is first heard above -60 dB, and keeps it while the sound thread runs (`Slots`, plain logic, unit tested): a file's tracks are fixed when it starts, and the replay buffer spans many files. A program left out is in no track; while one plays, system sound is put together from the other programs, because Windows' loopback holds it too. Where two captured programs are parent and child, only the child's capture is used. |
 | Microphone treatment | `voice.rs` | Talk key, delay, noise suppression (spectral subtraction over 257 bands), a three-band tone control, noise gate, compressor, limiter: plain arithmetic on samples, unit tested. Runs in the sound thread on the microphone alone, before the mix. |
-| Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Glassview`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
+| Replay buffer | `replay.rs` | Plain logic, unit tested. Drops whole groups of pictures; honours a budget. A buffer expected to weigh over 1 GB keeps its packets in 10-second files under `%TEMP%\Kaleido`; a file deletes itself when its last packet is dropped, so a clip being written keeps the files it needs. |
 | Recording writer | `fmp4.rs` | Our own fragmented MP4 writer: a header, then self-contained pieces of about a second. Windows' fragmented writer takes H.264 only. It also writes AV1 clips and the trimmed copies of HEVC and AV1 files. |
 | Clip writer | `mux.rs` | Media Foundation sink writer, copying packets into a plain MP4 in one go. |
 | The loop | `pipeline.rs` | Commands, pacing, routing, statistics. The one clock every source and the sound are timed from. Names the files of one save (`group`, unit tested). |
@@ -116,9 +116,9 @@ holds up capture.
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
 | Live stream | `rtmp.rs` | One more taker of the encoder's packets: RTMP to a streaming service, on a thread of its own. It skips to the next keyframe when the network falls two seconds behind and makes a lost connection again. H.264 and the first sound track only. |
-| Stage | `stage.rs` | The output window, "Glassview Output", for Discord's screen share to pick up. The engine loop owns the window, so it outlives a pipeline and a share goes on when capture starts again; each pipeline draws into it with a flip-model swap chain on the capture device, through the video processor, letterboxed to the window's size. Or, with listed programs, a feed of its own (`StageFeed`, its own thread and device) captures the window of the listed program in front, looked for ten times a second; another program in front leaves the last listed one on show, so a browser is never shared by accident. Four hotkeys (`Command::StageShow`) pin a program of the user's choosing, listed or not, by its window nearest the front; the same key again, or a fifth, hands back to the program in front. A minimised window gives no pictures, so a pinned program that is minimised is not found. Present never waits: a picture the window is not ready for is left out. No minimise or close button, because a minimised window gives Discord nothing. Discord does not list windows of a process running as administrator. |
+| Stage | `stage.rs` | The output window, "Kaleido Output", for Discord's screen share to pick up. The engine loop owns the window, so it outlives a pipeline and a share goes on when capture starts again; each pipeline draws into it with a flip-model swap chain on the capture device, through the video processor, letterboxed to the window's size. Or, with listed programs, a feed of its own (`StageFeed`, its own thread and device) captures the window of the listed program in front, looked for ten times a second; another program in front leaves the last listed one on show, so a browser is never shared by accident. Four hotkeys (`Command::StageShow`) pin a program of the user's choosing, listed or not, by its window nearest the front; the same key again, or a fifth, hands back to the program in front. A minimised window gives no pictures, so a pinned program that is minimised is not found. Present never waits: a picture the window is not ready for is left out. No minimise or close button, because a minimised window gives Discord nothing. Discord does not list windows of a process running as administrator. |
 | Alerts | `alert.rs` | A picture at a hotkey (PNG, JPEG, BMP or GIF), laid over the frame on the GPU right after the pointer, so it is in recordings, instant replay and the output window but never on the user's screen. The file is read on a thread of its own (Windows' imaging component); a GIF's frames are put together as browsers do (disposal, delays under 20 ms shown at 100 ms), kept at most 1080 px on the long side and 400 frames, and turned into textures as each is first shown. The pipeline and the stage feed each draw it with a `Drawer` of their own device. |
-| Sounds | `sound.rs` | A sound at a hotkey (`Command::Sound`: WAV, MP3, M4A, whatever Windows decodes), mixed into what is recorded and never played: nothing in Glassview opens an output device for it, so the user does not hear it and whoever watches the recording does. The file is decoded on a thread of its own by Media Foundation's source reader to 48 kHz stereo (Windows resamples; where it will not, `fit` does by straight lines), at most a minute of it, and left on a `Deck` that outlives pipelines. The sound thread takes it up and lays it on its own timeline at the moment it was asked for, or at the first frame not yet mixed when decoding took longer (`Player`, plain logic, unit tested). It goes into the mix, and with separate tracks also into the system sound track ("System sound", "Games and other programs"), where it would be had it been played out loud like any program's sound; it has no track of its own, so a file's tracks stay what the layout says, and with tracks per program it is in the mix only. One plays at a time: a new one cuts the one playing short, so hotkeys pressed in a hurry never stack loud sounds onto the mix. Asked for while nothing is encoded, it is refused with a message: there is nothing to play it into. |
+| Sounds | `sound.rs` | A sound at a hotkey (`Command::Sound`: WAV, MP3, M4A, whatever Windows decodes), mixed into what is recorded and never played: nothing in Kaleido opens an output device for it, so the user does not hear it and whoever watches the recording does. The file is decoded on a thread of its own by Media Foundation's source reader to 48 kHz stereo (Windows resamples; where it will not, `fit` does by straight lines), at most a minute of it, and left on a `Deck` that outlives pipelines. The sound thread takes it up and lays it on its own timeline at the moment it was asked for, or at the first frame not yet mixed when decoding took longer (`Player`, plain logic, unit tested). It goes into the mix, and with separate tracks also into the system sound track ("System sound", "Games and other programs"), where it would be had it been played out loud like any program's sound; it has no track of its own, so a file's tracks stay what the layout says, and with tracks per program it is in the mix only. One plays at a time: a new one cuts the one playing short, so hotkeys pressed in a hurry never stack loud sounds onto the mix. Asked for while nothing is encoded, it is refused with a message: there is nothing to play it into. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
 
 Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
@@ -135,8 +135,8 @@ without hardware.
 
 A background thread owns the tray icon, the hotkeys and the save sound, so all three
 work while the window is hidden, minimised or behind a game. Closing the window hides
-it to the tray; Quit is in the tray menu. Only one Glassview runs: starting it again
-brings the first one's window up. `GLASSVIEW_DATA=<folder>` moves its settings and
+it to the tray; Quit is in the tray menu. Only one Kaleido runs: starting it again
+brings the first one's window up. `KALEIDO_DATA=<folder>` moves its settings and
 default output there, which is how test runs stay out of the user's own files.
 
 The settings pages: Video, Replay, Audio, Hotkeys, Discord (the output window), Alerts, Output. The Stream page is kept with its settings but not shown (`settings::HIDDEN`): streaming to a service is not wanted for now. The tabs are as wide as their names, and their type gets smaller before a name would be cut.
@@ -145,7 +145,7 @@ The settings pages: Video, Replay, Audio, Hotkeys, Discord (the output window), 
 shown. Waiting for their feature: HDR, presets.
 
 The Video page's "Also record" picks up to two sources to record beside the main one
-(`State::extras`): displays and open windows from `glassview_engine::sources()`, not
+(`State::extras`): displays and open windows from `kaleido_engine::sources()`, not
 the main source, each with a size below its own and a frame rate up to its display's
 own (more would only repeat pictures and spend an encoder). Under each, quietly, its
 encoded rate and encoder or why it is not recorded; the top bar has a chip for each.
@@ -156,7 +156,7 @@ everything, let through for clicks, and kept out of capture by Windows
 no mark is shown, because it would be recorded).
 
 The overlay (`overlay.rs`, hotkey Alt + Z by default) is GeForce Experience's
-Alt + Z for Glassview: a panel in the middle of the display in front, with
+Alt + Z for Kaleido: a panel in the middle of the display in front, with
 recording and its time, pause, instant replay (save a clip, on and off), screenshot,
 bookmark, the microphone on and off, and the output window's five program picks.
 Esc, the hotkey again or a click on another window puts it away. It is a window of
@@ -202,12 +202,12 @@ favorite and delete (to the Recycle Bin). There is no database: the output folde
 the truth (`State::scan`, the folder and one level of folders in it), and favorites
 are lines in the settings file.
 
-- What a file holds comes from `glassview_engine::probe`, read on a thread of the
+- What a file holds comes from `kaleido_engine::probe`, read on a thread of the
   library's own and kept until the file changes. A file written to in the last few
   seconds is left alone.
 - A thumbnail is the picture the engine kept when it made the file
-  (`Settings::thumbnails`, in `%APPDATA%\Glassview\thumbnails`), or else Windows'
-  own. Glassview's are needed because Windows has no thumbnail for a codec it
+  (`Settings::thumbnails`, in `%APPDATA%\Kaleido\thumbnails`), or else Windows'
+  own. Kaleido's are needed because Windows has no thumbnail for a codec it
   cannot decode, and HEVC is one on most PCs. Only cards on screen have their
   thumbnail loaded, and it is dropped ten seconds after it was last shown.
 - The search box matches every word against the name, the program's folder, the
@@ -231,30 +231,30 @@ Not built: playing with sound inside the window.
 ## Testing
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
-- **Window**: `cargo test -p glassview` draws the real window from made-up engine
+- **Window**: `cargo test -p kaleido` draws the real window from made-up engine
   state, off screen, to `target/shots/studio.png` and `library.png`, and the
   overlay to `overlay.png`, which the overlay's own CPU painting
   (`overlay-cpu.png`) must match. The overlay's window is tested off every
   display and without taking the keyboard: clicks are posted to it. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
-  `cargo test -p glassview -- --ignored --test-threads=1`.
+  `cargo test -p kaleido -- --ignored --test-threads=1`.
 - **Streaming** is tested against ffmpeg playing the RTMP server on this PC: it
   writes down what it is sent, which is then read back. The test also takes the
   server away mid-stream and puts another in its place.
 - **Window capture** is tested on a stand-in window the test makes itself: behind
   every other window, let through for clicks and one part in 255 opaque, so the
   user sees neither it nor the yellow border.
-- **What cannot be asked of Windows politely**: `glassview_engine::lose_desktop`
+- **What cannot be asked of Windows politely**: `kaleido_engine::lose_desktop`
   makes capture lose its desktop as a fullscreen switch or a change of mode does.
   A hardware test uses it; the real causes would disturb the display in use.
 - **Engine on real hardware**:
-  `cargo test -p glassview-engine -- --ignored --test-threads=1`. It
+  `cargo test -p kaleido-engine -- --ignored --test-threads=1`. It
   records, clips and takes a screenshot on this PC's display, checks 60 fps is held
   with the preview running, and leaves the files in `target/hardware-test/` for
-  ffprobe. Set `GLASSVIEW_SOURCE=1` to run it on the second display.
+  ffprobe. Set `KALEIDO_SOURCE=1` to run it on the second display.
 - **Several sources** are tested with the display and the stand-in window as a second
   source: two files each for a recording and a clip, with their lengths and sound,
-  and with the engine allowed one encoder (`glassview_engine::limit_encoders`), the
+  and with the engine allowed one encoder (`kaleido_engine::limit_encoders`), the
   window saying it has none while the display goes on.
 
 ## Decisions
@@ -268,7 +268,7 @@ Not built: playing with sound inside the window.
 4. **Media Foundation hardware encoders.** Proven on this PC with both the NVIDIA and
    the AMD encoder: one code path, nothing to bundle or license. It exposes fewer
    tuning options than the vendor SDKs; a direct NVENC adapter can come later.
-5. **Fragmented MP4 for recordings**, so a crash leaves a playable file. Glassview
+5. **Fragmented MP4 for recordings**, so a crash leaves a playable file. Kaleido
    writes it itself, so this holds for every codec. Clips are plain MP4, written in
    one go by Windows' writer.
 6. **One clock.** Video frames are numbered from the pipeline's start, and sound is
@@ -320,7 +320,7 @@ Not built: playing with sound inside the window.
 
 ## Known limits
 
-- Desktop Duplication reports a window that keeps itself out of capture (Glassview's own mark and overlay, some password managers and chat apps) exactly as it reports protected video. While such a window is on screen, a blacking out is put down to it and nothing is said, so protected video played at the same time goes unmentioned.
+- Desktop Duplication reports a window that keeps itself out of capture (Kaleido's own mark and overlay, some password managers and chat apps) exactly as it reports protected video. While such a window is on screen, a blacking out is put down to it and nothing is said, so protected video played at the same time goes unmentioned.
 - An animated pointer (the busy ring) is drawn as its first picture.
 - Protected video is noticed on displays only: Windows Graphics Capture does not
   say when it blacks out a captured window's video. The program it is put down to
@@ -387,9 +387,9 @@ Not built: playing with sound inside the window.
 - AV1 clips are written by our own writer, in pieces like a recording, because
   Windows' writer cannot hold AV1. Trimmed copies of HEVC and AV1 files are too:
   given HEVC as a reader hands it out, Windows' writer makes a file with no picture.
-- The hardware tests run with H.264 unless `GLASSVIEW_CODEC` says `hevc` or `av1`;
+- The hardware tests run with H.264 unless `KALEIDO_CODEC` says `hevc` or `av1`;
   a release runs them with H.264 only.
-- A recording's pieces reach the file through Windows' cache. A crash of Glassview
+- A recording's pieces reach the file through Windows' cache. A crash of Kaleido
   loses at most the last second; a power cut can lose the few seconds not yet on disk.
 - A trimmed copy does not carry the original's bookmarks, and its thumbnail is the
   original's.
@@ -407,7 +407,7 @@ Not built: playing with sound inside the window.
   mean playing them on the user's speakers. They are in recordings, instant
   replay and a live stream. A sound longer than a minute is cut there. Of a file
   with several sound tracks, the one Windows lists first is played: for a
-  Glassview recording or clip that is its last track, not the mix.
+  Kaleido recording or clip that is its last track, not the mix.
 - The overlay does not open over a game in exclusive fullscreen. If Windows does not
   let it take the keyboard (it is allowed to after its own hotkey), Esc and a click
   elsewhere do not close it; the hotkey always does.
@@ -454,9 +454,9 @@ accent `#ED3A0C`.
 ## Layout
 
 ```
-Glassview/
-  crates/engine/     glassview-engine: capture, encode, replay, files
-  crates/app/        glassview: the window, settings, hotkeys
+Kaleido/
+  crates/engine/     kaleido-engine: capture, encode, replay, files
+  crates/app/        kaleido: the window, settings, hotkeys
   reference/         the owner's two design references
   installer/         Inno Setup script
   installers/        one installer per feature or bugfix (see CLAUDE.md)

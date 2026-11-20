@@ -282,7 +282,7 @@ impl Audio {
         });
         let (sender, chunks) = channel();
         let for_thread = (mixer.clone(), layout.clone());
-        let thread = std::thread::Builder::new().name("glassview-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1, sounds)).ok();
+        let thread = std::thread::Builder::new().name("kaleido-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1, sounds)).ok();
         Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap(), layout })
     }
 
@@ -600,7 +600,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Opened_Impl {
 }
 
 /// The processes that have a sound stream on the default output right now,
-/// playing or paused. Glassview itself is left out.
+/// playing or paused. Kaleido itself is left out.
 fn playing(devices: &IMMDeviceEnumerator) -> Vec<u32> {
     let mut found = Vec::new();
     unsafe {
@@ -779,7 +779,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
         }
         // A sound asked for at a hotkey goes into the mix, and where there is a
         // track for system sound, into that too: it is where the sound would be
-        // had Glassview played it out loud like any program. It has no track of
+        // had Kaleido played it out loud like any program. It has no track of
         // its own, so a file's set of tracks stays what the layout says.
         player.follow(&sounds, started, sent);
         if player.is_playing() {

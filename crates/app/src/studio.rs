@@ -6,7 +6,7 @@ use crate::{
     state::{Action, Pick, State, decibels, protected_video},
 };
 use eframe::egui::*;
-use glassview_engine::{MICROPHONE, SYSTEM, Target};
+use kaleido_engine::{MICROPHONE, SYSTEM, Target};
 
 pub fn show(ui: &mut Ui, s: &mut State) {
     let full = ui.max_rect().shrink(12.0);
@@ -131,7 +131,7 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     row.0.min.x += 6.0;
     let input = format!("{}×{} · {} Hz", s.snap.input.0, s.snap.input.1, s.snap.refresh);
     let output = format!("Output {}×{} · {} fps", s.snap.output.0, s.snap.output.1, s.snap.fps);
-    // Said because it would otherwise look like Glassview's doing.
+    // Said because it would otherwise look like Kaleido's doing.
     let border = if s.snap.bordered { "The yellow border is Windows 10's" } else { "" }.to_owned();
     let mut chips: Vec<(String, Color32)> = [input, output, border].into_iter().filter(|text| !text.is_empty()).map(|text| (text, DIM)).collect();
     // The sources recorded beside it, quietly: what each encodes, or that it is

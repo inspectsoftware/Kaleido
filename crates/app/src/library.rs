@@ -7,7 +7,7 @@ use crate::{
     win,
 };
 use eframe::egui::*;
-use glassview_engine::{Info, Viewer};
+use kaleido_engine::{Info, Viewer};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -60,12 +60,12 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
             }
             let (path, found) = match ask {
                 Ask::Info(path) => {
-                    let marks = beside.as_ref().map_or(Vec::new(), |beside| glassview_engine::marks(beside, &path));
-                    (path.clone(), Found::Info(glassview_engine::probe(&path), marks))
+                    let marks = beside.as_ref().map_or(Vec::new(), |beside| kaleido_engine::marks(beside, &path));
+                    (path.clone(), Found::Info(kaleido_engine::probe(&path), marks))
                 }
                 // The engine's own thumbnail if it kept one, else Windows'.
                 Ask::Thumbnail(path) => {
-                    let own = beside.as_ref().map(|beside| glassview_engine::thumbnail_file(beside, &path)).filter(|own| own.exists());
+                    let own = beside.as_ref().map(|beside| kaleido_engine::thumbnail_file(beside, &path)).filter(|own| own.exists());
                     let picture = own.and_then(|own| win::thumbnail(&own, 384, 216)).or_else(|| win::thumbnail(&path, 384, 216));
                     (path, Found::Thumbnail(picture))
                 }
@@ -78,19 +78,19 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                 }
                 Ask::Gif(path, from, to) => {
                     let into = unused(&path, "", "gif");
-                    let done = glassview_engine::gif(&path, from, to, &into);
+                    let done = kaleido_engine::gif(&path, from, to, &into);
                     (path, Found::Made(done.map(|()| (into, "GIF saved"))))
                 }
                 Ask::Trim(path, from, to) => {
                     let copy = unused(&path, " trim", "mp4");
-                    let done = glassview_engine::trim(&path, from, to, &copy).map_err(|e| format!("The trimmed copy could not be saved: {}", e.message()));
+                    let done = kaleido_engine::trim(&path, from, to, &copy).map_err(|e| format!("The trimmed copy could not be saved: {}", e.message()));
                     // The copy looks like the original until it has a thumbnail of its own.
                     if let (Ok(()), Some(beside)) = (&done, &beside) {
-                        let _ = std::fs::copy(glassview_engine::thumbnail_file(beside, &path), glassview_engine::thumbnail_file(beside, &copy));
+                        let _ = std::fs::copy(kaleido_engine::thumbnail_file(beside, &path), kaleido_engine::thumbnail_file(beside, &copy));
                     }
                     (path, Found::Made(done.map(|()| (copy, "Trimmed copy saved"))))
                 }
-                Ask::Verify(path) => (path.clone(), Found::Verified(glassview_engine::verify(&path))),
+                Ask::Verify(path) => (path.clone(), Found::Verified(kaleido_engine::verify(&path))),
                 Ask::Close => {
                     viewer = None;
                     continue;

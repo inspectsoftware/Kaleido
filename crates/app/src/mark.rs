@@ -1,4 +1,4 @@
-//! A small mark in a corner of the screen that says Glassview is recording.
+//! A small mark in a corner of the screen that says Kaleido is recording.
 //! Windows is told to leave it out of everything captured, so it is seen but
 //! never recorded. Clicks pass through it, and it never takes the keyboard.
 use std::sync::Mutex;
@@ -63,9 +63,9 @@ impl Mark {
     /// handing out window messages, or it is never painted.
     pub fn new() -> Option<Self> {
         unsafe {
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(paint), lpszClassName: w!("GlassviewMark"), ..Default::default() });
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(paint), lpszClassName: w!("KaleidoMark"), ..Default::default() });
             let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            let window = CreateWindowExW(style, w!("GlassviewMark"), w!("Glassview mark"), WS_POPUP, 0, 0, SIZE.0, SIZE.1, None, None, None, None).ok()?;
+            let window = CreateWindowExW(style, w!("KaleidoMark"), w!("Kaleido mark"), WS_POPUP, 0, 0, SIZE.0, SIZE.1, None, None, None, None).ok()?;
             let _ = SetLayeredWindowAttributes(window, COLORREF(0), 215, LWA_ALPHA);
             if SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE).is_err() {
                 let _ = DestroyWindow(window);
@@ -143,11 +143,11 @@ mod tests {
     /// display and looks for its red dot in what the engine captures there:
     /// found while Windows is not told to keep it out (which proves the looking
     /// works), gone once it is.
-    /// cargo test -p glassview the_mark_is_not -- --ignored --nocapture
+    /// cargo test -p kaleido the_mark_is_not -- --ignored --nocapture
     #[test]
     #[ignore]
     fn the_mark_is_not_in_what_the_engine_captures() {
-        use glassview_engine::{Codec, Engine, Quality, Resize, Settings, Target};
+        use kaleido_engine::{Codec, Engine, Quality, Resize, Settings, Target};
         use std::time::{Duration, Instant};
         let mut mark = Mark::new().unwrap();
         let wide = unsafe { GetSystemMetrics(SM_CXSCREEN) } as u32;

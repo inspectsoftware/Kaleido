@@ -1,9 +1,9 @@
 [package]
-name = "glassview-engine"
+name = "kaleido-engine"
 version.workspace = true
 edition = "2024"
 publish = false
-description = "Glassview: capture, encode, the replay buffer and writing files"
+description = "Kaleido: capture, encode, the replay buffer and writing files"
 
 [dependencies]
 # The code that windows' `implement` macro writes names this crate directly.

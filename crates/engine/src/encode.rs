@@ -220,7 +220,7 @@ impl Encoder {
             let core = Arc::new(Core { transform, state: Mutex::new(state), provides_samples: info.dwFlags & provides != 0, output_size: info.cbSize, codec, fps });
             let (sender, packets) = channel();
             let for_thread = core.clone();
-            let thread = std::thread::Builder::new().name("glassview-encoder".into()).spawn(move || listen(for_thread, events, sender)).ok();
+            let thread = std::thread::Builder::new().name("kaleido-encoder".into()).spawn(move || listen(for_thread, events, sender)).ok();
             RUNNING.fetch_add(1, Relaxed);
             Ok(Self { core, packets, thread, name, codec, size, fps, bitrate })
         }

@@ -72,7 +72,7 @@ impl Extra {
         let (to, inbox) = channel();
         let (state, end) = (Arc::new(Mutex::new(SourceState::default())), Arc::new(AtomicI64::new(i64::MIN)));
         let (told, ends) = (state.clone(), end.clone());
-        let thread = std::thread::Builder::new().name("glassview-extra".into()).spawn(move || run(inbox, shared, told, ends, epoch, settings, source)).ok();
+        let thread = std::thread::Builder::new().name("kaleido-extra".into()).spawn(move || run(inbox, shared, told, ends, epoch, settings, source)).ok();
         Self { source, to: Some(to), state, end, thread }
     }
 

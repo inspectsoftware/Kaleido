@@ -1,4 +1,4 @@
-//! The stage: a window of Glassview's own that shows what is being captured, for
+//! The stage: a window of Kaleido's own that shows what is being captured, for
 //! Discord's screen share (or any program that shares one window) to pick up.
 //!
 //! Windows only hands out the picture of a window that has been drawn, so the
@@ -45,7 +45,7 @@ use windows::{
 };
 
 /// The window's title, which is what Discord lists it by.
-pub const TITLE: &str = "Glassview Output";
+pub const TITLE: &str = "Kaleido Output";
 /// The size of the picture area when the window first opens.
 const FIRST: (i32, i32) = (1280, 720);
 /// Asks the window's own thread to close it.
@@ -102,9 +102,9 @@ impl StageWindow {
         }
         let (tell, told) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
-            .name("glassview-stage".into())
+            .name("kaleido-stage".into())
             .spawn(move || unsafe {
-                let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("GlassviewStage"), hbrBackground: CreateSolidBrush(COLORREF(0)), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
+                let class = WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("KaleidoStage"), hbrBackground: CreateSolidBrush(COLORREF(0)), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() };
                 RegisterClassW(&class);
                 // A caption and a frame to size it by; no system menu, so no
                 // minimise and no close button.
@@ -112,7 +112,7 @@ impl StageWindow {
                 let mut frame = RECT { left: 0, top: 0, right: FIRST.0, bottom: FIRST.1 };
                 let _ = AdjustWindowRect(&mut frame, style, false);
                 let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
-                let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("GlassviewStage"), windows::core::PCWSTR(title.as_ptr()), style, CW_USEDEFAULT, CW_USEDEFAULT, frame.right - frame.left, frame.bottom - frame.top, None, None, None, None);
+                let window = CreateWindowExW(WINDOW_EX_STYLE(0), w!("KaleidoStage"), windows::core::PCWSTR(title.as_ptr()), style, CW_USEDEFAULT, CW_USEDEFAULT, frame.right - frame.left, frame.bottom - frame.top, None, None, None, None);
                 let Ok(window) = window else {
                     let _ = tell.send(None);
                     return;
@@ -263,7 +263,7 @@ impl StageFeed {
     pub fn start(stage: isize, programs: Vec<String>, alerts: Board) -> Self {
         let (programs, pinned, quit) = (Arc::new(Mutex::new(programs)), Arc::new(Mutex::new(None)), Arc::new(AtomicBool::new(false)));
         let (list, pick, stop) = (programs.clone(), pinned.clone(), quit.clone());
-        let thread = std::thread::Builder::new().name("glassview-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop, &alerts)).ok();
+        let thread = std::thread::Builder::new().name("kaleido-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop, &alerts)).ok();
         Self { programs, pinned, quit, thread }
     }
 

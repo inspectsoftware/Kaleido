@@ -1,4 +1,4 @@
-# Link the C runtime into the exe, so an installed Glassview starts on a PC that
+# Link the C runtime into the exe, so an installed Kaleido starts on a PC that
 # has no Visual C++ redistributable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

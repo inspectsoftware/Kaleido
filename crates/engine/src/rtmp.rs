@@ -296,7 +296,7 @@ impl Stream {
         let (feed, inbox) = channel();
         let health = Arc::new(Health::default());
         let (for_thread, key, pongs) = (health.clone(), key.trim().to_owned(), feed.clone());
-        let thread = std::thread::Builder::new().name("glassview-stream".into()).spawn(move || run(to, key, inbox, pongs, shared, for_thread)).ok();
+        let thread = std::thread::Builder::new().name("kaleido-stream".into()).spawn(move || run(to, key, inbox, pongs, shared, for_thread)).ok();
         Ok(Self { feed, health, since: Instant::now(), thread })
     }
 
@@ -365,7 +365,7 @@ impl Line {
 
         let mut incoming = Incoming { socket: socket.try_clone()?, chunk: 128, lanes: HashMap::new() };
         let url = format!("rtmp://{}:{}/{}", to.host, to.port, to.app);
-        let about = Amf::Object(vec![("app".into(), text(&to.app)), ("type".into(), text("nonprivate")), ("flashVer".into(), text("FMLE/3.0 (compatible; Glassview)")), ("tcUrl".into(), text(&url))]);
+        let about = Amf::Object(vec![("app".into(), text(&to.app)), ("type".into(), text("nonprivate")), ("flashVer".into(), text("FMLE/3.0 (compatible; Kaleido)")), ("tcUrl".into(), text(&url))]);
         socket.write_all(&chunked(3, 20, 0, 0, &command("connect", 1.0, &[about]), 128))?;
         incoming.answer(1.0)?;
         socket.write_all(&chunked(2, 1, 0, 0, &(CHUNK as u32).to_be_bytes(), 128))?;
@@ -466,7 +466,7 @@ fn run(to: Address, key: String, inbox: Receiver<Feed>, pongs: Sender<Feed>, sha
                     ("audiocodecid".into(), Amf::Number(10.0)),
                     ("audiosamplerate".into(), Amf::Number(48_000.0)),
                     ("stereo".into(), Amf::Flag(true)),
-                    ("encoder".into(), text("Glassview")),
+                    ("encoder".into(), text("Kaleido")),
                 ]);
                 let mut note = Vec::new();
                 text("@setDataFrame").write(&mut note);

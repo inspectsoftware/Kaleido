@@ -1,6 +1,6 @@
 //! What must keep working while the window is hidden, minimised or behind a game:
 //! the tray icon, the global hotkeys, and the sound that confirms a saved clip.
-use glassview_engine::{Command, Engine, Event};
+use kaleido_engine::{Command, Engine, Event};
 use std::{
     sync::{
         Arc, Mutex,
@@ -23,16 +23,16 @@ use windows::{
 };
 
 /// The class of the hidden window that owns the tray icon. It is also how a second
-/// Glassview finds the first. A copy run with `GLASSVIEW_DATA` (a test run) uses
-/// another name, so it neither finds nor disturbs the user's own Glassview.
+/// Kaleido finds the first. A copy run with `KALEIDO_DATA` (a test run) uses
+/// another name, so it neither finds nor disturbs the user's own Kaleido.
 fn class() -> PCWSTR {
-    if std::env::var_os("GLASSVIEW_DATA").is_some() { w!("GlassviewTrayTest") } else { w!("GlassviewTray") }
+    if std::env::var_os("KALEIDO_DATA").is_some() { w!("KaleidoTrayTest") } else { w!("KaleidoTray") }
 }
 /// The tray icon was clicked.
 const TRAY: u32 = WM_APP + 1;
-/// "Show your window": posted by a second Glassview, which then exits.
+/// "Show your window": posted by a second Kaleido, which then exits.
 const SHOW: u32 = WM_APP + 2;
-/// "Quit": posted by anything that needs Glassview gone, such as a test.
+/// "Quit": posted by anything that needs Kaleido gone, such as a test.
 const QUIT: u32 = WM_APP + 3;
 
 /// Windows is shutting down, or an installer asked us to close. Set from the
@@ -48,7 +48,7 @@ pub struct Shared {
     pub sound: Arc<AtomicBool>,
     /// How many seconds the clip hotkey saves.
     pub clip: Arc<AtomicU64>,
-    /// The user asked for the window, from the tray or by starting Glassview again.
+    /// The user asked for the window, from the tray or by starting Kaleido again.
     pub show: Arc<AtomicBool>,
     /// The user chose Quit in the tray menu, or Windows is closing us.
     pub quit: Arc<AtomicBool>,
@@ -70,14 +70,14 @@ pub struct Shared {
     /// The programs the output window's four hotkeys show.
     pub stage_programs: Arc<Mutex<Vec<String>>>,
     /// The pictures the four alert hotkeys show.
-    pub alerts: Arc<Mutex<Vec<Option<glassview_engine::Alert>>>>,
+    pub alerts: Arc<Mutex<Vec<Option<kaleido_engine::Alert>>>>,
     /// The sounds the four sound hotkeys play into the video.
-    pub sounds: Arc<Mutex<Vec<Option<glassview_engine::Sound>>>>,
+    pub sounds: Arc<Mutex<Vec<Option<kaleido_engine::Sound>>>>,
     /// The switches the overlay shows, and the ones flipped in it.
     pub switches: Arc<Mutex<crate::overlay::Switches>>,
 }
 
-/// If Glassview is already running, asks it to show its window and returns true.
+/// If Kaleido is already running, asks it to show its window and returns true.
 pub fn hand_over_to_running() -> bool {
     unsafe {
         match FindWindowW(class(), None) {
@@ -104,11 +104,11 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(handle), hInstance: instance.into(), lpszClassName: class(), ..Default::default() });
-        let window = CreateWindowExW(WINDOW_EX_STYLE(0), class(), w!("Glassview tray"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance.into()), None).unwrap_or_default();
+        let window = CreateWindowExW(WINDOW_EX_STYLE(0), class(), w!("Kaleido tray"), WINDOW_STYLE(0), 0, 0, 0, 0, None, None, Some(instance.into()), None).unwrap_or_default();
         // The exe's own icon is resource 1.
         let icon = LoadIconW(Some(instance.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
         let mut tray = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: TRAY, hIcon: icon, ..Default::default() };
-        for (slot, unit) in tray.szTip.iter_mut().zip("Glassview".encode_utf16()) {
+        for (slot, unit) in tray.szTip.iter_mut().zip("Kaleido".encode_utf16()) {
             *slot = unit;
         }
         let _ = Shell_NotifyIconW(NIM_ADD, &tray);
@@ -189,8 +189,8 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             if looked.elapsed() >= Duration::from_secs(1) {
                 looked = Instant::now();
                 let (mode, listed) = (shared.auto.load(Relaxed), shared.auto_list.lock().unwrap().clone());
-                let front = glassview_engine::foreground();
-                if let Some(on) = auto.step(mode, &listed, front.as_ref(), engine.snapshot().recording.is_some(), glassview_engine::running) {
+                let front = kaleido_engine::foreground();
+                if let Some(on) = auto.step(mode, &listed, front.as_ref(), engine.snapshot().recording.is_some(), kaleido_engine::running) {
                     engine.send(Command::Record(on));
                 }
             }
@@ -263,7 +263,7 @@ const MENU_QUIT: usize = 101;
 unsafe fn menu(window: HWND, recording: bool, keys: &[(String, Option<(u32, u32)>)]) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
-        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Glassview"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Kaleido"));
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         // Each with its hotkey beside it, as the user has set it.

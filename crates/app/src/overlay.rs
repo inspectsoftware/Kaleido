@@ -4,7 +4,7 @@
 //! GeForce Experience's does. Esc, the hotkey again or a click elsewhere puts
 //! it away.
 //!
-//! It is a window of the background thread's, so it works while Glassview's
+//! It is a window of the background thread's, so it works while Kaleido's
 //! own window is hidden in the tray. Windows is told to leave it out of
 //! everything captured, as the mark is: it is never in a recording, the replay
 //! buffer or the output window. egui lays it out (`draw`, plain data in, a
@@ -12,12 +12,12 @@
 //! and Windows shows the pixels with their own see-through corners.
 //!
 //! A game in exclusive fullscreen owns the display: nothing can be shown over
-//! it without reaching into the game, which Glassview does not do. There the
+//! it without reaching into the game, which Kaleido does not do. There the
 //! overlay does not open (taking the keyboard would knock the game out of
 //! fullscreen) and says why. Borderless and windowed games are fine.
 use crate::{kit::*, raster};
 use eframe::egui::{self, *};
-use glassview_engine::Snapshot;
+use kaleido_engine::Snapshot;
 use std::{cell::RefCell, sync::atomic::Ordering::Relaxed, time::Instant};
 use windows::{
     Win32::{
@@ -135,10 +135,10 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     // The name, what is running, and how to put it away.
     let head = Rect::from_min_size(inner.min, vec2(inner.width(), 26.0));
     let p = ui.painter();
-    p.text(head.left_center() + vec2(2.0, -1.0), Align2::LEFT_CENTER, "Glassview", sb(14.0), TEXT);
+    p.text(head.left_center() + vec2(2.0, -1.0), Align2::LEFT_CENTER, "Kaleido", sb(14.0), TEXT);
     let close = format!("Esc or {} closes", key(12));
     p.text(head.right_center() - vec2(2.0, 1.0), Align2::RIGHT_CENTER, &close, f(12.0), FAINT);
-    let mut x = head.left() + text_w(ui, "Glassview", sb(14.0)) + 16.0;
+    let mut x = head.left() + text_w(ui, "Kaleido", sb(14.0)) + 16.0;
     let mut running = Vec::new();
     if let Some(time) = view.recording {
         running.push((if view.paused { DIM } else { ACCENT }, format!("{} {}", if view.paused { "PAUSED" } else { "REC" }, mmss(time as u32))));
@@ -414,12 +414,12 @@ impl Overlay {
     pub fn new() -> Option<Self> {
         unsafe {
             let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("GlassviewOverlay"), hCursor: cursor, ..Default::default() });
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(handle), lpszClassName: w!("KaleidoOverlay"), hCursor: cursor, ..Default::default() });
             // Layered for its see-through corners; a tool window, so it is not on the taskbar.
             let style = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
             // Windows 10 refuses the affinity for a layered window with nothing in it
             // yet (ERROR_NOT_ENOUGH_MEMORY), so it is made layered after.
-            let window = CreateWindowExW(style & !WS_EX_LAYERED, w!("GlassviewOverlay"), w!("Glassview overlay"), WS_POPUP, -32000, -32000, 1, 1, None, None, None, None).ok()?;
+            let window = CreateWindowExW(style & !WS_EX_LAYERED, w!("KaleidoOverlay"), w!("Kaleido overlay"), WS_POPUP, -32000, -32000, 1, 1, None, None, None, None).ok()?;
             let kept_out = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
             SetWindowLongW(window, GWL_EXSTYLE, style.0 as i32);
             if kept_out.is_err() {

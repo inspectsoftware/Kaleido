@@ -109,7 +109,7 @@ pub fn program_path(pid: u32) -> Option<PathBuf> {
 }
 
 /// The window in front and its program file's name without ".exe", in small
-/// letters. Not when that is Glassview's own.
+/// letters. Not when that is Kaleido's own.
 pub(crate) fn front_window() -> Option<(isize, String)> {
     unsafe {
         let window = GetForegroundWindow();
@@ -139,7 +139,7 @@ pub(crate) fn is_window(handle: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(handle as _))).as_bool() }
 }
 
-/// The program in front, unless that is the desktop itself or Glassview.
+/// The program in front, unless that is the desktop itself or Kaleido.
 pub fn foreground() -> Option<Foreground> {
     foreground_area().map(|(front, _)| front)
 }
@@ -218,7 +218,7 @@ pub(crate) fn protected_by(front: Option<&Showing>, open: &[Showing]) -> Option<
         .or_else(|| front.map(|front| if front.name.is_empty() { front.program.clone() } else { front.name.clone() }).filter(|name| !name.is_empty()))
 }
 
-/// Whether a window on screen keeps itself out of capture (Glassview's own mark
+/// Whether a window on screen keeps itself out of capture (Kaleido's own mark
 /// and overlay, a password manager, some chat apps). Desktop Duplication blacks
 /// such a window out and reports it exactly as it reports protected video.
 fn kept_out_of_capture_on_screen() -> bool {
@@ -292,7 +292,7 @@ impl Masker {
                 None => {
                     let (answer, asked) = std::sync::mpsc::channel();
                     self.asked = Some(asked);
-                    let _ = std::thread::Builder::new().name("glassview-protected".into()).spawn(move || answer.send(look_for_protected()));
+                    let _ = std::thread::Builder::new().name("kaleido-protected".into()).spawn(move || answer.send(look_for_protected()));
                 }
                 Some(asked) => match asked.try_recv() {
                     Ok(Ok(name)) => self.name = Some(name.unwrap_or_default()),
@@ -337,7 +337,7 @@ pub fn file_name(name: &str) -> String {
     if trimmed.is_empty() { "Unnamed".to_owned() } else { trimmed }
 }
 
-/// Where Glassview's own thumbnail of a file is kept: in `folder`, under the
+/// Where Kaleido's own thumbnail of a file is kept: in `folder`, under the
 /// file's name with ".jpg" added.
 pub fn thumbnail_file(folder: &Path, of: &Path) -> PathBuf {
     let mut name = of.file_name().unwrap_or_default().to_owned();
@@ -414,7 +414,7 @@ pub fn save_picture(path: &Path, width: u32, height: u32, rgba: &[u8], jpeg: boo
 mod tests {
     #[test]
     fn bookmarks_are_kept_beside_the_thumbnail_and_read_back() {
-        let folder = std::env::temp_dir().join(format!("glassview-marks-test-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("kaleido-marks-test-{}", std::process::id()));
         let film = std::path::Path::new("D:\\Videos\\Starfall\\Starfall Clip 2026-11-14 20-15-02.mp4");
         assert_eq!(super::thumbnail_file(&folder, film), folder.join("Starfall Clip 2026-11-14 20-15-02.mp4.jpg"));
         assert!(super::marks(&folder, film).is_empty(), "a file without bookmarks has none");

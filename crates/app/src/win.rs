@@ -37,11 +37,11 @@ unsafe fn owned(text: PWSTR) -> Option<String> {
     }
 }
 
-/// Set `GLASSVIEW_DATA` to a folder and Glassview keeps its settings and its
+/// Set `KALEIDO_DATA` to a folder and Kaleido keeps its settings and its
 /// default output there, and leaves the sign-in list alone. Test runs use it so
 /// they never touch the user's own settings or files.
 fn other_home() -> Option<PathBuf> {
-    std::env::var_os("GLASSVIEW_DATA").map(PathBuf::from)
+    std::env::var_os("KALEIDO_DATA").map(PathBuf::from)
 }
 
 /// The user's Videos folder.
@@ -58,7 +58,35 @@ pub fn settings_file() -> PathBuf {
     if let Some(home) = other_home() {
         return home.join("settings.txt");
     }
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Glassview").join("settings.txt")
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Kaleido").join("settings.txt")
+}
+
+/// Kaleido was called Glassview before 0.25. The first time Kaleido starts, the
+/// settings folder takes the new name and the old sign-in entry goes.
+pub fn move_glassview_settings() {
+    if other_home().is_some() {
+        return;
+    }
+    let appdata = PathBuf::from(std::env::var("APPDATA").unwrap_or_default());
+    let (old, new) = (appdata.join("Glassview"), appdata.join("Kaleido"));
+    if old.is_dir() && !new.exists() {
+        let _ = std::fs::rename(old, new);
+    }
+    unsafe {
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("Glassview"));
+    }
+}
+
+/// The output folder Glassview made, Videos\Glassview, becomes Videos\Kaleido:
+/// the new folder to use, or `None` to keep `folder`. One the user picked
+/// stays, and so does Videos\Glassview while a file in it is open or a
+/// Videos\Kaleido is already there; the next start tries again.
+pub fn glassview_folder_moved(folder: &Path) -> Option<PathBuf> {
+    let (old, new) = (videos().join("Glassview"), videos().join("Kaleido"));
+    if other_home().is_some() || folder != old {
+        return None;
+    }
+    (!old.exists() || (!new.exists() && std::fs::rename(&old, &new).is_ok())).then_some(new)
 }
 
 /// Where the engine keeps its own thumbnails of the files it makes.
@@ -113,12 +141,12 @@ pub fn reveal(path: &Path) {
     let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
 }
 
-/// Adds Glassview to, or takes it out of, the programs Windows starts at sign-in.
+/// Adds Kaleido to, or takes it out of, the programs Windows starts at sign-in.
 /// Started that way it goes straight to the tray.
 pub fn start_with_windows(on: bool) {
     let (Ok(exe), None) = (std::env::current_exe(), other_home()) else { return };
     let command: Vec<u16> = format!("\"{}\" --hidden", exe.display()).encode_utf16().chain([0]).collect();
-    let (run, name) = (w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("Glassview"));
+    let (run, name) = (w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"), w!("Kaleido"));
     unsafe {
         if on {
             let _ = RegSetKeyValueW(HKEY_CURRENT_USER, run, name, REG_SZ.0, Some(command.as_ptr() as _), command.len() as u32 * 2);
@@ -128,10 +156,10 @@ pub fn start_with_windows(on: bool) {
     }
 }
 
-/// Asks Windows to start Glassview again, in the tray, if it crashes or hangs, or
+/// Asks Windows to start Kaleido again, in the tray, if it crashes or hangs, or
 /// when an installer had to close it. Windows does so only for a program that
 /// had been running for a minute. Not after a restart of Windows: whether
-/// Glassview starts then is the user's own setting.
+/// Kaleido starts then is the user's own setting.
 pub fn restart_if_it_dies() -> bool {
     unsafe { RegisterApplicationRestart(w!("--hidden"), RESTART_NO_REBOOT).is_ok() }
 }
@@ -209,7 +237,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_is_told_how_to_restart_glassview() {
+    fn windows_is_told_how_to_restart_kaleido() {
         use windows::Win32::System::{Recovery::GetApplicationRestartSettings, Threading::GetCurrentProcess};
         assert!(restart_if_it_dies());
         let (mut command, mut length, mut flags) = ([0u16; 64], 64, 0);
@@ -228,7 +256,7 @@ mod tests {
 
     /// Needs the files the engine's hardware tests leave in target\hardware-test,
     /// and puts one small file in the Recycle Bin:
-    /// cargo test -p glassview windows_gives -- --ignored --nocapture
+    /// cargo test -p kaleido windows_gives -- --ignored --nocapture
     #[test]
     #[ignore]
     fn windows_gives_thumbnails_and_takes_files_to_the_bin() {
@@ -247,8 +275,8 @@ mod tests {
         assert!(seen >= 1, "Windows gave no thumbnail at all, not even of the screenshot");
         assert!(free_space(&made).is_some_and(|free| free > 0));
 
-        let scrap = std::env::temp_dir().join(format!("glassview-recycle-test-{}.txt", std::process::id()));
-        std::fs::write(&scrap, "made by a Glassview test").unwrap();
+        let scrap = std::env::temp_dir().join(format!("kaleido-recycle-test-{}.txt", std::process::id()));
+        std::fs::write(&scrap, "made by a Kaleido test").unwrap();
         assert!(recycle(&scrap));
         assert!(!scrap.exists());
         assert!(!recycle(&scrap), "a file that is not there cannot be moved");

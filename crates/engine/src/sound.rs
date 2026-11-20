@@ -5,7 +5,7 @@
 //! source reader) to the mixer's format, 48 kHz stereo. The sound thread then
 //! adds it to the tracks it sends to the encoder, so it is in recordings,
 //! instant replay and a live stream. Nothing here opens an output device: the
-//! only way out of Glassview for these samples is the encoder.
+//! only way out of Kaleido for these samples is the encoder.
 //!
 //! One sound plays at a time. A new one, or the same one again, takes the place
 //! of the one playing: pressing hotkeys in a hurry then never piles several
@@ -49,10 +49,10 @@ pub(crate) type Deck = Arc<Mutex<Option<Cue>>>;
 /// said through `fail`.
 pub(crate) fn play(deck: &Deck, sound: Sound, fail: impl Fn(String) + Send + 'static) {
     let (deck, asked) = (deck.clone(), Instant::now());
-    let _ = std::thread::Builder::new().name("glassview-sound".into()).spawn(move || match decode(&sound.file) {
+    let _ = std::thread::Builder::new().name("kaleido-sound".into()).spawn(move || match decode(&sound.file) {
         Ok(samples) if !samples.is_empty() => *deck.lock().unwrap() = Some(Cue { samples: samples.into(), volume: sound.volume.clamp(0.0, 1.0), asked }),
         Ok(_) => fail(format!("{} has no sound in it", sound.file.display())),
-        Err(e) => fail(format!("Glassview could not read {}: {}", sound.file.display(), e.message())),
+        Err(e) => fail(format!("Kaleido could not read {}: {}", sound.file.display(), e.message())),
     });
 }
 
@@ -105,7 +105,7 @@ pub(crate) fn decode(file: &Path) -> Result<Vec<[f32; 2]>> {
 
 /// Sound track `track` of a file as 48 kHz stereo, in Windows' numbering of
 /// the file's sound tracks. In a file with several that is not the file's own
-/// order: Windows lists a Glassview recording's tracks last first. The hardware
+/// order: Windows lists a Kaleido recording's tracks last first. The hardware
 /// tests read recordings back with it.
 pub fn decode_track(file: &Path, track: usize) -> Result<Vec<[f32; 2]>> {
     crate::reader::media_foundation();
@@ -276,7 +276,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_wav_is_decoded_sample_for_sample() {
-        let file = std::env::temp_dir().join(format!("glassview-sound-test-{}.wav", std::process::id()));
+        let file = std::env::temp_dir().join(format!("kaleido-sound-test-{}.wav", std::process::id()));
         // Half a second of stereo at 48 kHz: a different number in every sample.
         let samples: Vec<i16> = (0..48_000).map(|i| ((i * 37) % 65_536 - 32_768) as i16).collect();
         wav(&file, 48_000, 2, &samples);
@@ -291,7 +291,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_mono_wav_at_another_rate_is_brought_to_48_khz_stereo() {
-        let file = std::env::temp_dir().join(format!("glassview-sound-test-mono-{}.wav", std::process::id()));
+        let file = std::env::temp_dir().join(format!("kaleido-sound-test-mono-{}.wav", std::process::id()));
         // One second of a 1 kHz tone at half of full scale, at 44.1 kHz.
         let samples: Vec<i16> = (0..44_100).map(|i| ((i as f32 * 1000.0 / 44_100.0 * std::f32::consts::TAU).sin() * 16_384.0) as i16).collect();
         wav(&file, 44_100, 1, &samples);

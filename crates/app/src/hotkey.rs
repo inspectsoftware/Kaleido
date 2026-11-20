@@ -11,7 +11,7 @@ const SHIFT: u32 = 4;
 const NAMED: [(&str, u32); 11] = [("Insert", 0x2D), ("Delete", 0x2E), ("Home", 0x24), ("End", 0x23), ("PageUp", 0x21), ("PageDown", 0x22), ("Up", 0x26), ("Down", 0x28), ("Left", 0x25), ("Right", 0x27), ("Space", 0x20)];
 
 /// Reads a hotkey from its text: `(modifiers, key)` for Windows. `None` if it is
-/// not one Glassview offers: an unknown key, or a letter, a digit, the space bar
+/// not one Kaleido offers: an unknown key, or a letter, a digit, the space bar
 /// or an arrow with nothing held, which would take that key away from typing.
 pub fn parse(text: &str) -> Option<(u32, u32)> {
     let mut parts: Vec<&str> = text.split('+').map(str::trim).collect();
@@ -41,7 +41,7 @@ pub fn parse(text: &str) -> Option<(u32, u32)> {
     ((alone || modifiers != 0) && !taken).then_some((modifiers, code))
 }
 
-/// The text of the keys just pressed, if they make a hotkey Glassview offers.
+/// The text of the keys just pressed, if they make a hotkey Kaleido offers.
 pub fn text(modifiers: Modifiers, key: Key) -> Option<String> {
     let held = [(modifiers.ctrl, "Ctrl + "), (modifiers.alt, "Alt + "), (modifiers.shift, "Shift + ")];
     let text = format!("{}{}", held.iter().filter(|(held, _)| *held).map(|(_, name)| *name).collect::<String>(), key.name());

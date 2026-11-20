@@ -1,4 +1,4 @@
-//! Everything live in Glassview: capture, encode, the replay buffer, writing files.
+//! Everything live in Kaleido: capture, encode, the replay buffer, writing files.
 //!
 //! The engine runs on its own thread. A caller sends it commands and reads back
 //! state; neither call ever waits for the engine.
@@ -329,7 +329,7 @@ pub struct Snapshot {
     /// in a browser with hardware-protected playback) in the captured display,
     /// with the program most likely showing it, or "" when that cannot be told.
     /// Only that video is black: capture, recording and instant replay go on.
-    /// Glassview never tries to get round it. Always `None` for a captured
+    /// Kaleido never tries to get round it. Always `None` for a captured
     /// window, where Windows does not say.
     pub protected: Option<String>,
     /// A window is being captured and Windows is drawing a yellow border round
@@ -387,7 +387,7 @@ impl Engine {
             yield_encoders: Default::default(),
         });
         let for_thread = shared.clone();
-        let thread = std::thread::Builder::new().name("glassview-engine".into()).spawn(move || pipeline::run(inbox, for_thread, settings));
+        let thread = std::thread::Builder::new().name("kaleido-engine".into()).spawn(move || pipeline::run(inbox, for_thread, settings));
         Engine { messages, shared, thread: thread.ok() }
     }
 

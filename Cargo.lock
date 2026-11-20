@@ -1277,26 +1277,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glassview"
-version = "0.24.0"
-dependencies = [
- "eframe",
- "egui_kittest",
- "glassview-engine",
- "image",
- "windows",
- "winresource",
-]
-
-[[package]]
-name = "glassview-engine"
-version = "0.24.0"
-dependencies = [
- "windows",
- "windows-core",
-]
-
-[[package]]
 name = "glifo"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1693,6 +1673,26 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kaleido"
+version = "0.25.0"
+dependencies = [
+ "eframe",
+ "egui_kittest",
+ "image",
+ "kaleido-engine",
+ "windows",
+ "winresource",
+]
+
+[[package]]
+name = "kaleido-engine"
+version = "0.25.0"
+dependencies = [
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

@@ -85,12 +85,12 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// reading it is said through `fail`.
 pub fn show(board: &Board, alert: Alert, fail: impl Fn(String) + Send + 'static) {
     let board = board.clone();
-    let _ = std::thread::Builder::new().name("glassview-alert".into()).spawn(move || match read(&alert.file) {
+    let _ = std::thread::Builder::new().name("kaleido-alert".into()).spawn(move || match read(&alert.file) {
         Ok(picture) if !picture.frames.is_empty() => {
             *board.lock().unwrap() = Some(Arc::new(Showing { id: NEXT.fetch_add(1, Relaxed), picture, alert, since: Instant::now() }));
         }
         Ok(_) => fail(format!("{} has no picture in it", alert.file.display())),
-        Err(e) => fail(format!("Glassview could not read {}: {}", alert.file.display(), e.message())),
+        Err(e) => fail(format!("Kaleido could not read {}: {}", alert.file.display(), e.message())),
     });
 }
 

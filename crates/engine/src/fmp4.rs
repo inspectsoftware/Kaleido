@@ -1,4 +1,4 @@
-//! Glassview's own writer for recordings: fragmented MP4. The file starts with a
+//! Kaleido's own writer for recordings: fragmented MP4. The file starts with a
 //! header, then grows by self-contained pieces of about a second. If the process
 //! dies, everything up to the last piece still plays, for any codec. (Windows'
 //! own fragmented writer takes H.264 only.)
@@ -382,7 +382,7 @@ pub(crate) fn avc_config(header: &[u8]) -> Vec<u8> {
 
 /// The four bytes that open an `av1C` box, read from the sequence header: a
 /// marker and version, the profile and level, then tier, bit depth and chroma
-/// layout. What Glassview encodes is always 8 bits and 4:2:0.
+/// layout. What Kaleido encodes is always 8 bits and 4:2:0.
 fn av1_summary(sequence_header: &[u8]) -> [u8; 4] {
     // The header's own first byte or two, then its size, come before its bits.
     let skip = sequence_header.first().map_or(0, |first| 1 + (first >> 2 & 1) as usize + if first >> 1 & 1 == 1 { sequence_header.iter().skip(1 + (first >> 2 & 1) as usize).take_while(|byte| *byte & 0x80 != 0).count() + 1 } else { 0 });
@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn a_recording_is_a_header_then_pieces_then_an_index() {
-        let path = std::env::temp_dir().join(format!("glassview-fmp4-test-{}.mp4", std::process::id()));
+        let path = std::env::temp_dir().join(format!("kaleido-fmp4-test-{}.mp4", std::process::id()));
         // A made-up H.264 header: one SPS (type 7), one PPS (type 8).
         let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE] };
         let mut file = Fmp4::create(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()]).unwrap();
@@ -521,7 +521,7 @@ mod tests {
         assert_eq!(crate::encode::parameter_sets(&picture, Codec::Av1), header);
         assert_eq!(av1_summary(&header), [0x81, 0x08, 0x0C, 0]);
 
-        let path = std::env::temp_dir().join(format!("glassview-av1-test-{}.mp4", std::process::id()));
+        let path = std::env::temp_dir().join(format!("kaleido-av1-test-{}.mp4", std::process::id()));
         let video = VideoFormat { codec: Codec::Av1, size: (1280, 720), header: header.to_vec() };
         let mut file = Fmp4::create(&path, &video, &[]).unwrap();
         file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: picture.into() }).unwrap();
