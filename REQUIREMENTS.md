@@ -122,7 +122,7 @@ wait until the engine is competitive.
       Screen 2); letting go of Win puts the one picked in the output window, and a
       short message says what it shows now. A click picks too; + on one tile, then
       another, shows the two side by side. The overlay and the tray menu open it for
-      the mouse. A pick, and the program hotkeys Ctrl + Alt + 1 to 4 and 0, turn the
+      the mouse. A pick, and the program hotkeys Alt + 1 to 4 and 0, turn the
       output window on, to listed programs, if it was not. Never recorded, never in
       the output window itself. Tested as logic and off screen; the real keyboard
       hook (and Win's Start menu kept shut), and a real Discord share of two side by
@@ -258,7 +258,7 @@ this PC (ffmpeg), not yet against Twitch or YouTube themselves.
 - [ ] Browser sources
 - [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay and the output window for Discord, not on the user's screen. No video files yet
 - [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
-      files (WAV, MP3, M4A) on Ctrl + Shift + 5 to 8 and a volume, mixed into the
+      files (WAV, MP3, M4A) on Ctrl + Alt + 5 to 8 and a volume, mixed into the
       mix track (and the system sound track, with separate tracks) of recordings,
       instant replay and a live stream, never played on the speakers. Not in the
       output window for Discord yet: Discord takes a window's sound from the
@@ -283,6 +283,11 @@ this PC (ffmpeg), not yet against Twitch or YouTube themselves.
 
 - [x] Screenshot hotkey: like every hotkey, the user's to change (click it, press
       the new keys)
+- [x] Default hotkeys on Alt + one key, for keyboards without an F row: R record,
+      T pause, C clip, S screenshot, X window screenshot, B bookmark, Z overlay,
+      1-4 and 0 the output window's programs, 5-8 pictures; sounds Ctrl + Alt + 5-8.
+      None uses Shift, which with Alt switches the keyboard language. A settings file
+      with the old F-key defaults takes the new ones; keys the user set stay
 - [x] Screenshot current monitor
 - [x] Screenshot active window
 - [~] Screenshot selected region: while a part of a display is being captured, a

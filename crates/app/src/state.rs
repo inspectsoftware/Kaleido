@@ -970,7 +970,7 @@ mod tests {
         // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
         let keys = state.hotkeys();
         assert_eq!(keys.len(), 20);
-        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Alt + Shift + 5", "Alt + Shift + 6", "Alt + Shift + 7", "Alt + Shift + 8"]);
+        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Alt + 5", "Ctrl + Alt + 6", "Ctrl + Alt + 7", "Ctrl + Alt + 8"]);
         assert!(keys.iter().all(|(_, key)| key.is_some()));
         let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
         assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");
@@ -996,10 +996,10 @@ mod tests {
         state.load(&file);
         let _ = std::fs::remove_file(&file);
         let key = |k: &str| state.keys[k].clone();
-        assert_eq!([key("key.clip"), key("key.record"), key("key.stage1"), key("key.sound4")], ["Alt + C", "Alt + R", "Alt + 1", "Alt + Shift + 8"]);
+        assert_eq!([key("key.clip"), key("key.record"), key("key.stage1"), key("key.sound4")], ["Alt + C", "Alt + R", "Alt + 1", "Ctrl + Alt + 8"]);
         assert_eq!(key("key.shot"), "Ctrl + Shift + F1", "one the user set is theirs");
         let fresh = State::new(PathBuf::from("C:\\Clips"));
-        assert!(fresh.hotkeys().iter().all(|(text, _)| !text.contains("+ F") && !text.starts_with("Ctrl")), "no default needs an F-key or Ctrl");
+        assert!(fresh.hotkeys().iter().all(|(text, _)| !text.contains("+ F") && !text.contains("Shift")), "no default needs an F-key, or Shift (Alt + Shift switches the keyboard language)");
     }
 
     #[test]
