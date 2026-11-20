@@ -126,7 +126,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
         ]),
         ("What Discord sees", &[
-            item("switch.hold", "Hold", "While it is held, the two keys below bring up a row of what the output window can show (the program in front, each window, each screen, two side by side) and move along it, as Alt + Tab does; letting go shows the one picked. The game never gets the two keys. Win + O and Win + P are otherwise Windows' own shortcuts. The overlay and the tray menu open the row for the mouse", Ctl::Seg(&crate::hook::HOLDS), 0),
+            item("switch.hold", "Hold", "While it is held, the two keys below bring up a row of what the output window can show (the program in front, each window, each screen, two side by side) and move along it, as Alt + Tab does; letting go shows the one picked. The game never gets the two keys. With Win alone, O and P are Windows' own shortcuts, so Win + Alt is the default. The overlay and the tray menu open the row for the mouse", Ctl::Seg(&crate::hook::HOLDS), crate::hook::DEFAULT_HOLD),
             item("key.switch.left", "Move left", "", Ctl::Letter("O"), 0),
             item("key.switch.right", "Move right", "", Ctl::Letter("P"), 0),
         ]),

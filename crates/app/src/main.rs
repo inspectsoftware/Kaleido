@@ -805,7 +805,7 @@ mod shots {
             settings::page(ui, 3, &mut shown.borrow_mut());
         });
         harness.run_steps(2);
-        assert_eq!(state.borrow().switch_keys(), Some(hook::Keys { hold: 0, left: 0x4F, right: 0x50 }), "Win, O and P by default");
+        assert_eq!(state.borrow().switch_keys(), Some(hook::Keys { hold: hook::DEFAULT_HOLD, left: 0x4F, right: 0x50 }), "Win + Alt, O and P by default");
         state.borrow_mut().binding = Some("key.switch.left");
         harness.key_press(Key::P);
         harness.run_steps(2);

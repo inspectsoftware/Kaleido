@@ -35,8 +35,12 @@ use windows::Win32::{
 };
 
 /// The modifiers the switcher can be held with, in the order the Hotkeys page
-/// offers them.
-pub const HOLDS: [&str; 5] = ["Win", "Alt", "Ctrl", "Ctrl + Alt", "Shift"];
+/// offers them. Win + Alt is the default: Win + O and Win + P alone are
+/// Windows' own (orientation lock, the Project menu), and with Alt as well no
+/// Windows shortcut is in the way.
+pub const HOLDS: [&str; 6] = ["Win", "Alt", "Ctrl", "Ctrl + Alt", "Shift", "Win + Alt"];
+/// The place of the default hold in `HOLDS`.
+pub const DEFAULT_HOLD: usize = 5;
 
 // One bit for each modifier key, left and right apart: letting go of one
 // while the other is held still holds the modifier.
@@ -95,6 +99,7 @@ impl Keys {
             1 => ALT,
             2 => CTRL,
             3 => CTRL | ALT,
+            5 => WIN | ALT,
             _ => SHIFT,
         }
     }
@@ -103,6 +108,7 @@ impl Keys {
     fn held(&self, down: u8) -> bool {
         match self.hold {
             3 => down & CTRL != 0 && down & ALT != 0,
+            5 => down & WIN != 0 && down & ALT != 0,
             _ => down & self.bits() != 0,
         }
     }
@@ -426,6 +432,21 @@ mod tests {
         release(&mut keys, P);
         assert_eq!(release(&mut keys, LEFT_CTRL), Heard { swallow: false, said: Some(Said::Commit), mask: false });
         assert!(release(&mut keys, LEFT_ALT).mask, "Alt let go of after the switcher had the keys opens no menu bar");
+    }
+
+    #[test]
+    fn win_and_alt_must_both_be_held_and_neither_opens_a_menu_after() {
+        let mut keys = machine(DEFAULT_HOLD);
+        press(&mut keys, LEFT_WIN);
+        assert!(!press(&mut keys, O).swallow, "Win alone is not the hold: Win + O stays Windows' own");
+        release(&mut keys, O);
+        press(&mut keys, LEFT_ALT);
+        assert_eq!(press(&mut keys, O).said, Some(Said::Open(-1)));
+        release(&mut keys, O);
+        assert_eq!(press(&mut keys, P).said, Some(Said::Move(1)));
+        release(&mut keys, P);
+        assert_eq!(release(&mut keys, LEFT_ALT), Heard { swallow: false, said: Some(Said::Commit), mask: true }, "no menu bar");
+        assert!(release(&mut keys, LEFT_WIN).mask, "no Start menu");
     }
 
     #[test]

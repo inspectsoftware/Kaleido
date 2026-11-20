@@ -190,7 +190,7 @@ output window. It takes the keyboard while open and hands it back to the game.
   overlay or the switcher: the engine does not report it.
 
 The switcher (`switcher.rs`, `hook.rs`) is Alt + Tab for the output window: hold
-Win (the user's to change: Win, Alt, Ctrl, Ctrl + Alt, Shift) and press O or P (any
+Win + Alt (the user's to change: Win + Alt, Win, Alt, Ctrl, Ctrl + Alt, Shift) and press O or P (any
 letter, digit or function key), and a row of tiles comes up over the display in
 front: the program in front, what is recorded, every window that can be shown
 (`kaleido_engine::open_windows`, front to back, which is most recently used
@@ -451,8 +451,9 @@ Not built: playing with sound inside the window.
   Kaleido recording or clip that is its last track, not the mix.
 - The switcher's keys are not seen while a program running as administrator is in
   front (Windows keeps a hook of an ordinary program out of it); the overlay and
-  the tray menu still open it. Win + O and Win + P are Windows' own shortcuts
-  otherwise, and with Ctrl + Alt held, AltGr counts as both on keyboards that have
+  the tray menu still open it. With Win alone held, O and P lose Windows' own
+  shortcuts (orientation lock, the Project menu): that is why Win + Alt is the
+  default. With Ctrl + Alt held, AltGr counts as both on keyboards that have
   it. The hook and Win's Start menu have been tested as logic only, not with a
   real keyboard.
 - A display shown in the output window while the main source duplicates it is

@@ -56,7 +56,7 @@ pub struct View {
     /// it shows as last asked for (`None` while it is off).
     pub programs: Vec<String>,
     pub current: Option<Choice>,
-    /// The switcher's keys, as "Win + O / P", for the cell that opens it.
+    /// The switcher's keys, as "Win + Alt + O / P", for the cell that opens it.
     pub switch_keys: String,
     /// Each hotkey's text, by its number less one (see `background::start`).
     pub keys: Vec<String>,
@@ -624,7 +624,7 @@ pub fn sample() -> View {
         stage: true,
         programs: vec!["discord".into(), "fortnite".into(), "spotify".into(), String::new()],
         current: Some(Choice::Show(StagePick::One(StageSource::Program("fortnite".into())))),
-        switch_keys: "Win + O / P".into(),
+        switch_keys: "Win + Alt + O / P".into(),
         keys: ["Alt + F10", "Alt + F9", "Alt + F1", "Alt + F8", "Alt + F2", "Alt + F3", "Ctrl + Alt + 1", "Ctrl + Alt + 2", "Ctrl + Alt + 3", "Ctrl + Alt + 4", "Ctrl + Alt + 0", "Alt + Z"].map(String::from).to_vec(),
         problem: None,
     }

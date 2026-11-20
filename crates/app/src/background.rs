@@ -363,7 +363,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
     })
 }
 
-/// The switcher's keys as "Win + O / P".
+/// The switcher's keys as "Win + Alt + O / P".
 pub fn switch_text(shared: &Shared) -> String {
     let [hold, left, right] = shared.switch_keys.lock().unwrap().clone();
     format!("{hold} + {left} / {right}")

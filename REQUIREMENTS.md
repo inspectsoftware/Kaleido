@@ -115,8 +115,8 @@ wait until the engine is competitive.
       the output window's programs. Never recorded; works from the tray. Over
       borderless and windowed games only: exclusive fullscreen would need hooking
       the game. Tested off screen; not yet seen on a real screen over a real game
-- [~] What Discord sees, picked as Alt + Tab picks a window: hold Win and press O or
-      P (all three the user's to change) and a row comes up over the game with the
+- [~] What Discord sees, picked as Alt + Tab picks a window: hold Win + Alt and press O
+      or P (all three the user's to change) and a row comes up over the game with the
       program in front, what is recorded, every window with its program's icon,
       every screen, and pairs side by side (the four used last, and Screen 1 +
       Screen 2); letting go of Win puts the one picked in the output window, and a
