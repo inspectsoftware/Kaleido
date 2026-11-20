@@ -124,7 +124,8 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 /// window in front, bookmark; then 7 to 10 show programs 1 to 4 in the output
 /// window, and 11 goes back to the program in front; 12 opens or closes the
 /// overlay; 13 to 16 show alert pictures 1 to 4, and 17 to 20 play alert
-/// sounds 1 to 4. The keys themselves are the user's (`Shared::keys`).
+/// sounds 1 to 4; 21 (`CHOOSE`, the overlay and the tray menu only) opens the
+/// output window's switcher. The keys themselves are the user's (`Shared::keys`).
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();

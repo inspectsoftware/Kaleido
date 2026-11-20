@@ -94,6 +94,12 @@ pub fn show(board: &Board, alert: Alert, fail: impl Fn(String) + Send + 'static)
     });
 }
 
+/// For tests: a picture on show at once, without a file to read.
+#[cfg(test)]
+pub(crate) fn on_show(picture: Picture, alert: Alert) -> Board {
+    Arc::new(Mutex::new(Some(Arc::new(Showing { id: NEXT.fetch_add(1, Relaxed), picture, alert, since: Instant::now() }))))
+}
+
 /// Which frame of an animation shows `elapsed` after it began, playing over and over.
 fn frame_at(delays: &[Duration], elapsed: Duration) -> usize {
     let whole: Duration = delays.iter().sum();

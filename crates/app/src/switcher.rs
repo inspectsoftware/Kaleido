@@ -676,14 +676,12 @@ impl Switcher {
     /// Takes in what the window heard and the icons read, paints the panel
     /// again if anything changed, and returns what became of it.
     pub fn step(&mut self) -> Option<Done> {
-        if let Some((_, since)) = &self.toast {
-            if since.elapsed() > TOAST_FOR {
-                self.toast = None;
-                unsafe {
-                    let _ = ShowWindow(self.window, SW_HIDE);
-                }
-                self.shown = false;
+        if self.toast.as_ref().is_some_and(|(_, since)| since.elapsed() > TOAST_FOR) {
+            self.toast = None;
+            unsafe {
+                let _ = ShowWindow(self.window, SW_HIDE);
             }
+            self.shown = false;
         }
         if let Some(reading) = &self.reading {
             for (path, image) in reading.try_iter() {
@@ -934,7 +932,7 @@ mod tests {
             assert_ne!(GetForegroundWindow(), switcher.window, "the test must not take the keyboard");
             // The third tile, Fortnite's window, in the window's own pixels.
             let (x, y) = (12.0 + 2.0 * (TILE.x + GAP) + TILE.x / 2.0, 12.0 + 26.0 + 8.0 + 30.0);
-            let at = ((x as isize) | ((y as isize) << 16)) as isize;
+            let at = (x as isize) | ((y as isize) << 16);
             for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
                 PostMessageW(Some(switcher.window), message, WPARAM(0), LPARAM(at)).unwrap();
                 let mut got = MSG::default();

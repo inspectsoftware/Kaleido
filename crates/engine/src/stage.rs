@@ -619,6 +619,11 @@ mod tests {
         for (converter, view) in draw_into(&device, &context, &inputs, &target, size, 60).unwrap() {
             converter.convert(&view).unwrap();
         }
+        // An alert in the middle, over the whole: across both halves. A white
+        // square a fifth of the height, drawn as the stage draws it after the pictures.
+        let white = alert::Picture { width: 8, height: 8, frames: vec![(vec![255; 8 * 8 * 4], Duration::from_millis(100))] };
+        let board = alert::on_show(white, alert::Alert { file: Default::default(), seconds: 5.0, place: alert::Place::Middle, size: 0.2 });
+        alert::Drawer::new(&device).unwrap().draw(&context, &target, size, &board);
         let staging = capture::staging_like(&device, &target).unwrap();
         let (_, _, rgba) = capture::read_rgba(&context, &staging, &target).unwrap();
         let at = |x: u32, y: u32| {
@@ -631,9 +636,11 @@ mod tests {
         assert!(near(at(100, 5), [0, 0, 0]), "the bar above the left picture: {:?}", at(100, 5));
         // The right half: 113×200 of blue in the middle, bars at its sides.
         assert!(near(at(300, 100), [0, 0, 255]), "the right picture: {:?}", at(300, 100));
-        assert!(near(at(210, 100), [0, 0, 0]), "the bar beside the right picture: {:?}", at(210, 100));
+        assert!(near(at(210, 30), [0, 0, 0]), "the bar beside the right picture: {:?}", at(210, 30));
+        // The alert straddles the line between the halves.
+        assert!(near(at(197, 100), [255, 255, 255]) && near(at(203, 100), [255, 255, 255]), "the alert over both: {:?} {:?}", at(197, 100), at(203, 100));
         // Nothing of the green the target was filled with is left: both halves are drawn whole.
-        assert!(rgba.chunks_exact(4).all(|pixel| pixel[1] < 40), "a part of the window was not drawn");
+        assert!(rgba.chunks_exact(4).all(|pixel| pixel[1] < 40 || pixel[0] > 200), "a part of the window was not drawn");
     }
 
     /// A made-up desktop: Discord's two windows, Fortnite's, and two displays.
