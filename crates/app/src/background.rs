@@ -1,6 +1,7 @@
 //! What must keep working while the window is hidden, minimised or behind a game:
 //! the tray icon, the global hotkeys, and the sound that confirms a saved clip.
-use kaleido_engine::{Command, Engine, Event};
+use crate::switcher::{Choice, Done, Picked};
+use kaleido_engine::{Command, Engine, Event, StagePick, StageSource};
 use std::{
     sync::{
         Arc, Mutex,
@@ -34,6 +35,8 @@ const TRAY: u32 = WM_APP + 1;
 const SHOW: u32 = WM_APP + 2;
 /// "Quit": posted by anything that needs Kaleido gone, such as a test.
 const QUIT: u32 = WM_APP + 3;
+/// The switcher's keys said something: posted by the keyboard hook.
+const SWITCH: u32 = WM_APP + 4;
 
 /// Windows is shutting down, or an installer asked us to close. Set from the
 /// hidden window's own message handler, which has nowhere else to put it.
@@ -75,6 +78,28 @@ pub struct Shared {
     pub sounds: Arc<Mutex<Vec<Option<kaleido_engine::Sound>>>>,
     /// The switches the overlay shows, and the ones flipped in it.
     pub switches: Arc<Mutex<crate::overlay::Switches>>,
+    /// The switcher's keys, as the hook reads them.
+    pub switch: Arc<Mutex<crate::hook::Machine>>,
+    /// The same as the user reads them: the modifier and the two keys.
+    pub switch_keys: Arc<Mutex<[String; 3]>>,
+    /// The pairs the switcher offers, the one used last first.
+    pub stage_pairs: Arc<Mutex<Vec<String>>>,
+}
+
+/// The action number that opens the output window's switcher for the mouse:
+/// in the overlay and the tray menu. Not a hotkey: the switcher has keys of its own.
+pub const CHOOSE: usize = 21;
+
+/// A program's name for a message: its open window's, or its file's.
+fn program_name(program: &str) -> String {
+    kaleido_engine::open_windows().into_iter().find(|window| window.program.starts_with(program)).map_or_else(|| crate::switcher::named(program), |window| window.name)
+}
+
+/// What a program hotkey asks for: that program, or with it on show already,
+/// the program in front again.
+pub fn program_pick(program: &str, now: &StagePick) -> StagePick {
+    let pick = StagePick::One(StageSource::Program(program.to_owned()));
+    if *now == pick { StagePick::Front } else { pick }
 }
 
 /// If Kaleido is already running, asks it to show its window and returns true.
@@ -121,9 +146,32 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         let mut looked = Instant::now();
         let mut mark = crate::mark::Mark::new();
         let mut overlay = crate::overlay::Overlay::new();
-        // The output window's program as last asked for, for the overlay to
-        // show: the engine does not report it.
-        let pinned = std::cell::RefCell::new(None::<String>);
+        let mut switcher = crate::switcher::Switcher::new();
+        // The switcher's keys, read by a hook on a thread of its own.
+        let (tell, said) = std::sync::mpsc::channel();
+        // Without a switcher to show (an older Windows) the keys are left alone.
+        let hook = switcher.as_ref().and_then(|_| crate::hook::Hook::start(shared.switch.clone(), shared.keys_paused.clone(), tell, window, SWITCH));
+        if switcher.is_some() && hook.is_none() {
+            shared.events.lock().unwrap().push(Event::Failed("Windows did not let Kaleido read the switcher's keys: open it from the overlay or the tray menu".into()));
+        }
+        // What the output window shows as last asked for, for the overlay and
+        // the switcher to show: the engine does not report it. It follows the
+        // program in front again whenever the output window stops showing
+        // listed programs, as the engine's own feed starts again then.
+        let current = std::cell::RefCell::new(StagePick::Front);
+        let mut picks_before = false;
+        // What hotkeys and clicks picked, to carry out once their messages are handled.
+        let chosen = std::cell::RefCell::new(Vec::<Picked>::new());
+        // The switcher asked for from the overlay or the tray, and what became of it.
+        let (mut choose_open, mut finished) = (false, Vec::<Done>::new());
+        let shown = |current: &StagePick| {
+            let switches = shared.switches.lock().unwrap();
+            match (switches.stage, switches.stage_picks) {
+                (false, _) => None,
+                (true, false) => Some(Choice::Recorded),
+                (true, true) => Some(Choice::Show(current.clone())),
+            }
+        };
 
         let act = |action: usize| match action {
             1 => engine.send(Command::SaveClip { last: Duration::from_secs(shared.clip.load(Relaxed)) }),
@@ -138,15 +186,12 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     shared.events.lock().unwrap().push(Event::Failed(format!("Program {} for the output window is not set (Hotkeys page)", action - 6)));
                 } else {
                     // The same program again goes back to the program in front.
-                    let mut now = pinned.borrow_mut();
-                    *now = if now.as_ref() == Some(&program) { None } else { Some(program.clone()) };
-                    engine.send(Command::StageShow(Some(program)));
+                    let pick = program_pick(&program, &current.borrow());
+                    let name = if pick == StagePick::Front { "the program in front".to_owned() } else { program_name(&program) };
+                    chosen.borrow_mut().push(Picked { choice: Choice::Show(pick), name, pair: None });
                 }
             }
-            11 => {
-                pinned.replace(None);
-                engine.send(Command::StageShow(None));
-            }
+            11 => chosen.borrow_mut().push(Picked { choice: Choice::Show(StagePick::Front), name: "the program in front".into(), pair: None }),
             13..=16 => match shared.alerts.lock().unwrap().get(action - 13).cloned().flatten() {
                 Some(alert) => engine.send(Command::Alert(alert)),
                 None => shared.events.lock().unwrap().push(Event::Failed(format!("Picture {} has no file yet (Alerts page)", action - 12))),
@@ -208,11 +253,28 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     }
                     WM_HOTKEY => act(message.wParam.0),
                     TRAY if click == WM_LBUTTONUP => shared.show.store(true, Relaxed),
-                    TRAY if click == WM_RBUTTONUP => match menu(window, engine.snapshot().recording.is_some(), &registered) {
+                    TRAY if click == WM_RBUTTONUP => match menu(window, engine.snapshot().recording.is_some(), &registered, &switch_text(&shared)) {
                         MENU_OPEN => shared.show.store(true, Relaxed),
                         MENU_QUIT => shared.quit.store(true, Relaxed),
+                        CHOOSE => choose_open = true,
                         action => act(action),
                     },
+                    SWITCH => {
+                        for heard in said.try_iter() {
+                            match (&mut switcher, heard) {
+                                (Some(open), crate::hook::Said::Open(by)) if !open.is_open() => {
+                                    let entries = crate::switcher::entries(&crate::switcher::Desk::now(), &shared.stage_pairs.lock().unwrap());
+                                    open.open(entries, shown(&current.borrow()).as_ref(), Some(by), keys_hint(&shared));
+                                }
+                                (Some(open), heard) => {
+                                    if let Some(done) = open.said(heard) {
+                                        finished.push(done);
+                                    }
+                                }
+                                (None, _) => {}
+                            }
+                        }
+                    }
                     SHOW => shared.show.store(true, Relaxed),
                     QUIT => shared.quit.store(true, Relaxed),
                     other if other == taskbar_created => drop(Shell_NotifyIconW(NIM_ADD, &tray)),
@@ -236,8 +298,9 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             }
             // The overlay paints again when what it shows changes or it was pointed at.
             if let Some(overlay) = overlay.as_mut().filter(|overlay| overlay.is_open()) {
-                let view = crate::overlay::view(&engine.snapshot(), &shared, pinned.borrow().clone());
+                let view = crate::overlay::view(&engine.snapshot(), &shared, shown(&current.borrow()));
                 match overlay.step(&view) {
+                    Some(crate::overlay::Pick::Hotkey(CHOOSE)) => choose_open = true,
                     Some(crate::overlay::Pick::Hotkey(number)) => act(number),
                     Some(crate::overlay::Pick::Flip(key)) => {
                         shared.switches.lock().unwrap().flipped.push(key);
@@ -246,12 +309,69 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     None => {}
                 }
             }
+            // The switcher, opened for the mouse; open with its keys; or after a pick, saying what is on show.
+            if let Some(switcher) = &mut switcher {
+                if std::mem::take(&mut choose_open) {
+                    if switcher.is_open() {
+                        switcher.close(true);
+                        shared.switch.lock().unwrap().closed();
+                    } else {
+                        let entries = crate::switcher::entries(&crate::switcher::Desk::now(), &shared.stage_pairs.lock().unwrap());
+                        switcher.open(entries, shown(&current.borrow()).as_ref(), None, "Click one to show it · + on one, then another: the two side by side · Esc closes".into());
+                        shared.switch.lock().unwrap().opened();
+                    }
+                }
+                // A modifier let go of where the hook could not hear it still picks.
+                if switcher.by_keys() {
+                    let missed = shared.switch.lock().unwrap().check(&crate::hook::really_down);
+                    if let Some(done) = missed.and_then(|said| switcher.said(said)) {
+                        finished.push(done);
+                    }
+                }
+                finished.extend(switcher.step());
+            }
+            for done in finished.drain(..) {
+                shared.switch.lock().unwrap().closed();
+                if let Done::Picked(picked) = done {
+                    chosen.borrow_mut().push(picked);
+                }
+            }
+            // What was picked: the window carries it out, as it may first have to
+            // turn the output window on, or to listed programs.
+            for picked in chosen.take() {
+                if let Choice::Show(pick) = &picked.choice {
+                    current.replace(pick.clone());
+                }
+                if let Some(switcher) = &mut switcher {
+                    switcher.say(format!("Kaleido Output: {}", picked.name));
+                }
+                shared.switches.lock().unwrap().picked.push(picked);
+                wake();
+            }
+            let picks = shown(&current.borrow()).is_some_and(|choice| choice != Choice::Recorded);
+            if picks_before && !picks {
+                current.replace(StagePick::Front);
+            }
+            picks_before = picks;
             // Up to 30 ms, or until a message comes: the overlay answers the pointer at once.
             let _ = MsgWaitForMultipleObjects(None, false, 30, QS_ALLINPUT);
         }
+        drop(hook);
         let _ = Shell_NotifyIconW(NIM_DELETE, &tray);
         let _ = DestroyWindow(window);
     })
+}
+
+/// The switcher's keys as "Win + O / P".
+pub fn switch_text(shared: &Shared) -> String {
+    let [hold, left, right] = shared.switch_keys.lock().unwrap().clone();
+    format!("{hold} + {left} / {right}")
+}
+
+/// What the switcher says at its foot when its keys opened it.
+fn keys_hint(shared: &Shared) -> String {
+    let [hold, left, right] = shared.switch_keys.lock().unwrap().clone();
+    format!("Let go of {hold} to show it · {left} and {right} move · A click shows one at once; + then another, two · Esc closes")
 }
 
 // Above every hotkey number.
@@ -259,8 +379,8 @@ const MENU_OPEN: usize = 100;
 const MENU_QUIT: usize = 101;
 
 /// Shows the tray menu at the pointer and returns what was picked: a hotkey
-/// action number, `MENU_OPEN`, `MENU_QUIT`, or 0 for nothing.
-unsafe fn menu(window: HWND, recording: bool, keys: &[(String, Option<(u32, u32)>)]) -> usize {
+/// action number, `CHOOSE`, `MENU_OPEN`, `MENU_QUIT`, or 0 for nothing.
+unsafe fn menu(window: HWND, recording: bool, keys: &[(String, Option<(u32, u32)>)], switch: &str) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Kaleido"));
@@ -271,6 +391,7 @@ unsafe fn menu(window: HWND, recording: bool, keys: &[(String, Option<(u32, u32)
             let key = keys.get(action - 1).map_or("", |(text, _)| text.as_str());
             let _ = AppendMenuW(menu, MF_STRING, action, &HSTRING::from(format!("{name}\t{key}")));
         }
+        let _ = AppendMenuW(menu, MF_STRING, CHOOSE, &HSTRING::from(format!("Choose what Discord sees\t{switch}")));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
         let mut at = POINT::default();
@@ -281,5 +402,20 @@ unsafe fn menu(window: HWND, recording: bool, keys: &[(String, Option<(u32, u32)
         let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         picked.0 as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_hotkey_again_goes_back_to_the_program_in_front() {
+        let discord = StagePick::One(StageSource::Program("discord".into()));
+        assert_eq!(program_pick("discord", &StagePick::Front), discord);
+        assert_eq!(program_pick("discord", &discord), StagePick::Front);
+        assert_eq!(program_pick("fortnite", &discord), StagePick::One(StageSource::Program("fortnite".into())), "another program takes its place");
+        let pair = StagePick::Two(StageSource::Program("discord".into()), StageSource::Display(0));
+        assert_eq!(program_pick("discord", &pair), discord, "a pair with it in is not it");
     }
 }

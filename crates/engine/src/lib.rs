@@ -49,13 +49,13 @@ pub use encode::{Codec, codecs};
 #[doc(hidden)]
 pub use encode::limit_encoders;
 pub use gif::gif;
-pub use desktop::{Foreground, foreground, forget, marks, running, thumbnail_file};
+pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, running, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};
 pub use sound::Sound;
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
-pub use stage::{StageMode, TITLE as STAGE_TITLE};
+pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE};
 pub use voice::Voice;
 
 use std::{
@@ -228,11 +228,12 @@ pub enum Command {
     /// capture starts again and while what it shows changes, so a share that
     /// picked it goes on.
     Stage(StageMode),
-    /// With the stage showing listed programs: show this program now, listed or
-    /// not, whatever is in front (its file name without ".exe", in small
-    /// letters, or the start of it). The same program again, or `None`, goes
-    /// back to following the program in front.
-    StageShow(Option<String>),
+    /// With the stage showing listed programs: show this now, whatever is in
+    /// front: a program (listed or not), a window, a display, or two of them
+    /// side by side. [`StagePick::Front`] goes back to following the program
+    /// in front. In another mode nothing changes and an event says so: the
+    /// caller turns the stage to listed programs first.
+    StageShow(StagePick),
     /// Lay a picture over the video for a while: into what is recorded, instant
     /// replay and the output window, never onto the user's screen. It takes the
     /// place of one already on show.

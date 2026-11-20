@@ -13,6 +13,9 @@ pub enum Ctl {
     Drop(&'static [&'static str]),
     /// A hotkey, shown as a key cap with its default. A click, then the new keys, changes it.
     Key(&'static str),
+    /// One key on its own (a letter, a digit, a function key), with its
+    /// default: the switcher's two keys, used while its modifier is held.
+    Letter(&'static str),
     /// A list of program names typed with commas between, with its default.
     Words(&'static str),
     /// A line of text, with what an empty field says; and one that shows as dots.
@@ -46,7 +49,7 @@ impl Item {
         match self.ctl {
             Ctl::Toggle => 2,
             Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
-            Ctl::Key(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => 1,
+            Ctl::Key(_) | Ctl::Letter(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => 1,
         }
     }
 }
@@ -122,8 +125,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
             item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
         ]),
+        ("What Discord sees", &[
+            item("switch.hold", "Hold", "While it is held, the two keys below bring up a row of what the output window can show (the program in front, each window, each screen, two side by side) and move along it, as Alt + Tab does; letting go shows the one picked. The game never gets the two keys. Win + O and Win + P are otherwise Windows' own shortcuts. The overlay and the tray menu open the row for the mouse", Ctl::Seg(&crate::hook::HOLDS), 0),
+            item("key.switch.left", "Move left", "", Ctl::Letter("O"), 0),
+            item("key.switch.right", "Move right", "", Ctl::Letter("P"), 0),
+        ]),
         ("Output window", &[
-            item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
+            item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not, and turns on to show listed programs if it was not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
             item("key.stage1", "Show program 1", "", Ctl::Key("Ctrl + Alt + 1"), 0),
             item("stage.p2", "Program 2", "", Ctl::Words("fortnite"), 0),
             item("key.stage2", "Show program 2", "", Ctl::Key("Ctrl + Alt + 2"), 0),
@@ -137,7 +145,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ("Discord", &[
         ("", &[
             item("stage.on", "Output window", "Opens a window named Kaleido Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
-            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
+            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one. Or what you pick with the switcher (Hotkeys page) or a program's hotkey: a pick turns this to Listed programs", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
             item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
         ]),
     ]),
@@ -211,7 +219,7 @@ pub fn reset(s: &mut State, page: usize) {
     }
     for it in PAGES[page].1.iter().flat_map(|g| g.1) {
         match it.ctl {
-            Ctl::Key(default) => drop(s.keys.insert(it.key, default.to_owned())),
+            Ctl::Key(default) | Ctl::Letter(default) => drop(s.keys.insert(it.key, default.to_owned())),
             Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
             Ctl::Text(_) | Ctl::Secret(_) | Ctl::File(_) => drop(s.words.insert(it.key, String::new())),
             _ => {}
@@ -375,12 +383,12 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
     let at = offered.iter().position(|&i| i == v).unwrap_or(0);
     let avail = ui.available_width();
     let waiting = s.binding == Some(it.key);
-    let keys = if waiting { "Press the new keys".to_owned() } else { s.keys.get(it.key).cloned().unwrap_or_default() };
+    let keys = if waiting { if matches!(it.ctl, Ctl::Letter(_)) { "Press the new key" } else { "Press the new keys" }.to_owned() } else { s.keys.get(it.key).cloned().unwrap_or_default() };
     let (cw, ch) = match it.ctl {
         Ctl::Toggle => (42.0, 24.0),
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
-        Ctl::Key(_) => (kit::chip_w(ui, &keys), 26.0),
+        Ctl::Key(_) | Ctl::Letter(_) => (kit::chip_w(ui, &keys), 26.0),
         Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => (avail, 36.0),
     };
     // A control too wide to share the line goes under its title, as in the reference.
@@ -426,6 +434,28 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
                     }
                     None => s.say("That key needs Ctrl, Alt or Shift held with it", true),
                 },
+                None => {}
+            }
+            None
+        }
+        Ctl::Letter(_) => {
+            let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
+            kit::chip(ui, c, &keys, kit::TEXT, if waiting { kit::ACCENT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            if resp.on_hover_text("Click, then press the new key. Esc keeps the old one").clicked() {
+                s.binding = (!waiting).then_some(it.key);
+            }
+            // The next key pressed on its own; whatever is held with it does not count.
+            let pressed = ui.input(|input| input.events.iter().find_map(|event| if let Event::Key { key, pressed: true, .. } = event { Some(*key) } else { None }));
+            let other = if it.key == "key.switch.left" { "key.switch.right" } else { "key.switch.left" };
+            match pressed.filter(|_| waiting) {
+                Some(Key::Escape) => s.binding = None,
+                Some(key) if crate::hotkey::single(key.name()).is_none() => s.say("That needs a letter, a digit or a function key", true),
+                Some(key) if s.keys.get(other).is_some_and(|taken| taken == key.name()) => s.say(format!("{} already moves the other way", key.name()), true),
+                Some(key) => {
+                    s.keys.insert(it.key, key.name().to_owned());
+                    s.binding = None;
+                    s.changed = true;
+                }
                 None => {}
             }
             None

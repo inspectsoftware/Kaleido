@@ -15,9 +15,9 @@
 //! it without reaching into the game, which Kaleido does not do. There the
 //! overlay does not open (taking the keyboard would knock the game out of
 //! fullscreen) and says why. Borderless and windowed games are fine.
-use crate::{kit::*, raster};
+use crate::{kit::*, raster, switcher::Choice};
 use eframe::egui::{self, *};
-use kaleido_engine::Snapshot;
+use kaleido_engine::{Snapshot, StagePick, StageSource};
 use std::{cell::RefCell, sync::atomic::Ordering::Relaxed, time::Instant};
 use windows::{
     Win32::{
@@ -50,12 +50,14 @@ pub struct View {
     /// How much a clip saved now holds: the clip hotkey's length, at most what is kept.
     pub clip: u64,
     pub mic: bool,
-    /// The output window shows listed programs, so one can be picked here.
+    /// The output window is on.
     pub stage: bool,
-    /// The output window's four programs (empty where none is set), and the
-    /// one last picked; `None` follows the program in front.
+    /// The output window's four programs (empty where none is set), and what
+    /// it shows as last asked for (`None` while it is off).
     pub programs: Vec<String>,
-    pub pinned: Option<String>,
+    pub current: Option<Choice>,
+    /// The switcher's keys, as "Win + O / P", for the cell that opens it.
+    pub switch_keys: String,
     /// Each hotkey's text, by its number less one (see `background::start`).
     pub keys: Vec<String>,
     /// Why capture is not running, when it is not.
@@ -77,7 +79,7 @@ impl Pick {
     /// after the program in front, which must be the game and not the overlay,
     /// and after them the user wants the game back.
     fn closes(self) -> bool {
-        matches!(self, Pick::Hotkey(1 | 2 | 3 | 5 | 6))
+        matches!(self, Pick::Hotkey(1 | 2 | 3 | 5 | 6 | crate::background::CHOOSE))
     }
 }
 
@@ -87,23 +89,30 @@ impl Pick {
 pub struct Switches {
     pub replay: bool,
     pub mic: bool,
-    /// The output window is on and shows listed programs.
+    /// The output window is on.
     pub stage: bool,
+    /// What it shows: what is recorded, or listed programs and the picks.
+    pub stage_picks: bool,
     pub flipped: Vec<&'static str>,
+    /// What was picked for the output window (by a hotkey, the overlay or the
+    /// switcher), for the window to carry out: it may first have to turn the
+    /// output window on, or to listed programs.
+    pub picked: Vec<crate::switcher::Picked>,
 }
 
 impl Switches {
     pub fn follow(&mut self, state: &crate::state::State) {
         self.replay = state.get("replay.on") == 1;
         self.mic = state.get("audio.mic") == 1;
-        self.stage = state.get("stage.on") == 1 && state.get("stage.show") == 1;
+        self.stage = state.get("stage.on") == 1;
+        self.stage_picks = state.get("stage.show") == 1;
     }
 }
 
 /// The view, from the engine and what the window shares with the background
-/// thread. `pinned` is the output window's program as last asked for by a
-/// hotkey or the overlay: the engine does not report it.
-pub fn view(snap: &Snapshot, shared: &crate::background::Shared, pinned: Option<String>) -> View {
+/// thread. `current` is what the output window shows as last asked for by a
+/// hotkey, the overlay or the switcher: the engine does not report it.
+pub fn view(snap: &Snapshot, shared: &crate::background::Shared, current: Option<Choice>) -> View {
     let switches = shared.switches.lock().unwrap();
     let kept = snap.replay.map(|(kept, _)| kept.as_secs());
     View {
@@ -116,7 +125,8 @@ pub fn view(snap: &Snapshot, shared: &crate::background::Shared, pinned: Option<
         mic: switches.mic,
         stage: switches.stage,
         programs: shared.stage_programs.lock().unwrap().clone(),
-        pinned,
+        current,
+        switch_keys: crate::background::switch_text(shared),
         keys: shared.keys.lock().unwrap().iter().map(|(text, _)| text.clone()).collect(),
         problem: snap.problem.clone(),
     }
@@ -235,25 +245,28 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     ui.painter().text(body.left_top() + vec2(0.0, -2.0), Align2::LEFT_TOP, if view.mic { "On" } else { "Off" }, sb(22.0), if view.mic { TEXT } else { FAINT });
     note(ui, big(body), if view.mic { "Recorded" } else { "Left out of recordings" });
 
-    // The output window: which program Discord is shown.
-    let body = tile(ui, bottom, "Output window", "WHAT DISCORD SEES", false);
-    if !view.stage {
-        note(ui, body, "To pick its program here, set the output window to show listed programs (Output page)");
-        return pick;
-    }
-    let cells = (body.width() - 4.0 * GAP) / 5.0;
+    // The output window: what Discord is shown. A pick turns it on, to listed
+    // programs, if it was not.
+    let body = tile(ui, bottom, "Output window", if view.stage { "WHAT DISCORD SEES" } else { "OFF · A PICK TURNS IT ON" }, false);
+    let cells = (body.width() - 5.0 * GAP) / 6.0;
     let mut row = Row(body);
-    for slot in 0..5 {
+    for slot in 0..6 {
         let r = row.left(cells);
-        let (number, name) = match view.programs.get(slot).filter(|_| slot < 4) {
-            Some(name) => (7 + slot, name.as_str()),
-            None => (11, "Program in front"),
+        let (number, name) = match slot {
+            0..4 => (7 + slot, view.programs.get(slot).map_or("", String::as_str)),
+            4 => (11, "Program in front"),
+            _ => (crate::background::CHOOSE, "Choose…"),
         };
-        let picked = if number == 11 { view.pinned.is_none() } else { !name.is_empty() && view.pinned.as_deref() == Some(name) };
+        let picked = match number {
+            11 => view.current == Some(Choice::Show(StagePick::Front)),
+            7..=10 => !name.is_empty() && view.current == Some(Choice::Show(StagePick::One(StageSource::Program(name.to_owned())))),
+            _ => false,
+        };
+        let key = if number == crate::background::CHOOSE { view.switch_keys.as_str() } else { key(number) };
         if name.is_empty() {
             card(ui, r, SUNK);
             ui.painter().text(r.left_center() + vec2(12.0, -1.0), Align2::LEFT_CENTER, format!("Program {} not set", slot + 1), f(13.0), FAINT);
-        } else if program(ui, r, name, key(number), picked) {
+        } else if program(ui, r, name, key, picked) {
             pick = Some(Pick::Hotkey(number));
         }
     }
@@ -283,38 +296,58 @@ fn program(ui: &Ui, r: Rect, name: &str, key: &str, picked: bool) -> bool {
     resp.clicked()
 }
 
-/// Runs egui for the panel on its own and paints the result on the CPU.
+/// Runs egui for a panel on its own and paints the result on the CPU. The
+/// overlay and the output window's switcher each have one.
 pub struct Painter {
     ctx: Context,
     textures: raster::Textures,
     started: Instant,
     fonts: bool,
+    /// For tests: the clock stands still, so that a click is a click however
+    /// long painting takes on a busy PC (egui wants press and release within
+    /// 0.8 s of each other).
+    #[cfg(test)]
+    pub still: bool,
 }
 
 /// One painted panel: premultiplied pixels, row by row.
-pub struct Painted {
+pub struct Painted<P = Pick> {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<Color32>,
-    pub pick: Option<Pick>,
+    pub pick: Option<P>,
     /// egui wants another pass soon, for an animation.
     pub again: bool,
 }
 
 impl Painter {
     pub fn new() -> Self {
-        Self { ctx: Context::default(), textures: raster::Textures::default(), started: Instant::now(), fonts: false }
+        Self { ctx: Context::default(), textures: raster::Textures::default(), started: Instant::now(), fonts: false, #[cfg(test)] still: false }
     }
 
-    fn pass(&mut self, events: Vec<egui::Event>, pixels_per_point: f32, view: Option<&View>) -> (FullOutput, Option<Pick>) {
-        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)), time: Some(self.started.elapsed().as_secs_f64()), focused: true, events, ..Default::default() };
+    /// Seconds since the painter was made, as egui's clock.
+    fn now(&self) -> f64 {
+        #[cfg(test)]
+        if self.still {
+            return 0.0;
+        }
+        self.started.elapsed().as_secs_f64()
+    }
+
+    /// The panel's egui, for pictures of its own (`Context::load_texture`).
+    pub fn ctx(&self) -> &Context {
+        &self.ctx
+    }
+
+    fn pass<P>(&mut self, size: Vec2, events: Vec<egui::Event>, pixels_per_point: f32, mut draw: Option<&mut dyn FnMut(&mut Ui) -> Option<P>>) -> (FullOutput, Option<P>) {
+        let mut input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(self.now()), focused: true, events, ..Default::default() };
         if let Some(root) = input.viewports.get_mut(&ViewportId::ROOT) {
             root.native_pixels_per_point = Some(pixels_per_point);
         }
         let mut pick = None;
         let mut output = self.ctx.run_ui(input, |ui| {
-            if let Some(view) = view {
-                pick = draw(ui, view);
+            if let Some(draw) = draw.as_mut() {
+                pick = draw(ui);
             }
         });
         // Every pass's pictures must be taken in, the font atlas's above all.
@@ -322,20 +355,25 @@ impl Painter {
         (output, pick)
     }
 
-    /// The panel drawn from `view`, with these pointer events, at this many
+    /// The overlay drawn from `view`, with these pointer events, at this many
     /// pixels to a point.
     pub fn paint(&mut self, view: &View, events: Vec<egui::Event>, pixels_per_point: f32) -> Painted {
+        self.paint_with(SIZE, events, pixels_per_point, &mut |ui| draw(ui, view))
+    }
+
+    /// A panel `size` points large, drawn by `draw`, which returns what was clicked.
+    pub fn paint_with<P>(&mut self, size: Vec2, events: Vec<egui::Event>, pixels_per_point: f32, draw: &mut dyn FnMut(&mut Ui) -> Option<P>) -> Painted<P> {
         // Text in a font family not yet installed panics: the first pass only installs them.
         if !self.fonts {
             install(&self.ctx);
-            let (mut output, _) = self.pass(Vec::new(), pixels_per_point, None);
+            let (mut output, _) = self.pass::<P>(size, Vec::new(), pixels_per_point, None);
             output.shapes.clear();
             self.textures.free(&mut output.textures_delta);
             self.fonts = true;
         }
-        let (mut output, pick) = self.pass(events, pixels_per_point, Some(view));
+        let (mut output, pick) = self.pass(size, events, pixels_per_point, Some(draw));
         let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
-        let (width, height) = ((SIZE.x * output.pixels_per_point).round() as usize, (SIZE.y * output.pixels_per_point).round() as usize);
+        let (width, height) = ((size.x * output.pixels_per_point).round() as usize, (size.y * output.pixels_per_point).round() as usize);
         let pixels = raster::paint(&self.textures, &primitives, output.pixels_per_point, width, height);
         self.textures.free(&mut output.textures_delta);
         let again = output.viewport_output.get(&ViewportId::ROOT).is_some_and(|root| root.repaint_delay.is_zero());
@@ -539,7 +577,7 @@ impl Drop for Overlay {
 }
 
 /// Puts a painted panel on screen at `at`, with its own see-through pixels.
-unsafe fn show(window: HWND, at: POINT, frame: &Painted) {
+pub unsafe fn show<P>(window: HWND, at: POINT, frame: &Painted<P>) {
     unsafe {
         let screen = GetDC(None);
         let memory = CreateCompatibleDC(Some(screen));
@@ -585,7 +623,8 @@ pub fn sample() -> View {
         mic: true,
         stage: true,
         programs: vec!["discord".into(), "fortnite".into(), "spotify".into(), String::new()],
-        pinned: Some("fortnite".into()),
+        current: Some(Choice::Show(StagePick::One(StageSource::Program("fortnite".into())))),
+        switch_keys: "Win + O / P".into(),
         keys: ["Alt + F10", "Alt + F9", "Alt + F1", "Alt + F8", "Alt + F2", "Alt + F3", "Ctrl + Alt + 1", "Ctrl + Alt + 2", "Ctrl + Alt + 3", "Ctrl + Alt + 4", "Ctrl + Alt + 0", "Alt + Z"].map(String::from).to_vec(),
         problem: None,
     }
@@ -600,6 +639,7 @@ mod tests {
     #[test]
     fn the_panel_paints_and_its_buttons_pick() {
         let mut painter = Painter::new();
+        painter.still = true;
         let view = sample();
         let frame = painter.paint(&view, Vec::new(), 1.0);
         assert_eq!((frame.width, frame.height), (800, 296));
@@ -614,9 +654,11 @@ mod tests {
         let inner_w = 800.0 - 24.0 - 4.0 * GAP;
         let shot_x = 12.0 + inner_w * 0.51 + 2.0 * GAP + inner_w * 0.075;
         assert_eq!(click(&mut painter, pos2(shot_x, 154.0)), Some(Pick::Hotkey(3)));
-        // The second program in the bottom row is fortnite, hotkey 8.
-        let cells = (800.0 - 24.0 - 24.0 - 4.0 * GAP) / 5.0;
+        // The second program in the bottom row is fortnite, hotkey 8; the last
+        // cell opens the switcher.
+        let cells = (800.0 - 24.0 - 24.0 - 5.0 * GAP) / 6.0;
         assert_eq!(click(&mut painter, pos2(24.0 + cells * 1.5 + GAP, 250.0)), Some(Pick::Hotkey(8)));
+        assert_eq!(click(&mut painter, pos2(24.0 + cells * 5.5 + 5.0 * GAP, 250.0)), Some(Pick::Hotkey(crate::background::CHOOSE)));
         assert_eq!(click(&mut painter, pos2(20.0, 20.0)), None, "the header is not a button");
     }
 
@@ -627,6 +669,7 @@ mod tests {
     fn the_overlay_window_is_kept_out_of_capture_and_hears_clicks() {
         let mut overlay = Overlay::new().expect("this Windows can keep a window out of capture");
         let away = RECT { left: -32000, top: -32000, right: -32000 + 1920, bottom: -32000 + 1080 };
+        overlay.painter.still = true;
         overlay.open_on(away, 1.0, false);
         assert_eq!(overlay.step(&sample()), None);
         unsafe {

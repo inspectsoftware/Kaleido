@@ -319,6 +319,12 @@ impl Drawer {
         }
     }
 
+    /// Lets go of the frame last drawn onto. A swap chain cannot change the
+    /// size of its buffers while anything still holds a view of one.
+    pub fn let_go(&mut self) {
+        self.target = None;
+    }
+
     /// Draws the picture on show, if there is one and its time is not up, onto
     /// `frame`, which is `size` large.
     pub fn draw(&mut self, context: &ID3D11DeviceContext, frame: &ID3D11Texture2D, size: (u32, u32), board: &Board) {
