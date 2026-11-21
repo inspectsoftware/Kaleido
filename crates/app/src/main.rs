@@ -255,6 +255,7 @@ impl App {
         if state.t - self.looked > 2.0 {
             self.looked = state.t;
             state.sources = kaleido_engine::sources();
+            state.outputs = kaleido_engine::sound_outputs();
             state.settle_source();
             state.scan();
             state.free = win::free_space(&state.folder);

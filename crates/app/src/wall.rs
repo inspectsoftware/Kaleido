@@ -667,7 +667,7 @@ fn order(mode: usize) -> &'static [(T, usize, usize)] {
     match mode {
         0 => &[(T::Preview, 4, 3), (T::Replay, 2, 1), (T::Video, 2, 1), (T::Sources, 2, 1), (T::Library, 4, 1), (T::Health, 1, 1), (T::Shot, 1, 1), (T::Audio, 2, 2), (T::Mic, 2, 1), (T::Keys, 2, 1), (T::Alerts, 4, 1)],
         1 => &[(T::Preview, 4, 3), (T::Record, 2, 1), (T::Video, 2, 1), (T::Sources, 2, 1), (T::Library, 4, 1), (T::Health, 1, 1), (T::Shot, 1, 1), (T::Audio, 2, 2), (T::Mic, 2, 1), (T::Keys, 2, 1), (T::Alerts, 4, 1)],
-        _ => &[(T::Preview, 4, 3), (T::Discord, 2, 1), (T::Keys, 2, 1), (T::Alerts, 2, 1)],
+        _ => &[(T::Preview, 4, 3), (T::Discord, 2, 1), (T::Audio, 2, 1), (T::Keys, 2, 1)],
     }
 }
 
@@ -731,6 +731,7 @@ fn contents(t: T, mode: usize) -> &'static [&'static [(&'static str, &'static [&
         (T::Record, _) => &[&[("Recording", &["", "Recording by itself"])]],
         (T::Shot, _) => &[&[("Files", &[""])]],
         (T::Audio, 1) => &[&[("Recording", &["Sound"])], &[("Sound", &["Programs"])]],
+        (T::Audio, 2) => &[&[("Output", &["Sound for Discord"])]],
         (T::Audio, _) => &[&[("Instant replay", &["Sound"])], &[("Sound", &["Programs"])]],
         (T::Mic, _) => &[&[("Sound", &["Microphone"])], &[("Sound", &["Microphone tone"])]],
         (T::Video, 1) => &[&[("Recording", &["Picture"])], &[("Capture", &[""])]],
@@ -752,6 +753,7 @@ fn title(t: T) -> (&'static str, &'static str) {
         T::Record => (ico::VIDEO, "Record"),
         T::Shot => (ico::CAMERA, "Screenshot"),
         T::Audio if m == 1 => (ico::VOLUME, "Sound · recording"),
+        T::Audio if m == 2 => (ico::VOLUME, "Sound · for Discord"),
         T::Audio => (ico::VOLUME, "Sound · instant replay"),
         T::Mic => (ico::MIC, "Microphone"),
         T::Video if m == 1 => (ico::VIDEO, "Picture · recording"),
@@ -912,6 +914,7 @@ fn tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
         T::Replay => t_replay(ui, r, s, hot),
         T::Record => t_record(ui, r, s),
         T::Shot => t_shot(ui, r, s, hot),
+        T::Audio if mode() == 2 => t_stage_sound(ui, r, s, hot),
         T::Audio => t_audio(ui, r, s, hot),
         T::Mic => t_mic(ui, r, s, hot),
         T::Video => t_video(ui, r, s, hot),
@@ -1687,6 +1690,32 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
             s.side = 1;
         }
     }
+}
+
+/// The output window's sound, for Discord: whose sound, and where it is played.
+fn t_stage_sound(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
+    let p = ui.painter().clone();
+    let live = on(s, "stage.sound") && on(s, "stage.on");
+    let b = frame(&p, r, T::Audio, live, false, hot);
+    let x = chevron(&p, r, hot);
+    switch(ui, pos2(x - 18.0, r.top() + 25.0), "stage.sound", s);
+    let output = s.stage_output.as_ref().and_then(|id| s.outputs.iter().find(|output| &output.id == id)).or_else(|| kaleido_engine::quiet_output(&s.outputs));
+    let words = match output {
+        Some(output) => format!("Played on {}, which you do not hear", output.name),
+        None => "No quiet output: install VB-Audio Virtual Cable, or pick one".to_owned(),
+    };
+    text(&p, pos2(b.left(), b.top() + 8.0), Align2::LEFT_CENTER, &elide(&p, &words, f(12.5), b.width()), f(12.5), if output.is_some() { DIM } else { RED });
+    let also = list(s, "apps.stage.sound");
+    let (_, clicked) = chips(ui, pos2(b.left(), b.top() + 26.0), b.right(), &[
+        ("", "The program on show".into(), if on(s, "stage.sound.shown") { Ch::On } else { Ch::Off }),
+        ("Also", if also.is_empty() { "nothing".into() } else { also.join(", ") }, Ch::Val),
+    ], "stage-sound");
+    match clicked {
+        Some(0) => s.set("stage.sound.shown", 1 - s.get("stage.sound.shown")),
+        Some(_) => s.open = Some(T::Audio),
+        None => {}
+    }
+    text(&p, pos2(b.left(), b.bottom() - 8.0), Align2::LEFT_CENTER, "In Discord: share Kaleido Output, with sound", f(12.0), FNT);
 }
 
 /// The sources of the mode on show: what it captures first, then the ones

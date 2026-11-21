@@ -209,6 +209,10 @@ pub struct State {
     pub mode: usize,
     /// What recording captures, when it is not what instant replay captures.
     pub rec_target: Option<Target>,
+    /// Where the sound for Discord is played, by the output's id; `None` picks a quiet one.
+    pub stage_output: Option<String>,
+    /// The sound outputs there are, looked at now and then.
+    pub outputs: Vec<kaleido_engine::SoundOutput>,
     /// A still of it, when it is another source than instant replay's: the preview is instant replay's.
     pub rec_still: Option<eframe::egui::TextureHandle>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
@@ -276,6 +280,8 @@ impl State {
             mode: 0,
             rec_target: None,
             rec_still: None,
+            stage_output: None,
+            outputs: Vec::new(),
             scrub: 0.0,
             countdown: None,
             toast: None,
@@ -599,6 +605,7 @@ impl State {
             extra_sources: self.engine_extras(),
             main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
             record: self.record_profile(),
+            stage_sound: (self.get("stage.sound") == 1).then(|| kaleido_engine::StageSound { shown: self.get("stage.sound.shown") == 1, always: self.programs("apps.stage.sound"), output: self.stage_output.clone() }),
         }
     }
 
@@ -874,6 +881,9 @@ impl State {
                 lines.push(format!("also{}={display}:{size}:{rate}:{roles}", slot + 1));
             }
         }
+        if let Some(output) = &self.stage_output {
+            lines.push(format!("stage.sound.output={output}"));
+        }
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
@@ -907,6 +917,7 @@ impl State {
             match key {
                 "source" => self.target = read(value),
                 "rec.source" => self.rec_target = Some(read(value)),
+                "stage.sound.output" if !value.is_empty() => self.stage_output = Some(value.to_owned()),
                 "also1" | "also2" | "also3" | "also4" => {
                     let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
                     let slot = key[4..].parse::<usize>().unwrap_or(1) - 1;

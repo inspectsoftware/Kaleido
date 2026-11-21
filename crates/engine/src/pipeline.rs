@@ -208,6 +208,8 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     let mut stage: Option<StageWindow> = None;
     let mut stage_mode = StageMode::Off;
     let mut feed: Option<StageFeed> = None;
+    // The output window's sound, while it has a window and sound is wanted.
+    let mut stage_sound: Option<crate::stage_sound::Player> = None;
     // The alert picture on show, for the pipeline and the stage feed to draw.
     let alerts: Board = Board::default();
     // The sound asked for at a hotkey, for the sound thread to mix in.
@@ -348,6 +350,19 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             }
         }
         writers.retain(|writer| !writer.is_finished());
+        match (&settings.stage_sound, stage_mode != StageMode::Off, &stage_sound) {
+            (Some(wanted), true, None) => {
+                let told = shared.clone();
+                stage_sound = Some(crate::stage_sound::Player::start(wanted.clone(), move |why| told.fail(why)));
+            }
+            (Some(wanted), true, Some(player)) => player.set(wanted.clone()),
+            (_, _, Some(_)) => stage_sound = None,
+            _ => {}
+        }
+        if let (Some(player), Some(running)) = (&stage_sound, &feed) {
+            let shown = running.on_show.lock().unwrap().clone();
+            *player.on_show.lock().unwrap() = shown;
+        }
 
         // A change of source, size, rate or quality needs a new pipeline. It waits
         // for the recording to end, so one file never mixes two formats.
@@ -417,6 +432,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     // thread does the same for its own files before it ends.
     drop(pipeline);
     writers.extend(extras.drain(..).filter_map(Extra::stop));
+    drop(stage_sound);
     drop(feed);
     drop(stage);
     for writer in writers {

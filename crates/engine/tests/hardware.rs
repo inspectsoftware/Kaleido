@@ -76,6 +76,7 @@ fn records_clips_and_takes_a_screenshot() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
 
@@ -201,6 +202,7 @@ fn child_records_until_killed() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -290,6 +292,7 @@ fn a_program_gets_its_own_track() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -364,6 +367,7 @@ fn program_tracks_are_in_the_file_and_named() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(3));
@@ -454,6 +458,7 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     // Long enough for both to be found and the tone to take its track before the file starts.
@@ -529,6 +534,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(7));
@@ -589,6 +595,7 @@ fn a_pause_is_left_out_of_the_recording() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -657,6 +664,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -800,6 +808,7 @@ fn watch_capture_for_twenty_seconds() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     let started = Instant::now();
@@ -865,6 +874,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -936,6 +946,7 @@ fn a_change_of_size_keeps_the_recording_in_one_file() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
         left_out: Vec::new(),
         program_tracks: 0,
     };
@@ -1064,6 +1075,7 @@ fn a_window_is_captured_by_itself() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -1155,6 +1167,7 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -1251,6 +1264,7 @@ fn a_picture_of_the_pointer() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(1));
@@ -1304,6 +1318,7 @@ fn a_stream_reaches_a_server() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(1));
@@ -1432,6 +1447,7 @@ fn record_a_sound(folder: &std::path::Path, separate: bool) -> (PathBuf, PathBuf
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -1569,6 +1585,7 @@ fn several_sources_record_and_clip_together() {
         extra_sources: vec![window],
         main_roles: Default::default(),
         record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings.clone());
     watch(&engine, Duration::from_secs(5));
@@ -1671,6 +1688,7 @@ fn replay_and_recording_have_their_own_picture() {
         extra_sources: Vec::new(),
         main_roles: Default::default(),
         record: Some(kaleido_engine::RecordProfile { part: None, whole_or_part: false, height: Some(720), fps: 30, codec: codec(), quality: Quality::Low, bitrate: None, system_audio: true, microphone: false, separate_audio: true, program_tracks: 0, audio_kilobits: 128 }),
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(3));

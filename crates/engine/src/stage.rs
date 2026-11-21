@@ -411,6 +411,8 @@ pub struct StageFeed {
     /// What was picked by hand (a hotkey, the switcher): shown whatever is in
     /// front, until [`StagePick::Front`] hands back to the program in front.
     pinned: Arc<Mutex<StagePick>>,
+    /// The programs whose windows are on show, for the output window's sound.
+    pub on_show: Arc<Mutex<Vec<String>>>,
     quit: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -420,9 +422,10 @@ impl StageFeed {
     /// user what could not be shown.
     pub fn start(stage: isize, programs: Vec<String>, alerts: Board, tell: impl Fn(String) + Send + 'static) -> Self {
         let (programs, pinned, quit) = (Arc::new(Mutex::new(programs)), Arc::new(Mutex::new(StagePick::Front)), Arc::new(AtomicBool::new(false)));
-        let (list, pick, stop) = (programs.clone(), pinned.clone(), quit.clone());
-        let thread = std::thread::Builder::new().name("kaleido-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop, &alerts, &tell)).ok();
-        Self { programs, pinned, quit, thread }
+        let (list, pick, stop, on_show) = (programs.clone(), pinned.clone(), quit.clone(), Arc::new(Mutex::new(Vec::new())));
+        let shows = on_show.clone();
+        let thread = std::thread::Builder::new().name("kaleido-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop, &alerts, &tell, &shows)).ok();
+        Self { programs, pinned, on_show, quit, thread }
     }
 
     /// Show this, whatever is in front; [`StagePick::Front`] follows the
@@ -490,7 +493,7 @@ impl Shown {
     }
 }
 
-fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, quit: &AtomicBool, alerts: &Board, tell: &dyn Fn(String)) {
+fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, quit: &AtomicBool, alerts: &Board, tell: &dyn Fn(String), on_show: &Mutex<Vec<String>>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -530,6 +533,8 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
                 shown = Shown::open(&want, stage, alerts, tell);
                 let whole = shown.as_ref().is_some_and(|opened| opened.found() == want);
                 refused = (!whole).then(|| (want, Instant::now()));
+                // Whose sound goes with it.
+                *on_show.lock().unwrap() = shown.as_ref().map_or(Vec::new(), |opened| opened.found().into_iter().filter_map(|found| if let Found::Window(_, program) = found { Some(program) } else { None }).collect());
             }
             list_before = Some(list);
         }

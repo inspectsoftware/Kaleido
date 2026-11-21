@@ -117,6 +117,11 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one. Or what you pick with the switcher (Hotkeys page) or a program's hotkey: a pick turns this to Listed programs", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
             item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
         ]),
+        ("Sound for Discord", &[
+            item("stage.sound", "Sound for Discord", "Discord takes the sound of the window it shares from Kaleido: Kaleido plays it the sound you choose here, on an output you do not listen to, so you do not hear it twice. Share Kaleido Output with sound", Ctl::Toggle, 1),
+            item("stage.sound.shown", "The program on show", "The sound of the program the output window shows: a game, Discord, a browser. Nothing of a program on another screen", Ctl::Toggle, 1),
+            item("apps.stage.sound", "Also heard", "Programs heard whatever is on show, such as music over a game. Names as in Task Manager, without .exe, with commas between", Ctl::Words(""), 0),
+        ]),
         ("Switching", &[
             item("switch.hold", "Hold", "While it is held, the two keys below bring up a row of what the output window can show (the program in front, each window, each screen, two side by side) and move along it, as Alt + Tab does; letting go shows the one picked. The game never gets the two keys. With Win alone, O and P are Windows' own shortcuts, so Win + Alt is the default. The overlay and the tray menu open the row for the mouse", Ctl::Seg(&crate::hook::HOLDS), crate::hook::DEFAULT_HOLD),
             item("key.switch.left", "Move left", "", Ctl::Letter("O"), 0),
@@ -307,6 +312,10 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
             heard(ui, s, leaving);
             ui.add_space(10.0);
         }
+        if *group == "Sound for Discord" {
+            sound_output(ui, s);
+            ui.add_space(10.0);
+        }
     }
     if which.contains(&ALSO) {
         extra_record(ui, s);
@@ -315,6 +324,34 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
 
 /// The name `groups` knows the Video page's "Also record" by.
 pub const ALSO: &str = "Also record";
+
+/// Where the sound for Discord is played: an output the user does not listen to.
+fn sound_output(ui: &mut Ui, s: &mut State) {
+    let w = ui.available_width();
+    let quiet = kaleido_engine::quiet_output(&s.outputs).map(|output| output.id.clone());
+    let mut names = vec![match quiet.as_ref().and_then(|id| s.outputs.iter().find(|output| &output.id == id)) {
+        Some(output) => format!("Automatic: {}", output.name),
+        None => "Automatic: none found".to_owned(),
+    }];
+    let listed: Vec<&kaleido_engine::SoundOutput> = s.outputs.iter().filter(|output| !output.default).collect();
+    names.extend(listed.iter().map(|output| output.name.clone()));
+    let at = s.stage_output.as_ref().and_then(|id| listed.iter().position(|output| &output.id == id)).map_or(0, |at| at + 1);
+    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.6 - 46.0)).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let about = if quiet.is_none() && s.stage_output.is_none() { "No output here is plainly not for listening. Install VB-Audio Virtual Cable (free), or pick an output you have turned down" } else { "Not the one you listen to: you would hear the sound twice. Your default output is not offered" };
+    let title = ui.painter().layout("Played on".to_owned(), kit::f(14.5), kit::TEXT, w * 0.38);
+    let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.38);
+    let h = (title.size().y + desc.size().y + 2.0).max(36.0);
+    let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
+    let title_h = title.size().y;
+    ui.painter().galley(r.left_top(), title, kit::TEXT);
+    ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
+    let pick = Rect::from_min_size(pos2(r.right() - w * 0.6, r.top()), vec2(w * 0.6, 36.0));
+    if let Some(i) = kit::dropdown(ui, pick, "sound-output", &names, at) {
+        s.stage_output = (i > 0).then(|| listed[i - 1].id.clone());
+        s.changed = true;
+    }
+}
 
 /// Which program's sound is going to which track, live. It answers "is my voice
 /// chat really on its own track?" before the recording, not after.

@@ -39,6 +39,7 @@ pub mod replay;
 mod rtmp;
 mod sound;
 mod stage;
+mod stage_sound;
 mod voice;
 
 pub use alert::{Alert, Place};
@@ -56,6 +57,7 @@ pub use sound::Sound;
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE, window as stage_window};
+pub use stage_sound::{Output as SoundOutput, StageSound, outputs as sound_outputs, quiet_output};
 pub use voice::Voice;
 
 use std::{
@@ -209,6 +211,8 @@ pub struct Settings {
     /// and a recording of `source` gets an encoder and a sound capture of its
     /// own while it runs. `None`: a recording is made from instant replay's.
     pub record: Option<RecordProfile>,
+    /// The output window's sound, for Discord: `None` for none.
+    pub stage_sound: Option<StageSound>,
 }
 
 /// Which of instant replay and recording a source is in.
