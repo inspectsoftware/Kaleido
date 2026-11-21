@@ -37,6 +37,8 @@ const SHOW: u32 = WM_APP + 2;
 const QUIT: u32 = WM_APP + 3;
 /// The switcher's keys said something: posted by the keyboard hook.
 const SWITCH: u32 = WM_APP + 4;
+/// Forwarded from `handle` when Explorer delivers `TRAY` via `SendMessage` instead of `PostMessage`.
+const TRAY_CALLBACK: u32 = WM_APP + 5;
 
 /// Windows is shutting down, or an installer asked us to close. Set from the
 /// hidden window's own message handler, which has nowhere else to put it.
@@ -93,6 +95,10 @@ pub struct Shared {
     pub switch_keys: Arc<Mutex<[String; 3]>>,
     /// The pairs the switcher offers, the one used last first.
     pub stage_pairs: Arc<Mutex<Vec<String>>>,
+    /// Optional tab to switch to when showing the window (0 Studio, 1 Suite, 2 Library).
+    pub open_tab: Arc<Mutex<Option<usize>>>,
+    /// Current output folder, for "Open recordings folder" in the tray menu.
+    pub folder: Arc<Mutex<std::path::PathBuf>>,
 }
 
 /// The action number that opens the output window's switcher for the mouse:
@@ -126,6 +132,12 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
         ENDING.store(true, Relaxed);
         return LRESULT(0);
     }
+    if message == TRAY {
+        unsafe {
+            let _ = PostMessageW(Some(window), TRAY_CALLBACK, wparam, lparam);
+        }
+        return LRESULT(0);
+    }
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
 }
 
@@ -143,7 +155,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // The exe's own icon is resource 1.
         let icon = LoadIconW(Some(instance.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
         let mut tray = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: TRAY, hIcon: icon, ..Default::default() };
-        for (slot, unit) in tray.szTip.iter_mut().zip("Kaleido".encode_utf16()) {
+        for (slot, unit) in tray.szTip.iter_mut().zip(concat!("Kaleido v", env!("CARGO_PKG_VERSION")).encode_utf16()) {
             *slot = unit;
         }
         let _ = Shell_NotifyIconW(NIM_ADD, &tray);
@@ -263,13 +275,50 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                         shared.events.lock().unwrap().extend(failed.map(Event::Failed));
                     }
                     WM_HOTKEY => act(message.wParam.0),
-                    TRAY if click == WM_LBUTTONUP => shared.show.store(true, Relaxed),
-                    TRAY if click == WM_RBUTTONUP => match menu(window, engine.snapshot().recording.is_some(), &registered, &switch_text(&shared)) {
-                        MENU_OPEN => shared.show.store(true, Relaxed),
-                        MENU_QUIT => shared.quit.store(true, Relaxed),
-                        CHOOSE => choose_open = true,
-                        action => act(action),
-                    },
+                    TRAY | TRAY_CALLBACK if matches!(click, WM_LBUTTONUP | WM_LBUTTONDBLCLK) => {
+                        shared.show.store(true, Relaxed);
+                    }
+                    TRAY | TRAY_CALLBACK if matches!(click, WM_RBUTTONUP | WM_CONTEXTMENU) => {
+                        let snap = engine.snapshot();
+                        let (replay_on, mic_on) = {
+                            let sw = shared.switches.lock().unwrap();
+                            (sw.replay, sw.mic)
+                        };
+                        let clip_secs = shared.clip.load(Relaxed);
+                        match menu(window, &snap, replay_on, mic_on, clip_secs, &registered, &switch_text(&shared)) {
+                            MENU_OPEN => shared.show.store(true, Relaxed),
+                            MENU_SUITE => {
+                                *shared.open_tab.lock().unwrap() = Some(1);
+                                shared.show.store(true, Relaxed);
+                            }
+                            MENU_LIBRARY => {
+                                *shared.open_tab.lock().unwrap() = Some(2);
+                                shared.show.store(true, Relaxed);
+                            }
+                            MENU_TOGGLE_REPLAY => {
+                                shared.switches.lock().unwrap().flipped.push("replay.on");
+                            }
+                            MENU_TOGGLE_MIC => {
+                                shared.switches.lock().unwrap().flipped.push("audio.mic");
+                            }
+                            MENU_OVERLAY => {
+                                let failed = match &mut overlay {
+                                    Some(overlay) => overlay.toggle().err(),
+                                    None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
+                                };
+                                shared.events.lock().unwrap().extend(failed.map(Event::Failed));
+                            }
+                            MENU_FOLDER => {
+                                let folder = shared.folder.lock().unwrap().clone();
+                                if !folder.as_os_str().is_empty() {
+                                    crate::win::open(&folder);
+                                }
+                            }
+                            MENU_QUIT => shared.quit.store(true, Relaxed),
+                            CHOOSE => choose_open = true,
+                            action => act(action),
+                        }
+                    }
                     SWITCH => {
                         for heard in said.try_iter() {
                             match (&mut switcher, heard) {
@@ -406,28 +455,64 @@ fn keys_hint(shared: &Shared) -> String {
 // Above every hotkey number.
 const MENU_OPEN: usize = 100;
 const MENU_QUIT: usize = 101;
+const MENU_SUITE: usize = 102;
+const MENU_LIBRARY: usize = 103;
+const MENU_TOGGLE_REPLAY: usize = 104;
+const MENU_TOGGLE_MIC: usize = 105;
+const MENU_OVERLAY: usize = 106;
+const MENU_FOLDER: usize = 107;
 
 /// Shows the tray menu at the pointer and returns what was picked: a hotkey
-/// action number, `CHOOSE`, `MENU_OPEN`, `MENU_QUIT`, or 0 for nothing.
-unsafe fn menu(window: HWND, recording: bool, keys: &[(String, Option<(u32, u32)>)], switch: &str) -> usize {
+/// action number, `CHOOSE`, one of `MENU_*`, or 0 for nothing.
+unsafe fn menu(
+    window: HWND,
+    snap: &kaleido_engine::Snapshot,
+    replay_on: bool,
+    mic_on: bool,
+    clip_secs: u64,
+    keys: &[(String, Option<(u32, u32)>)],
+    switch: &str,
+) -> usize {
+    let key_of = |action: usize| keys.get(action.saturating_sub(1)).map_or("", |(text, _)| text.as_str());
+    let label = |name: &str, key: &str| {
+        if key.is_empty() { HSTRING::from(name) } else { HSTRING::from(format!("{name}\t{key}")) }
+    };
+    let recording = snap.recording.is_some();
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Kaleido"));
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SUITE, w!("Open Suite"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_LIBRARY, w!("Open Library"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        // Each with its hotkey beside it, as the user has set it.
-        for (action, name) in [(1, "Save clip"), (2, if recording { "Stop recording" } else { "Start recording" }), (3, "Screenshot")] {
-            let key = keys.get(action - 1).map_or("", |(text, _)| text.as_str());
-            let _ = AppendMenuW(menu, MF_STRING, action, &HSTRING::from(format!("{name}\t{key}")));
+
+        let clip_label = format!("Save clip ({}:{:02})", clip_secs / 60, clip_secs % 60);
+        let _ = AppendMenuW(menu, MF_STRING, 1, &label(&clip_label, key_of(1)));
+        let _ = AppendMenuW(menu, MF_STRING, 2, &label(if recording { "Stop recording" } else { "Start recording" }, key_of(2)));
+        if recording {
+            let _ = AppendMenuW(menu, MF_STRING, 4, &label(if snap.paused { "Resume recording" } else { "Pause recording" }, key_of(4)));
         }
-        let _ = AppendMenuW(menu, MF_STRING, CHOOSE, &HSTRING::from(format!("Choose what Discord sees\t{switch}")));
+        if recording || snap.replay.is_some() {
+            let _ = AppendMenuW(menu, MF_STRING, 6, &label("Bookmark", key_of(6)));
+        }
+        let _ = AppendMenuW(menu, MF_STRING, 3, &label("Screenshot", key_of(3)));
+        let _ = AppendMenuW(menu, MF_STRING, 5, &label("Screenshot window", key_of(5)));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        let _ = AppendMenuW(menu, MF_STRING | if replay_on { MF_CHECKED } else { MF_UNCHECKED }, MENU_TOGGLE_REPLAY, w!("Instant Replay"));
+        let _ = AppendMenuW(menu, MF_STRING | if mic_on { MF_CHECKED } else { MF_UNCHECKED }, MENU_TOGGLE_MIC, w!("Microphone"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OVERLAY, &label("Open overlay", key_of(12)));
+        let _ = AppendMenuW(menu, MF_STRING, CHOOSE, &label("Choose what Discord sees", switch));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_FOLDER, w!("Open recordings folder"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
+
         let mut at = POINT::default();
         let _ = GetCursorPos(&mut at);
         // Without these two calls the menu stays open when the user clicks elsewhere.
         let _ = SetForegroundWindow(window);
-        let picked = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, None, window, None);
+        let picked = TrackPopupMenu(menu, TPM_LEFTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, at.x, at.y, None, window, None);
         let _ = PostMessageW(Some(window), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
         picked.0 as usize

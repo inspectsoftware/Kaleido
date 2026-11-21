@@ -785,6 +785,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             library::show(ui, main, side, s);
         }
         2 => every_option(ui, inner, s),
+        // Suite: the photo and video editor.
+        3 => crate::suite::show(ui, inner, s),
         _ => wall(ui, body, s),
     }
 }
@@ -852,7 +854,7 @@ fn header(ui: &Ui, r: Rect, s: &mut State) {
 
     // Right: every setting, then the library.
     let mut right = r.right() - M;
-    for (g, name, side) in [(ico::SETTINGS, "Settings", 2), (ico::CUT, "Library", 1)] {
+    for (g, name, side) in [(ico::SETTINGS, "Settings", 2), (ico::CUT, "Library", 1), (kit::ico::FILM, "Editor", 3)] {
         let w = wid(&p, name, sb(13.0)) + 50.0;
         let b = Rect::from_min_size(pos2(right - w, y - 18.0), vec2(w, 36.0));
         let resp = hit(ui, b, ("side", side));

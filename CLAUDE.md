@@ -27,12 +27,16 @@ The owner uses Kaleido on this PC, installed, with real clips in `Videos\Kaleido
 ## Every feature or bugfix ends with a new installer
 
 The owner tests each change by installing it. A change is finished when its installer
-is in `installers\` and you have told the owner its path.
+is in `%USERPROFILE%\Downloads\` and you have told the owner its path.
 
 Run `tools\release.ps1 <version> "<commit subject>" "<what changed>"`. It sets the
 version (the patch number up for a fix, the minor number for a feature), runs the
-tests, builds, compiles `installers\Kaleido-<version>-setup.exe`, starts the built
+tests, builds, compiles `%USERPROFILE%\Downloads\Kaleido-<version>-setup.exe`, starts the built
 app once, and commits. Add `-Hardware` when the engine changed: it also runs the
 tests that need this PC's display and GPUs. Then tell the owner the installer's path.
 
 Earlier installers stay in the folder.
+
+## Background tasks in T3 Code
+
+When running long commands in the background (such as `cargo test`, `cargo build`, or `tools\release.ps1`), call `t3_background_wait` with the background task ID(s) so the thread stays in **Working** state while waiting for them to finish, and clear it (`waiting: false`) once they complete.

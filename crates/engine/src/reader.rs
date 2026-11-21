@@ -97,31 +97,75 @@ impl Viewer {
     /// back, or far ahead, costs a jump to a keyframe and decoding on from there,
     /// which is up to two seconds of pictures.
     pub fn frame(&mut self, at: Duration) -> Option<(usize, usize, Vec<u8>)> {
+        self.frame_mode(at, true)
+    }
+
+    /// Fast scrub variant: when `exact` is false and a seek is required, returns
+    /// the first decoded frame right after the keyframe seek instead of decoding
+    /// up to 2 seconds of intermediate frames on the CPU.
+    pub fn frame_mode(&mut self, at: Duration, exact: bool) -> Option<(usize, usize, Vec<u8>)> {
         let (target, video) = (ticks(at), MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32);
         unsafe {
-            let near = self.last.as_ref().is_some_and(|(_, from, to)| target >= *from && target < to + 2 * SECOND);
-            // A moment at or past the end has no picture of its own: the second
-            // try starts two seconds earlier, and the last picture stands.
-            for back in [0, 2 * SECOND] {
-                if !near || back > 0 {
-                    seek(&self.reader, (target - back).max(0)).ok()?;
-                    self.last = None;
+            let near = self.last.as_ref().is_some_and(|(_, from, to)| target >= *from && target < to + if exact { 2 * SECOND } else { SECOND / 2 });
+            if !near {
+                // Media Foundation's fragmented-MP4 source reader frequently answers
+                // `SetCurrentPosition` with immediate `ENDOFSTREAM` when the seek lands
+                // inside a fragment without a keyframe (or near the end of the file).
+                // Step progressively further back until a seekable keyframe is found,
+                // falling all the way back to 0 if needed.
+                let mut tried_zero = false;
+                let backs = [0, SECOND, 2 * SECOND, 3 * SECOND, 5 * SECOND, 8 * SECOND, 15 * SECOND, target];
+                for back in backs {
+                    let seek_to = (target - back).max(0);
+                    if seek_to == 0 {
+                        if tried_zero {
+                            continue;
+                        }
+                        tried_zero = true;
+                    }
+                    let _ = self.reader.Flush(video);
+                    if seek(&self.reader, seek_to).is_err() {
+                        continue;
+                    }
+                    let mut found: Option<(IMFSample, i64, i64)> = None;
+                    let mut tries = 0;
+                    while found.as_ref().is_none_or(|(_, _, to)| *to <= target) && tries < 5000 {
+                        tries += 1;
+                        let (mut flags, mut time, mut sample) = (0, 0, None);
+                        if self.reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).is_err() {
+                            break;
+                        }
+                        if let Some(sample) = sample {
+                            let length = sample.GetSampleDuration().unwrap_or(0).max(1);
+                            found = Some((sample, time, time + length));
+                            // During live scrubbing, return the first frame after a seek immediately.
+                            if !exact {
+                                break;
+                            }
+                        } else if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                            break;
+                        }
+                    }
+                    if found.is_some() {
+                        self.last = found;
+                        break;
+                    }
                 }
-                // A stream may answer with nothing now and then; a file that only does that is given up on.
+            } else {
+                // Already near `target`: decode forward without seeking.
                 let mut tries = 0;
                 while self.last.as_ref().is_none_or(|(_, _, to)| *to <= target) && tries < 5000 {
                     tries += 1;
                     let (mut flags, mut time, mut sample) = (0, 0, None);
-                    self.reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).ok()?;
+                    if self.reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).is_err() {
+                        break;
+                    }
                     if let Some(sample) = sample {
                         let length = sample.GetSampleDuration().unwrap_or(0).max(1);
                         self.last = Some((sample, time, time + length));
                     } else if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                         break;
                     }
-                }
-                if self.last.is_some() {
-                    break;
                 }
             }
             let (sample, ..) = self.last.as_ref()?;

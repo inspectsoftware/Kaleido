@@ -1,6 +1,6 @@
 //! What the window shows and what the user has set: plain data. The window draws
 //! it and queues `Action`s; `main` carries those out on the engine.
-use crate::{settings, win};
+use crate::{settings, suite_state::SuiteState, updater::{UpdateInfo, UpdateState}, win};
 use eframe::egui::TextureHandle;
 use kaleido_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, StreamTo, Target, Voice};
 use std::{
@@ -42,6 +42,22 @@ pub enum Action {
     MarkPart(usize, usize),
     /// Work for the thread that reads saved files.
     Ask(Ask),
+    /// Add a Library or local file to Suite's Media bin (without leaving the current tab).
+    AddToSuite(PathBuf),
+    /// Open Windows file dialog to import videos/photos into Suite.
+    ImportSuiteMedia,
+    /// Open Windows folder dialog to pick the Suite export folder.
+    PickExportFolder,
+    /// Start or cancel background Suite timeline export.
+    StartSuiteExport,
+    CancelSuiteExport,
+    /// Export the current Suite preview frame as PNG.
+    SuiteExportFrame,
+    /// Start/stop WASAPI audio playback for Suite preview.
+    SuitePlayAudio,
+    SuiteStopAudio,
+    /// Download and install a newer Kaleido release, then restart cleanly.
+    InstallUpdate(UpdateInfo),
 }
 
 /// What the thread that reads saved files can be asked.
@@ -247,6 +263,8 @@ pub struct State {
     /// What the output window for Discord shows now, taken from it twice a
     /// second: the window itself is out of sight, so this is where it is seen.
     pub on_air: Option<eframe::egui::TextureHandle>,
+    pub suite: SuiteState,
+    pub update: UpdateState,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
     pub changed: bool,
@@ -300,6 +318,8 @@ impl State {
             free: None,
             preview: None,
             on_air: None,
+            suite: SuiteState::new(win::downloads()),
+            update: UpdateState::default(),
             actions: Vec::new(),
             changed: false,
         }

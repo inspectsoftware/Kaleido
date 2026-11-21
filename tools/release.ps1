@@ -1,5 +1,5 @@
 # Makes a release: sets the version, runs the tests, builds, compiles the installer
-# into installers\, starts the built app once to see that it runs, and commits.
+# into %USERPROFILE%\Downloads\, starts the built app once to see that it runs, and commits.
 #
 #   tools\release.ps1 0.9.0 "feat: pause and resume" "What changed, in a sentence or two."
 #   tools\release.ps1 0.9.0 "feat: ..." "..." -Hardware    # also the tests that need this PC's display and GPUs
@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Message,
     [string]$Body = "",
-    [switch]$Hardware
+    [switch]$Hardware,
+    [switch]$Publish
 )
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -35,7 +36,8 @@ if ($Hardware) {
     Step "hardware tests" { cargo test -p kaleido-engine --test hardware -- --ignored --test-threads=1 } | Where-Object { $_ -match '^ok:|test result' }
 }
 Step "release build" { cargo build --release -p kaleido } | Where-Object { $_ -match '^ok:' }
-Step "installer" { & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Q installer\kaleido.iss } | Where-Object { $_ -match '^ok:' }
+$downloads = Join-Path $env:USERPROFILE "Downloads"
+Step "installer" { & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /Q "/O$downloads" installer\kaleido.iss } | Where-Object { $_ -match '^ok:' }
 
 # Run the built app once, hidden, with its own data folder (CLAUDE.md says why),
 # and close it through its tray window.
@@ -53,4 +55,10 @@ $env:KALEIDO_DATA = $null
 git add -A
 git -c core.safecrlf=false commit -q -m $Message -m $Body 2>$null
 "committed " + (git log --oneline -1)
-Get-Item "$root\installers\Kaleido-$Version-setup.exe" | ForEach-Object { "installer: $($_.FullName) ($([Math]::Round($_.Length / 1MB, 1)) MB)" }
+$setup = "$downloads\Kaleido-$Version-setup.exe"
+Get-Item $setup | ForEach-Object { "installer: $($_.FullName) ($([Math]::Round($_.Length / 1MB, 1)) MB)" }
+if ($Publish) {
+    Step "git push" { git push origin main } | Where-Object { $_ -match '^ok:' }
+    $notes = if ($Body) { "$Message`n`n$Body" } else { $Message }
+    Step "github release" { gh release create "v$Version" $setup --title "Kaleido v$Version" --notes $notes } | Where-Object { $_ -match '^ok:' }
+}

@@ -1,4 +1,4 @@
-; Builds installers\Kaleido-<version>-setup.exe from the release build.
+; Builds %USERPROFILE%\Downloads\Kaleido-<version>-setup.exe from the release build.
 ;
 ;   cargo build --release -p kaleido
 ;   "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\kaleido.iss
@@ -25,7 +25,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-OutputDir=..\installers
+OutputDir={#GetEnv('USERPROFILE')}\Downloads
 OutputBaseFilename=Kaleido-{#AppVersion}-setup
 Compression=lzma2
 SolidCompression=yes

@@ -884,10 +884,10 @@ impl Pipeline {
             drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), &self.alerts);
         }
         self.show_stage(stage, shared);
-        // About thirty pictures a second is plenty for the preview, whatever the
-        // frame rate, and only while a window shows it.
+        // Deliver preview frames at the configured capture frame rate while the
+        // Studio window is actively watching (zero readback when hidden or on other tabs).
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_secs(1);
-        if watched && self.tick % (self.fps as u64 / 30).max(1) == 0 {
+        if watched {
             // Collect the picture asked for a tick or two ago, then ask for the
             // next. Waiting for the GPU here would stall the whole loop.
             if let Some((width, height, rgba)) = self.preview_reader.collect(&self.capture.context)? {

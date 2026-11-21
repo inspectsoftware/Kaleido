@@ -357,7 +357,7 @@ impl Drop for Audio {
 
 /// Microsoft's AAC encoder, set up for 48 kHz stereo. It offers 96, 128, 160 and
 /// 192 kb/s; anything else is moved to the nearest of those.
-fn aac_encoder(kilobits: u32) -> Result<(IMFTransform, IMFMediaType, u32)> {
+pub(crate) fn aac_encoder(kilobits: u32) -> Result<(IMFTransform, IMFMediaType, u32)> {
     let bytes_per_second = [12_000u32, 16_000, 20_000, 24_000].into_iter().min_by_key(|b| b.abs_diff(kilobits * 125)).unwrap();
     unsafe {
         let encoder: IMFTransform = CoCreateInstance(&AACMFTEncoder, None, CLSCTX_ALL)?;

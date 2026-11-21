@@ -565,11 +565,16 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
                     wanted(&pick.sources(), &now, |source, skip| find(source, skip, displays))
                 }
             };
-            let tried = refused.as_ref().is_some_and(|(what, when)| Some(what) == want.as_ref() && when.elapsed() < AGAIN);
+            let again = refused.as_ref().is_some_and(|(what, _)| Some(what) == want.as_ref());
+            // Part of a pair on show stays, rather than going black every few
+            // seconds for another try; nothing on show is tried again in a while.
+            let tried = again && (shown.is_some() || refused.as_ref().is_some_and(|(_, when)| when.elapsed() < AGAIN));
             if let Some(want) = want.filter(|_| !tried) {
                 // One swap chain to a window at a time: the old one goes first.
                 drop(shown.take());
-                shown = Shown::open(&want, stage, alerts, tell);
+                // What could not be captured is said once, not at every try.
+                let quiet: &dyn Fn(String) = &|_| {};
+                shown = Shown::open(&want, stage, alerts, if again { quiet } else { tell });
                 let whole = shown.as_ref().is_some_and(|opened| opened.found() == want);
                 refused = (!whole).then(|| (want, Instant::now()));
                 heard_looked = None;
