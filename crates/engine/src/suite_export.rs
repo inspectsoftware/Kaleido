@@ -173,6 +173,11 @@ pub fn mix_timeline_audio_cached(
     if total_secs <= 0.0 {
         return Vec::new();
     }
+    let has_any = timeline.video_clips.iter().any(|v| !v.is_photo && v.audio_linked && !v.muted && v.volume > 1e-4 && v.duration > 0.0)
+        || timeline.audio_clips.iter().any(|a| !a.muted && a.volume > 1e-4 && a.duration > 0.0);
+    if !has_any {
+        return Vec::new();
+    }
     let total_frames = ((total_secs as f64) * RATE as f64).ceil() as usize;
     let mut mix = vec![[0.0f32; 2]; total_frames];
 

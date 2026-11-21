@@ -344,8 +344,22 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
         let total = s.suite.duration();
         if total <= 0.0 {
             s.suite.playing = false;
+            s.suite.playing_audio_fp = None;
             let _ = worker.audio_tx.send(AudioAsk::Pause);
         } else {
+            // If audio properties (volume, mute, fades, clip trims/deletes) changed while playing,
+            // immediately re-mix and switch the live WASAPI stream at the current playhead.
+            let fp = s.suite.project().audio_fingerprint();
+            if s.suite.playing_audio_fp != Some(fp) {
+                s.suite.playing_audio_fp = Some(fp);
+                s.suite.play_gen = s.suite.play_gen.wrapping_add(1).max(1);
+                let _ = worker.audio_tx.send(AudioAsk::Play {
+                    token: s.suite.play_gen,
+                    timeline: s.suite.to_timeline_spec(),
+                    start_secs: s.suite.project().playhead,
+                });
+            }
+
             let mut stop_at_end = false;
             let mut moved = false;
             match worker.audio_clock.state(s.suite.play_gen) {
@@ -388,6 +402,7 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
             if stop_at_end {
                 s.suite.project_mut().playhead = 0.0;
                 s.suite.playing = false;
+                s.suite.playing_audio_fp = None;
                 let _ = worker.audio_tx.send(AudioAsk::Pause);
                 s.suite.mark_dirty();
             } else if moved {
@@ -395,6 +410,7 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
             }
         }
     } else {
+        s.suite.playing_audio_fp = None;
         s.suite.last_tick = s.t;
     }
 

@@ -633,6 +633,39 @@ impl SuiteProject {
         (1920, 1080)
     }
 
+    /// Cheap content fingerprint of all audible clip settings so live playback
+    /// immediately reflects volume, mute, fade, trim, or track changes.
+    pub fn audio_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.duration().to_bits().hash(&mut h);
+        for v in &self.video_clips {
+            if !v.is_photo && v.audio_linked && !v.muted && v.volume > 1e-4 && v.duration > 0.0 {
+                1u8.hash(&mut h);
+                v.path.hash(&mut h);
+                v.timeline_start.to_bits().hash(&mut h);
+                v.source_start.to_bits().hash(&mut h);
+                v.duration.to_bits().hash(&mut h);
+                v.volume.to_bits().hash(&mut h);
+                v.effects.fade_in.to_bits().hash(&mut h);
+                v.effects.fade_out.to_bits().hash(&mut h);
+            }
+        }
+        for a in &self.audio_clips {
+            if !a.muted && a.volume > 1e-4 && a.duration > 0.0 {
+                2u8.hash(&mut h);
+                a.path.hash(&mut h);
+                a.timeline_start.to_bits().hash(&mut h);
+                a.source_start.to_bits().hash(&mut h);
+                a.duration.to_bits().hash(&mut h);
+                a.volume.to_bits().hash(&mut h);
+                a.fade_in.to_bits().hash(&mut h);
+                a.fade_out.to_bits().hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
     pub fn to_timeline_spec(&self) -> TimelineSpec {
         TimelineSpec {
             video_clips: self
@@ -681,6 +714,7 @@ pub struct SuiteState {
     pub active_project: usize,
     pub playing: bool,
     pub play_gen: u64,
+    pub playing_audio_fp: Option<u64>,
     pub last_tick: f64,
     /// Asset ID currently being dragged from the Media bin toward the Timeline.
     pub dragging_asset: Option<u64>,
@@ -712,6 +746,7 @@ impl SuiteState {
             active_project: 0,
             playing: false,
             play_gen: 0,
+            playing_audio_fp: None,
             last_tick: 0.0,
             dragging_asset: None,
             library_picker_open: false,
@@ -947,5 +982,20 @@ mod tests {
         assert!(s.close_project(1));
         assert_eq!(s.projects.len(), 1);
         assert!(!s.close_project(0));
+    }
+
+    #[test]
+    fn audio_fingerprint_tracks_volume_and_mute() {
+        let mut s = SuiteState::new(PathBuf::from("C:/Downloads"));
+        let a = s.add_media(PathBuf::from("clip.mp4"), Some(8.0), (1920, 1080), 60.0, true);
+        s.add_asset_to_timeline(a, Some(0.0));
+        let fp_default = s.project().audio_fingerprint();
+        s.project_mut().video_clips[0].volume = 0.5;
+        let fp_half = s.project().audio_fingerprint();
+        assert_ne!(fp_default, fp_half);
+        s.project_mut().video_clips[0].muted = true;
+        let fp_muted = s.project().audio_fingerprint();
+        assert_ne!(fp_half, fp_muted);
+        assert_ne!(fp_default, fp_muted);
     }
 }

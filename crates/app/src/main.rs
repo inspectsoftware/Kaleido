@@ -387,6 +387,7 @@ impl App {
                     let _ = self.suite.tx.send(suite::SuiteAsk::ExportFrame { timeline, at_secs: state.suite.project().playhead, width: w, height: h, output: out, jpeg: false });
                 }
                 Action::SuitePlayAudio => {
+                    state.suite.playing_audio_fp = Some(state.suite.project().audio_fingerprint());
                     let timeline = state.suite.to_timeline_spec();
                     let _ = self.suite.audio_tx.send(suite::AudioAsk::Play {
                         token: state.suite.play_gen,
@@ -395,6 +396,7 @@ impl App {
                     });
                 }
                 Action::SuiteStopAudio => {
+                    state.suite.playing_audio_fp = None;
                     let _ = self.suite.audio_tx.send(suite::AudioAsk::Pause);
                 }
             }
