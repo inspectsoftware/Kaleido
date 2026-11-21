@@ -567,7 +567,7 @@ impl App {
         let wait = if self.state.side == 0 {
             let fps = self.state.snap.fps.clamp(30, 240) as u64;
             Duration::from_micros(1_000_000 / fps)
-        } else if self.state.side == 1 && self.state.suite.playing {
+        } else if self.state.side == 3 && self.state.suite.playing {
             Duration::from_millis(16)
         } else {
             Duration::from_millis(33)

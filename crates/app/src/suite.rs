@@ -1577,7 +1577,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             let vid_exp = s.suite.project().export.video_expanded;
             ui.painter().rect_filled(chk, 3.0, if inc_vid { LIT } else { SUNK });
             if inc_vid {
-                ui.painter().text(chk.center(), Align2::CENTER_CENTER, ico::CHECK, icon(11.0), TEXT);
+                ui.painter().text(chk.center(), Align2::CENTER_CENTER, ico::CHECK, icon(11.0), BG);
             }
             if chk_resp.clicked() {
                 s.suite.project_mut().export.include_video = !inc_vid;
@@ -1687,7 +1687,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
         // Footer: optional error message, progress bar or estimated size + Cancel / Export buttons.
         if let Some(err) = &s.suite.export_error {
             let err_r = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 64.0), pos2(inner.right(), inner.bottom() - 42.0));
-            ui.painter().text(err_r.left_center(), Align2::LEFT_CENTER, elide(ui, err, f(12.0), err_r.width()), f(12.0), LIT);
+            ui.painter().text(err_r.left_center(), Align2::LEFT_CENTER, elide(ui, err, f(12.0), err_r.width()), f(12.0), ACCENT);
         }
         let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 36.0), inner.max);
         ui.painter().hline(inner.x_range(), foot.top() - 6.0, Stroke::new(1.0, LINE));
