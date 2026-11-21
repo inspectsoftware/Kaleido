@@ -35,6 +35,8 @@ pub struct UpdateInfo {
     pub commit_sha: Option<String>,
     pub notes: String,
     pub download_url: Option<String>,
+    /// GitHub API asset URL (`.../releases/assets/<id>`) used for authenticated downloads on private repos.
+    pub api_asset_url: Option<String>,
     pub page_url: String,
 }
 
@@ -201,7 +203,7 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             // Subtle dark backdrop so the centered gray prompt stands out cleanly.
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(150));
 
-            let modal_size = vec2(450.0f32.min(full.width() - 32.0), 270.0f32.min(full.height() - 32.0));
+            let modal_size = vec2(480.0f32.min(full.width() - 32.0), 330.0f32.min(full.height() - 32.0));
             let modal = Rect::from_center_size(full.center(), modal_size);
             let gray_bg = Color32::from_rgb(56, 56, 60);
             let well_bg = Color32::from_rgb(42, 42, 46);
@@ -231,9 +233,19 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             let cur_label = format!("Installed: v{CURRENT_VERSION} ({CURRENT_SHA}) · Do you want to install this update now?");
             ui.painter().text(pos2(inner.left(), sub_y + 20.0), Align2::LEFT_CENTER, &cur_label, f(12.0), DIM);
 
-            // Release notes / commit summary box.
+            // Changelog header + scrollable box.
+            let cl_label_y = sub_y + 42.0;
+            let cl_title = if s.update.error.is_some() {
+                "Error"
+            } else if busy {
+                "Progress"
+            } else {
+                "What's New"
+            };
+            ui.painter().text(pos2(inner.left(), cl_label_y), Align2::LEFT_CENTER, cl_title, sb(12.0), DIM);
+
             let foot_h = 36.0;
-            let notes_r = Rect::from_min_max(pos2(inner.left(), sub_y + 36.0), pos2(inner.right(), inner.bottom() - foot_h - 14.0));
+            let notes_r = Rect::from_min_max(pos2(inner.left(), cl_label_y + 12.0), pos2(inner.right(), inner.bottom() - foot_h - 14.0));
             ui.painter().rect_filled(notes_r, 6.0, well_bg);
             ui.painter().rect_stroke(notes_r, 6.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
 
@@ -291,29 +303,74 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
         });
 }
 
+/// Resolves an optional GitHub token for private repositories (env var or `gh auth token`).
+fn github_token() -> Option<String> {
+    for var in ["KALEIDO_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(tok) = std::env::var(var) {
+            let t = tok.trim();
+            if !t.is_empty() {
+                return Some(t.to_owned());
+            }
+        }
+    }
+    Command::new("gh")
+        .args(["auth", "token"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
 /// Checks GitHub Releases and `main` branch (`Cargo.toml` + latest commit + `installers/`)
 /// for a newer version or commit than the running build.
 fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     let cur_ver = parse_semver(CURRENT_VERSION).unwrap_or((0, 0, 0));
+    let mut token: Option<String> = None;
+
+    // Helper: try unauthenticated first (public repo), then fall back to local GitHub token (private repo).
+    let mut gh_get = |url: &str| -> Result<String, String> {
+        match http_get_text(url, token.as_deref()) {
+            Ok(body) => Ok(body),
+            Err(err) if token.is_none() && (err.contains("404") || err.contains("401") || err.contains("403")) => {
+                if let Some(tok) = github_token() {
+                    token = Some(tok);
+                    http_get_text(url, token.as_deref())
+                } else {
+                    Err(err)
+                }
+            }
+            Err(err) => Err(err),
+        }
+    };
 
     // 1. Check latest GitHub Release (if any exists).
-    let release = http_get_text(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
+    let release = gh_get(&format!("https://api.github.com/repos/{REPO}/releases/latest"))
         .ok()
         .and_then(|json| parse_release_json(&json));
 
-    if let Some(rel) = &release {
+    if let Some(mut rel) = release.clone() {
         if parse_semver(&rel.version).is_some_and(|v| v > cur_ver) {
-            return Ok(Some(rel.clone()));
+            if let Some(cl) = fetch_commit_changelog(token.as_deref()) {
+                rel.notes = if rel.notes.trim().is_empty() {
+                    cl
+                } else {
+                    format!("{}\n\nRecent changes:\n{cl}", rel.notes.trim())
+                };
+            }
+            return Ok(Some(rel));
         }
     }
 
     // 2. Check `Cargo.toml` version and latest commit on `main`.
-    let cargo_toml = http_get_text(&format!("https://raw.githubusercontent.com/{REPO}/main/Cargo.toml"))
+    let cargo_toml = gh_get(&format!("https://raw.githubusercontent.com/{REPO}/main/Cargo.toml"))
         .map_err(|e| format!("Could not reach GitHub: {e}"))?;
     let main_ver_str = parse_cargo_version(&cargo_toml).unwrap_or_else(|| CURRENT_VERSION.to_owned());
     let main_ver = parse_semver(&main_ver_str).unwrap_or(cur_ver);
 
-    let commit_json = http_get_text(&format!("https://api.github.com/repos/{REPO}/commits/main")).ok();
+    let commit_json = gh_get(&format!("https://api.github.com/repos/{REPO}/commits/main")).ok();
     let commit_sha = commit_json.as_deref().and_then(|j| json_string_field(j, "sha")).map(|s| s.chars().take(7).collect::<String>());
     let commit_msg = commit_json.as_deref().and_then(|j| json_string_field(j, "message")).unwrap_or_default();
     let commit_url = commit_json
@@ -331,13 +388,15 @@ fn check_for_update() -> Result<Option<UpdateInfo>, String> {
     }
 
     // Try to find a downloadable setup .exe from the latest release or `installers/` folder on `main`.
-    let download_url = release
-        .as_ref()
-        .filter(|r| parse_semver(&r.version) == Some(main_ver))
+    let matching_rel = release.as_ref().filter(|r| parse_semver(&r.version) == Some(main_ver));
+    let download_url = matching_rel
         .and_then(|r| r.download_url.clone())
-        .or_else(|| find_repo_installer_url(&main_ver_str));
+        .or_else(|| find_repo_installer_url(&main_ver_str, token.as_deref()));
+    let api_asset_url = matching_rel.and_then(|r| r.api_asset_url.clone());
 
-    let notes = if !commit_msg.is_empty() {
+    let notes = if let Some(cl) = fetch_commit_changelog(token.as_deref()) {
+        cl
+    } else if !commit_msg.is_empty() {
         commit_msg.replace("\\n", "\n")
     } else {
         release.map(|r| r.notes).unwrap_or_default()
@@ -348,13 +407,33 @@ fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         commit_sha,
         notes,
         download_url,
+        api_asset_url,
         page_url: commit_url,
     }))
 }
 
+/// Fetches a bullet-list changelog of commits pushed to `main` since `CURRENT_SHA`.
+fn fetch_commit_changelog(token: Option<&str>) -> Option<String> {
+    if CURRENT_SHA == "unknown" || CURRENT_SHA.is_empty() {
+        return None;
+    }
+    let json = http_get_text(&format!("https://api.github.com/repos/{REPO}/compare/{CURRENT_SHA}...main"), token).ok()?;
+    let mut lines = Vec::new();
+    for msg in json_all_string_fields(&json, "message") {
+        let first = msg.lines().next().unwrap_or("").trim();
+        if !first.is_empty() && !first.starts_with("Merge ") {
+            let bullet = format!("• {first}");
+            if !lines.contains(&bullet) {
+                lines.push(bullet);
+            }
+        }
+    }
+    if lines.is_empty() { None } else { Some(lines.join("\n")) }
+}
+
 /// Searches `installers/` on `main` for `Kaleido-<version>-setup.exe` (or the latest `*setup.exe`).
-fn find_repo_installer_url(wanted_ver: &str) -> Option<String> {
-    let json = http_get_text(&format!("https://api.github.com/repos/{REPO}/contents/installers")).ok()?;
+fn find_repo_installer_url(wanted_ver: &str, token: Option<&str>) -> Option<String> {
+    let json = http_get_text(&format!("https://api.github.com/repos/{REPO}/contents/installers"), token).ok()?;
     let target_name = format!("Kaleido-{wanted_ver}-setup.exe");
     let mut best: Option<((u32, u32, u32), String)> = None;
     for url in json_all_string_fields(&json, "download_url") {
@@ -377,13 +456,18 @@ fn find_repo_installer_url(wanted_ver: &str) -> Option<String> {
 /// Downloads the setup executable, verifies it, and spawns a hidden detached helper
 /// that waits for this Kaleido process to exit, runs the installer silently, and relaunches Kaleido.
 fn download_and_stage(info: &UpdateInfo, on_progress: impl Fn(f32)) -> Result<(), String> {
-    let url = info.download_url.as_deref().ok_or_else(|| "No installer executable is attached to this release yet.".to_owned())?;
+    let url = info
+        .download_url
+        .as_deref()
+        .or(info.api_asset_url.as_deref())
+        .ok_or_else(|| "No installer executable is attached to this release yet.".to_owned())?;
+    let _ = url;
     let dir = std::env::temp_dir().join("kaleido-update");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create temp update folder: {e}"))?;
     let installer = dir.join(format!("Kaleido-{}-setup.exe", info.version));
     let _ = std::fs::remove_file(&installer);
 
-    http_download_file(url, &installer, on_progress)?;
+    http_download_installer(info, &installer, on_progress)?;
 
     // Sanity check: must be a real PE executable (> 200 KB and starts with "MZ").
     let meta = std::fs::metadata(&installer).map_err(|e| format!("Downloaded installer missing: {e}"))?;
@@ -462,10 +546,31 @@ fn ps_escape(p: &Path) -> String {
     p.to_string_lossy().replace('\'', "''")
 }
 
+/// Downloads the installer, trying public URL first and falling back to authenticated
+/// private-repo download (resolving GitHub's signed asset redirect cleanly).
+fn http_download_installer(info: &UpdateInfo, dest: &Path, on_progress: impl Fn(f32)) -> Result<(), String> {
+    if let Some(url) = &info.download_url {
+        match http_download_file(url, dest, None, &on_progress) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.contains("404") || err.contains("401") || err.contains("403") => {}
+            Err(err) => return Err(err),
+        }
+    }
+    let tok = github_token().ok_or_else(|| "Repository is private and no GitHub authentication was found.".to_owned())?;
+    if let Some(api_url) = &info.api_asset_url {
+        let signed = http_resolve_redirect(api_url, &tok, "application/octet-stream")?;
+        return http_download_file(&signed, dest, None, &on_progress);
+    }
+    if let Some(url) = &info.download_url {
+        return http_download_file(url, dest, Some(&tok), &on_progress);
+    }
+    Err("No downloadable installer found.".to_owned())
+}
+
 /// Performs an HTTPS GET request via native WinHTTP and returns the UTF-8 response body.
-fn http_get_text(url: &str) -> Result<String, String> {
+fn http_get_text(url: &str, token: Option<&str>) -> Result<String, String> {
     let mut bytes = Vec::new();
-    http_get(url, |chunk, _| {
+    http_get(url, token, "application/vnd.github+json", |chunk, _| {
         bytes.extend_from_slice(chunk);
         Ok(())
     })?;
@@ -473,10 +578,10 @@ fn http_get_text(url: &str) -> Result<String, String> {
 }
 
 /// Streams an HTTPS GET download to `dest` via WinHTTP, reporting `0.0..=1.0` progress.
-fn http_download_file(url: &str, dest: &Path, on_progress: impl Fn(f32)) -> Result<(), String> {
+fn http_download_file(url: &str, dest: &Path, token: Option<&str>, on_progress: &impl Fn(f32)) -> Result<(), String> {
     let mut file = File::create(dest).map_err(|e| format!("Could not create file: {e}"))?;
     let mut received = 0u64;
-    http_get(url, |chunk, total| {
+    http_get(url, token, "application/octet-stream", |chunk, total| {
         file.write_all(chunk).map_err(|e| format!("Write failed: {e}"))?;
         received += chunk.len() as u64;
         if let Some(total) = total.filter(|&t| t > 0) {
@@ -489,11 +594,63 @@ fn http_download_file(url: &str, dest: &Path, on_progress: impl Fn(f32)) -> Resu
     Ok(())
 }
 
-fn http_get(url: &str, mut on_chunk: impl FnMut(&[u8], Option<u64>) -> Result<(), String>) -> Result<(), String> {
+/// Performs an authenticated request with redirects disabled to capture the `Location`
+/// signed blob URL (GitHub's storage rejects requests that forward `Authorization`).
+fn http_resolve_redirect(url: &str, token: &str, accept: &str) -> Result<String, String> {
+    unsafe {
+        let (host, path, port, secure) = crack_url(url)?;
+        let session = WinHttpOpen(w!("Kaleido-Updater/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        if session.is_null() {
+            return Err("WinHttpOpen failed".to_owned());
+        }
+        let result = (|| {
+            let connect = WinHttpConnect(session, &host, port, 0);
+            if connect.is_null() {
+                return Err("Could not connect to GitHub".to_owned());
+            }
+            let res = (|| {
+                let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+                let req = WinHttpOpenRequest(connect, w!("GET"), &path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags);
+                if req.is_null() {
+                    return Err("WinHttpOpenRequest failed".to_owned());
+                }
+                let inner = (|| {
+                    let disable = WINHTTP_DISABLE_REDIRECTS;
+                    let _ = WinHttpSetOption(Some(req), WINHTTP_OPTION_DISABLE_FEATURE, Some(&disable.to_ne_bytes()));
+                    let hdrs: Vec<u16> = format!("Accept: {accept}\r\nAuthorization: Bearer {token}\r\n").encode_utf16().collect();
+                    let _ = WinHttpAddRequestHeaders(req, &hdrs, WINHTTP_ADDREQ_FLAG_ADD);
+                    WinHttpSendRequest(req, None, None, 0, 0, 0).map_err(|e| format!("Request failed: {}", e.message()))?;
+                    WinHttpReceiveResponse(req, std::ptr::null_mut()).map_err(|e| format!("No response: {}", e.message()))?;
+                    let mut loc_buf = vec![0u16; 4096];
+                    let mut loc_bytes = (loc_buf.len() * 2) as u32;
+                    WinHttpQueryHeaders(
+                        req,
+                        WINHTTP_QUERY_LOCATION,
+                        PCWSTR::null(),
+                        Some(loc_buf.as_mut_ptr() as *mut _),
+                        &mut loc_bytes,
+                        std::ptr::null_mut(),
+                    )
+                    .map_err(|e| format!("No redirect Location header: {}", e.message()))?;
+                    let len = (loc_bytes as usize / 2).min(loc_buf.len());
+                    Ok(String::from_utf16_lossy(&loc_buf[..len]))
+                })();
+                let _ = WinHttpCloseHandle(req);
+                inner
+            })();
+            let _ = WinHttpCloseHandle(connect);
+            res
+        })();
+        let _ = WinHttpCloseHandle(session);
+        result
+    }
+}
+
+unsafe fn crack_url(url: &str) -> Result<(HSTRING, HSTRING, u16, bool), String> {
     unsafe {
         let wide_url: Vec<u16> = url.encode_utf16().chain(Some(0)).collect();
         let mut host_buf = vec![0u16; 256];
-        let mut path_buf = vec![0u16; 2048];
+        let mut path_buf = vec![0u16; 4096];
         let mut comps = URL_COMPONENTS {
             dwStructSize: size_of::<URL_COMPONENTS>() as u32,
             lpszHostName: PWSTR(host_buf.as_mut_ptr()),
@@ -507,6 +664,13 @@ fn http_get(url: &str, mut on_chunk: impl FnMut(&[u8], Option<u64>) -> Result<()
         let path = HSTRING::from_wide(&path_buf[..comps.dwUrlPathLength as usize]);
         let port = comps.nPort;
         let secure = comps.nScheme == WINHTTP_INTERNET_SCHEME(2); // INTERNET_SCHEME_HTTPS
+        Ok((host, path, port, secure))
+    }
+}
+
+fn http_get(url: &str, token: Option<&str>, accept: &str, mut on_chunk: impl FnMut(&[u8], Option<u64>) -> Result<(), String>) -> Result<(), String> {
+    unsafe {
+        let (host, path, port, secure) = crack_url(url)?;
 
         let session = WinHttpOpen(w!("Kaleido-Updater/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
         if session.is_null() {
@@ -526,7 +690,11 @@ fn http_get(url: &str, mut on_chunk: impl FnMut(&[u8], Option<u64>) -> Result<()
                     return Err("WinHttpOpenRequest failed".to_owned());
                 }
                 let inner = (|| {
-                    let headers: Vec<u16> = "Accept: application/vnd.github+json\r\n".encode_utf16().collect();
+                    let mut hdr_str = format!("Accept: {accept}\r\n");
+                    if let Some(tok) = token {
+                        hdr_str.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+                    }
+                    let headers: Vec<u16> = hdr_str.encode_utf16().collect();
                     let _ = WinHttpAddRequestHeaders(req, &headers, WINHTTP_ADDREQ_FLAG_ADD);
                     WinHttpSendRequest(req, None, None, 0, 0, 0).map_err(|e| format!("Request failed: {}", e.message()))?;
                     WinHttpReceiveResponse(req, std::ptr::null_mut()).map_err(|e| format!("No response: {}", e.message()))?;
@@ -635,7 +803,11 @@ pub fn parse_release_json(json: &str) -> Option<UpdateInfo> {
         .find(|u| u.to_ascii_lowercase().ends_with("setup.exe"))
         .or_else(|| urls.iter().find(|u| u.to_ascii_lowercase().ends_with(".exe")))
         .cloned();
-    Some(UpdateInfo { version, commit_sha: None, notes, download_url, page_url })
+    // Extract the matching GitHub API asset URL (`.../releases/assets/<id>`) for private-repo downloads.
+    let api_asset_url = json_all_string_fields(json, "url")
+        .into_iter()
+        .find(|u| u.contains("/releases/assets/"));
+    Some(UpdateInfo { version, commit_sha: None, notes, download_url, api_asset_url, page_url })
 }
 
 /// Minimal JSON string-field extractor (handles escaped quotes/backslashes).
