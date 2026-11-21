@@ -25,6 +25,7 @@ mod studio;
 mod suite;
 mod suite_state;
 mod switcher;
+mod updater;
 mod win;
 
 use state::{Action, State};
@@ -37,6 +38,7 @@ fn draw(root: &mut Ui, state: &mut State) {
     ui.painter().rect_filled(full, 0.0, kit::BG);
     state.t = ui.input(|i| i.time);
     studio::show(ui, state);
+    updater::show_modal(ui, full, state);
 
     // What the last action did. Bad news stays longer.
     let Some((text, since, bad)) = &state.toast else { return };
@@ -60,6 +62,8 @@ struct App {
     reader: library::Reader,
     /// Decodes preview frames, plays audio, and runs offline exports for Suite.
     suite: suite::SuiteWorker,
+    /// Background auto-updater checking GitHub releases and commits.
+    updater: updater::UpdateWorker,
     /// The preview picture now on screen.
     shown: u64,
     /// When the display list and the output folder were last looked at.
@@ -109,11 +113,12 @@ impl App {
         *shared.switch_keys.lock().unwrap() = state.switch_text();
         *shared.stage_pairs.lock().unwrap() = state.pairs.clone();
         *shared.folder.lock().unwrap() = state.folder.clone();
-        let (wake, woken, wake_suite) = (ctx.clone(), ctx.clone(), ctx.clone());
+        let (wake, woken, wake_suite, wake_upd) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let suite = suite::worker(move || wake_suite.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        let updater = updater::start(move || wake_upd.request_repaint());
+        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, updater, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -234,6 +239,12 @@ impl App {
         }
         library::take(&self.reader, state, ui.ctx());
         suite::take(&mut self.suite, state, ui.ctx());
+        if updater::take(&self.updater, state) {
+            self.quitting = true;
+            self.shut_down();
+            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
 
         for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
             match event {
@@ -398,6 +409,9 @@ impl App {
                 Action::SuiteStopAudio => {
                     state.suite.playing_audio_fp = None;
                     let _ = self.suite.audio_tx.send(suite::AudioAsk::Pause);
+                }
+                Action::InstallUpdate(info) => {
+                    let _ = self.updater.tx.send(updater::UpdateAsk::Install(info));
                 }
             }
         }

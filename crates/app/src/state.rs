@@ -1,6 +1,6 @@
 //! What the window shows and what the user has set: plain data. The window draws
 //! it and queues `Action`s; `main` carries those out on the engine.
-use crate::{settings, suite_state::SuiteState, win};
+use crate::{settings, suite_state::SuiteState, updater::{UpdateInfo, UpdateState}, win};
 use eframe::egui::TextureHandle;
 use kaleido_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, StreamTo, Target, Voice};
 use std::{
@@ -53,6 +53,8 @@ pub enum Action {
     /// Start/stop WASAPI audio playback for Suite preview.
     SuitePlayAudio,
     SuiteStopAudio,
+    /// Download and install a newer Kaleido release, then restart cleanly.
+    InstallUpdate(UpdateInfo),
 }
 
 /// What the thread that reads saved files can be asked.
@@ -236,6 +238,7 @@ pub struct State {
     pub free: Option<u64>,
     pub preview: Option<eframe::egui::TextureHandle>,
     pub suite: SuiteState,
+    pub update: UpdateState,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
     pub changed: bool,
@@ -283,6 +286,7 @@ impl State {
             free: None,
             preview: None,
             suite: SuiteState::new(win::downloads()),
+            update: UpdateState::default(),
             actions: Vec::new(),
             changed: false,
         }

@@ -9,7 +9,8 @@ param(
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][string]$Message,
     [string]$Body = "",
-    [switch]$Hardware
+    [switch]$Hardware,
+    [switch]$Publish
 )
 $root = Split-Path $PSScriptRoot
 Set-Location $root
@@ -54,4 +55,10 @@ $env:KALEIDO_DATA = $null
 git add -A
 git -c core.safecrlf=false commit -q -m $Message -m $Body 2>$null
 "committed " + (git log --oneline -1)
-Get-Item "$downloads\Kaleido-$Version-setup.exe" | ForEach-Object { "installer: $($_.FullName) ($([Math]::Round($_.Length / 1MB, 1)) MB)" }
+$setup = "$downloads\Kaleido-$Version-setup.exe"
+Get-Item $setup | ForEach-Object { "installer: $($_.FullName) ($([Math]::Round($_.Length / 1MB, 1)) MB)" }
+if ($Publish) {
+    Step "git push" { git push origin main } | Where-Object { $_ -match '^ok:' }
+    $notes = if ($Body) { "$Message`n`n$Body" } else { $Message }
+    Step "github release" { gh release create "v$Version" $setup --title "Kaleido v$Version" --notes $notes } | Where-Object { $_ -match '^ok:' }
+}
