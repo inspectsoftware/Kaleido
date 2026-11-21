@@ -475,7 +475,7 @@ fn main() -> eframe::Result {
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon).with_visible(!hidden);
-    eframe::run_native("Kaleido", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
+    eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
 #[cfg(test)]

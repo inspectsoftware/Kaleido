@@ -146,7 +146,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // The exe's own icon is resource 1.
         let icon = LoadIconW(Some(instance.into()), PCWSTR(1 as _)).or_else(|_| LoadIconW(None, IDI_APPLICATION)).unwrap_or_default();
         let mut tray = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: window, uID: 1, uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP, uCallbackMessage: TRAY, hIcon: icon, ..Default::default() };
-        for (slot, unit) in tray.szTip.iter_mut().zip("Kaleido".encode_utf16()) {
+        for (slot, unit) in tray.szTip.iter_mut().zip(concat!("Kaleido v", env!("CARGO_PKG_VERSION")).encode_utf16()) {
             *slot = unit;
         }
         let _ = Shell_NotifyIconW(NIM_ADD, &tray);
