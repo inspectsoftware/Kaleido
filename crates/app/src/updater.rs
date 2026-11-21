@@ -379,11 +379,7 @@ fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         .unwrap_or_else(|| format!("{REPO_URL}/commits/main"));
 
     let newer_version = main_ver > cur_ver;
-    let newer_commit = main_ver == cur_ver
-        && CURRENT_SHA != "unknown"
-        && commit_sha.as_deref().is_some_and(|sha| !sha.is_empty() && !sha.eq_ignore_ascii_case(CURRENT_SHA));
-
-    if !newer_version && !newer_commit {
+    if !newer_version {
         return Ok(None);
     }
 
