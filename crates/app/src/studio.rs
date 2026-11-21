@@ -31,9 +31,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
 }
 
 fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
-    // Extra spacing on top of Row's default GAP (3px) for clean, readable top-bar buttons.
-    const BTN_EXTRA: f32 = 5.0; // 8px total between buttons
-    const GROUP_EXTRA: f32 = 13.0; // 16px total between view tabs and capture actions
+    // Uniform 8px gap between every adjacent item in the top bar (Row adds GAP = 3px).
+    const EXTRA: f32 = 5.0;
     let mut row = Row(r);
     let rec = match (s.snap.recording, s.countdown) {
         (Some(time), _) => format!("Stop {}", mmss(time.as_secs() as u32)),
@@ -43,7 +42,7 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     if button(ui, row.right(button_w(ui, ico::DOT, &rec, false)), "record", ico::DOT, &rec, false, Kind::Plain).clicked() {
         s.actions.push(Action::Record);
     }
-    row.0.max.x -= BTN_EXTRA;
+    row.0.max.x -= EXTRA;
     // Going live is offered once there is a stream key (the Stream page).
     if s.snap.streaming.is_some() || s.stream_to().is_some() {
         let live = match s.snap.streaming {
@@ -54,7 +53,7 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
         if button(ui, row.right(button_w(ui, glyph, &live, false)), "live", glyph, &live, false, Kind::Plain).clicked() {
             s.actions.push(Action::Stream);
         }
-        row.0.max.x -= BTN_EXTRA;
+        row.0.max.x -= EXTRA;
     }
     if s.snap.recording.is_some() {
         let glyph = if s.snap.paused { ico::PLAY } else { ico::PAUSE };
@@ -64,21 +63,22 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
         if icon_button(ui, pause, "pause", glyph).on_hover_text(hint).clicked() {
             s.actions.push(Action::Pause);
         }
-        row.0.max.x -= BTN_EXTRA;
+        row.0.max.x -= EXTRA;
     }
     let clip = format!("Clip {}", mmss(s.clip().as_secs() as u32));
     if button(ui, row.right(button_w(ui, ico::HISTORY, &clip, false)), "clip", ico::HISTORY, &clip, false, Kind::Plain).clicked() {
         s.actions.push(Action::Clip);
     }
-    row.0.max.x -= BTN_EXTRA;
+    row.0.max.x -= EXTRA;
     if button(ui, row.right(button_w(ui, ico::CAMERA, "Screenshot", false)), "shot", ico::CAMERA, "Screenshot", false, Kind::Plain).clicked() {
         s.actions.push(Action::Screenshot { window: false });
     }
-    row.0.max.x -= GROUP_EXTRA;
+    row.0.max.x -= EXTRA;
     let views = ["Studio", "Suite", "Library"];
     if let Some(i) = segmented(ui, row.right(seg_w(ui, &views)), "side", &views, s.side) {
         s.side = i;
     }
+    row.0.max.x -= EXTRA;
 
     // What is captured: a display, or one window.
     let width = 250.0;
@@ -133,7 +133,7 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
         return;
     }
     // The chips are the first thing to go when the window gets narrow.
-    row.0.min.x += 6.0;
+    row.0.min.x += EXTRA;
     let input = format!("{}×{} · {} Hz", s.snap.input.0, s.snap.input.1, s.snap.refresh);
     let output = format!("Output {}×{} · {} fps", s.snap.output.0, s.snap.output.1, s.snap.fps);
     // Said because it would otherwise look like Kaleido's doing.
@@ -159,7 +159,7 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
         let w = chip_w(ui, &text);
         if w <= row.0.width() {
             chip(ui, row.left(w), &text, colour, PANEL);
-            row.0.min.x += 3.0;
+            row.0.min.x += EXTRA;
         }
     }
 }
