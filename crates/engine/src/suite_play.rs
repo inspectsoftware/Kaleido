@@ -6,7 +6,7 @@ use crate::audio::RATE;
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
 };
@@ -33,12 +33,18 @@ pub enum AudioClockState {
     NoAudio,
 }
 
-/// Lock-free master clock shared between the WASAPI playback thread and the Suite UI.
+#[derive(Default)]
+struct ClockInner {
+    token: u64,
+    mode: u32,
+    heard_frame: u64,
+}
+
+/// Monotonic master clock shared between the WASAPI playback thread and the Suite UI.
+/// Updates from older playback tokens can never overwrite a newer token's state.
 #[derive(Default)]
 pub struct AudioClock {
-    token: AtomicU64,
-    mode: AtomicU32,
-    heard_frame: AtomicU64,
+    inner: Mutex<ClockInner>,
 }
 
 impl AudioClock {
@@ -47,11 +53,14 @@ impl AudioClock {
     }
 
     pub fn state(&self, expected_token: u64) -> AudioClockState {
-        if self.token.load(Ordering::Acquire) != expected_token {
+        let Ok(inner) = self.inner.lock() else {
+            return AudioClockState::NoAudio;
+        };
+        if inner.token != expected_token {
             return AudioClockState::Pending;
         }
-        match self.mode.load(Ordering::Acquire) {
-            MODE_PLAYING => AudioClockState::Playing(self.heard_frame.load(Ordering::Relaxed) as f32 / RATE as f32),
+        match inner.mode {
+            MODE_PLAYING => AudioClockState::Playing(inner.heard_frame as f32 / RATE as f32),
             MODE_FINISHED => AudioClockState::Finished,
             MODE_NO_AUDIO => AudioClockState::NoAudio,
             _ => AudioClockState::Pending,
@@ -59,23 +68,37 @@ impl AudioClock {
     }
 
     pub fn set_playing(&self, token: u64, heard_frame: u64) {
-        self.heard_frame.store(heard_frame, Ordering::Relaxed);
-        self.mode.store(MODE_PLAYING, Ordering::Release);
-        self.token.store(token, Ordering::Release);
+        if let Ok(mut inner) = self.inner.lock() {
+            if token >= inner.token {
+                inner.token = token;
+                inner.mode = MODE_PLAYING;
+                inner.heard_frame = heard_frame;
+            }
+        }
     }
 
     pub fn set_finished(&self, token: u64) {
-        self.mode.store(MODE_FINISHED, Ordering::Release);
-        self.token.store(token, Ordering::Release);
+        if let Ok(mut inner) = self.inner.lock() {
+            if token >= inner.token {
+                inner.token = token;
+                inner.mode = MODE_FINISHED;
+            }
+        }
     }
 
     pub fn set_no_audio(&self, token: u64) {
-        self.mode.store(MODE_NO_AUDIO, Ordering::Release);
-        self.token.store(token, Ordering::Release);
+        if let Ok(mut inner) = self.inner.lock() {
+            if token >= inner.token {
+                inner.token = token;
+                inner.mode = MODE_NO_AUDIO;
+            }
+        }
     }
 
     pub fn clear(&self) {
-        self.mode.store(MODE_IDLE, Ordering::Release);
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.mode = MODE_IDLE;
+        }
     }
 }
 
@@ -125,6 +148,11 @@ impl AudioPlayer {
     /// Immediately silences playback without tearing down the WASAPI stream.
     pub fn pause(&self) {
         self.clock.clear();
+        self.silence();
+    }
+
+    /// Silences the WASAPI stream without clearing `clock` (used when switching to silent/muted playback).
+    pub fn silence(&self) {
         if let Ok(mut guard) = self.pending.lock() {
             *guard = Some(None);
         }
@@ -250,10 +278,7 @@ fn run_playback(
                             start_frame: play.start_frame,
                             pos: play.start_frame as f64,
                         },
-                        None => {
-                            clock.clear();
-                            StreamState::Paused
-                        }
+                        None => StreamState::Paused,
                     };
                 }
             }
@@ -309,6 +334,9 @@ mod tests {
         // A newer generation sees Pending until the audio thread catches up.
         assert_eq!(clock.state(2), AudioClockState::Pending);
         clock.set_no_audio(2);
+        assert_eq!(clock.state(2), AudioClockState::NoAudio);
+        // Stale tick from token 1 must never overwrite token 2's NoAudio state.
+        clock.set_playing(1, RATE as u64 * 3);
         assert_eq!(clock.state(2), AudioClockState::NoAudio);
         clock.set_finished(2);
         assert_eq!(clock.state(2), AudioClockState::Finished);

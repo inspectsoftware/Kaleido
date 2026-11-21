@@ -135,7 +135,7 @@ pub fn worker(wake: impl Fn() + Send + Sync + 'static) -> SuiteWorker {
                                     }
                                 } else {
                                     if let Some(player) = &audio_player {
-                                        player.pause();
+                                        player.silence();
                                     }
                                     clock.set_no_audio(token);
                                 }
