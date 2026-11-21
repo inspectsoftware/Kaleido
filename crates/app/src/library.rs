@@ -368,6 +368,15 @@ fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
             s.favor(&item.path);
         }
     }
+    if over {
+        let add = Rect::from_min_size(pos2(pic.right() - 61.0, pic.top() + 5.0), vec2(26.0, 26.0));
+        let hit = ui.interact(add, ui.scope_id().with(("suite-add", i)), Sense::click());
+        p.rect_filled(add, 3.0, Color32::from_black_alpha(190));
+        p.text(add.center(), Align2::CENTER_CENTER, ico::PLUS, icon(13.0), if hit.hovered() { TEXT } else { DIM });
+        if hit.on_hover_text("Add to Suite").clicked() {
+            s.actions.push(Action::AddToSuite(item.path.clone()));
+        }
+    }
 
     let (x, y) = (r.left() + 8.0, pic.bottom());
     p.text(pos2(x, y + 17.0), Align2::LEFT_CENTER, elide(ui, &item.title(), sb(13.0), r.width() - 16.0), sb(13.0), TEXT);
@@ -491,6 +500,10 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     if icon_button(ui, row.right(34.0), "favorite", if favorite { ico::STAR_FILL } else { ico::STAR }).on_hover_text(if favorite { "Remove from favorites" } else { "Add to favorites" }).clicked() {
         s.favor(&item.path);
     }
+    let suite_row = Rect::from_min_size(pos2(inner.left(), row.0.bottom() + 8.0), vec2(inner.width(), 32.0));
+    if button(ui, suite_row, "details-add-suite", ico::FILM, "Add to Suite", false, Kind::Plain).clicked() {
+        s.actions.push(Action::AddToSuite(item.path.clone()));
+    }
 }
 
 /// Several files picked: how many and how much, and what can be done to all of them.
@@ -513,6 +526,11 @@ fn several(ui: &mut Ui, inner: Rect, s: &mut State) {
             if s.favorites.contains(file) == all_favorites {
                 s.favor(file);
             }
+        }
+    }
+    if wide(ui, "many-suite", ico::FILM, "Add all to Suite") {
+        for file in &files {
+            s.actions.push(Action::AddToSuite(file.clone()));
         }
     }
     if wide(ui, "many-copy", ico::FOLDER, "Copy to a folder") {

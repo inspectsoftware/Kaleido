@@ -263,7 +263,30 @@ are lines in the settings file.
   with everything else. `verify` reads a video through without decoding it.
 
 - Ctrl and a click picks several files; the details then offer what can be done to
-  all of them: favorite, copy to a folder, Recycle Bin.
+  all of them: favorite, copy to a folder, Recycle Bin, add to Suite.
+
+### suite (`crates/app/src/suite.rs`, `suite_state.rs`, `crates/engine/src/suite_*.rs`, built)
+
+The middle view in the top bar (`Studio` | `Suite` | `Library`): a non-destructive
+photo and video editor built on Kaleido's native Windows engine (Media Foundation,
+Direct3D 11, WIC, GDI, WASAPI).
+
+- **Media bin**: import videos or photos from PC (multi-select) or from Kaleido's
+  Library (via the in-Suite Library picker, or directly from Library cards/details
+  while staying in Library). Drag items from Media onto the timeline (or double-click)
+  to add clips.
+- **Timeline**: three tracks (`T1` Text, `V1` Video/Photo, `A1` Detached Audio) with
+  zoom, playhead scrubbing, clip moving, edge trimming, splitting at the playhead (`S`),
+  detaching audio from video onto `A1`, and deleting (`Del`).
+- **Editing**: per-clip Color Correction (Brightness, Contrast, Saturation, Temperature,
+  Exposure), Effects (Grayscale, Sepia, Vignette, Blur, Sharpen, Fade In/Out), and
+  Text Overlays (editable text, font size, bold, alignment, color, background box,
+  opacity, and drag-to-position on the preview).
+- **Preview & Export**: live composited preview with WASAPI audio playback, quick
+  **Export frame** (PNG), and a full **Export** modal (Timeline name, file name,
+  destination folder, Video toggle, Resolution, Bit rate preset + custom Kbps +
+  CBR/VBR, hardware Codec, Format `mp4`/`mov`/`png`/`jpg`, Frame rate, and `Rec. 709 SDR`
+  color space).
 
 Not built: playing with sound inside the window.
 

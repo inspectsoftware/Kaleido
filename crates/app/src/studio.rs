@@ -4,6 +4,7 @@ use crate::{
     kit::*,
     library, settings,
     state::{Action, Pick, State, decibels, protected_video},
+    suite,
 };
 use eframe::egui::*;
 use kaleido_engine::{MICROPHONE, SYSTEM, Target};
@@ -11,6 +12,7 @@ use kaleido_engine::{MICROPHONE, SYSTEM, Target};
 pub fn show(ui: &mut Ui, s: &mut State) {
     let full = ui.max_rect().shrink(12.0);
     let top = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
+    let body = Rect::from_min_max(pos2(full.left(), top.bottom() + GAP), full.max);
     let side_w = (full.width() * 0.3).clamp(330.0, 430.0);
     let side = Rect::from_min_max(pos2(full.right() - side_w, top.bottom() + GAP), full.max);
     let left = Rect::from_min_max(pos2(full.left(), top.bottom() + GAP), pos2(side.left() - GAP, full.bottom()));
@@ -18,6 +20,9 @@ pub fn show(ui: &mut Ui, s: &mut State) {
     let view = Rect::from_min_max(left.min, pos2(left.right(), strip.top() - GAP));
     top_bar(ui, top, s);
     if s.side == 1 {
+        return suite::show(ui, body, s);
+    }
+    if s.side == 2 {
         return library::show(ui, left, side, s);
     }
     preview(ui, view, s);
@@ -70,7 +75,7 @@ fn top_bar(ui: &Ui, r: Rect, s: &mut State) {
     if button(ui, row.right(button_w(ui, ico::CAMERA, "Screenshot", false)), "shot", ico::CAMERA, "Screenshot", false, Kind::Plain).clicked() {
         s.actions.push(Action::Screenshot { window: false });
     }
-    let views = ["Studio", "Library"];
+    let views = ["Studio", "Suite", "Library"];
     if let Some(i) = segmented(ui, row.right(seg_w(ui, &views)), "side", &views, s.side) {
         s.side = i;
     }

@@ -1,6 +1,6 @@
 //! What the window shows and what the user has set: plain data. The window draws
 //! it and queues `Action`s; `main` carries those out on the engine.
-use crate::{settings, win};
+use crate::{settings, suite_state::SuiteState, win};
 use eframe::egui::TextureHandle;
 use kaleido_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, StreamTo, Target, Voice};
 use std::{
@@ -39,6 +39,20 @@ pub enum Action {
     Stream,
     /// Work for the thread that reads saved files.
     Ask(Ask),
+    /// Add a Library or local file to Suite's Media bin (without leaving the current tab).
+    AddToSuite(PathBuf),
+    /// Open Windows file dialog to import videos/photos into Suite.
+    ImportSuiteMedia,
+    /// Open Windows folder dialog to pick the Suite export folder.
+    PickExportFolder,
+    /// Start or cancel background Suite timeline export.
+    StartSuiteExport,
+    CancelSuiteExport,
+    /// Export the current Suite preview frame as PNG.
+    SuiteExportFrame,
+    /// Start/stop WASAPI audio playback for Suite preview.
+    SuitePlayAudio,
+    SuiteStopAudio,
 }
 
 /// What the thread that reads saved files can be asked.
@@ -221,6 +235,7 @@ pub struct State {
     /// Bytes free on the drive the output folder is on.
     pub free: Option<u64>,
     pub preview: Option<eframe::egui::TextureHandle>,
+    pub suite: SuiteState,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
     pub changed: bool,
@@ -267,6 +282,7 @@ impl State {
             thumbs: None,
             free: None,
             preview: None,
+            suite: SuiteState::new(win::downloads()),
             actions: Vec::new(),
             changed: false,
         }

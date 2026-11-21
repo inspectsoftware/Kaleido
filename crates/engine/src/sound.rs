@@ -108,6 +108,15 @@ pub(crate) fn decode(file: &Path) -> Result<Vec<[f32; 2]>> {
 /// order: Windows lists a Kaleido recording's tracks last first. The hardware
 /// tests read recordings back with it.
 pub fn decode_track(file: &Path, track: usize) -> Result<Vec<[f32; 2]>> {
+    decode_limited(file, track, LONGEST)
+}
+
+/// Decodes a full audio track (up to 2 hours) as 48 kHz stereo for Suite editing and export.
+pub fn decode_full(file: &Path, track: usize) -> Result<Vec<[f32; 2]>> {
+    decode_limited(file, track, Duration::from_secs(7200))
+}
+
+fn decode_limited(file: &Path, track: usize, limit: Duration) -> Result<Vec<[f32; 2]>> {
     crate::reader::media_foundation();
     unsafe {
         let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file.as_os_str()), None)?;
@@ -126,7 +135,7 @@ pub fn decode_track(file: &Path, track: usize) -> Result<Vec<[f32; 2]>> {
         }
         let given = reader.GetCurrentMediaType(audio)?;
         let (rate, channels) = (given.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?, given.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?.max(1) as usize);
-        let most = (LONGEST.as_secs() * rate as u64) as usize * channels;
+        let most = (limit.as_secs() * rate as u64) as usize * channels;
         let mut samples: Vec<f32> = Vec::new();
         while samples.len() < most {
             let (mut flags, mut sample) = (0u32, None);

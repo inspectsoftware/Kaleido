@@ -36,3 +36,7 @@ app once, and commits. Add `-Hardware` when the engine changed: it also runs the
 tests that need this PC's display and GPUs. Then tell the owner the installer's path.
 
 Earlier installers stay in the folder.
+
+## Background tasks in T3 Code
+
+When running long commands in the background (such as `cargo test`, `cargo build`, or `tools\release.ps1`), call `t3_background_wait` with the background task ID(s) so the thread stays in **Working** state while waiting for them to finish, and clear it (`waiting: false`) once they complete.

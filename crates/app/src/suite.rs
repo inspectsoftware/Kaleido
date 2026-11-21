@@ -1,0 +1,1209 @@
+//! Kaleido Suite: non-destructive photo & video editor with Media bin, live Preview,
+//! Inspector (Color, Effects, Text, Audio), multi-track Timeline, Library picker, and
+//! Export dialog.
+use crate::{
+    kit::*,
+    state::{Action, FileKind, State},
+    suite_state::{
+        BitratePreset, FORMATS, FRAME_RATES, InspectorTab, MediaKind, RESOLUTIONS, Selection, SuiteState,
+    },
+    win,
+};
+use eframe::egui::*;
+use kaleido_engine::{
+    Codec, RateControl,
+    suite_export::{ExportConfig, TimelineSpec, export_still_frame, export_timeline, mix_timeline_audio, render_frame},
+    suite_fx::{ColorGrade, Effects, TextAlign, load_photo},
+    suite_play::AudioPlayer,
+};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::AtomicBool,
+        mpsc::{Receiver, Sender, channel},
+    },
+};
+
+type Picture = (usize, usize, Vec<u8>);
+
+pub enum SuiteAsk {
+    LoadAsset(PathBuf),
+    RenderPreview { t: f32, timeline: TimelineSpec },
+    PlayAudio { timeline: TimelineSpec, start_secs: f32 },
+    StopAudio,
+    Export { timeline: TimelineSpec, config: ExportConfig, at_secs: f32, cancel: Arc<AtomicBool> },
+    ExportFrame { timeline: TimelineSpec, at_secs: f32, width: u32, height: u32, output: PathBuf, jpeg: bool },
+}
+
+pub enum SuiteFound {
+    AssetLoaded { path: PathBuf, duration: Option<f32>, size: (u32, u32), fps: f32, has_audio: bool, thumb: Option<Picture> },
+    Preview { picture: Picture },
+    ExportProgress(f32),
+    ExportDone(Result<PathBuf, String>),
+}
+
+pub struct SuiteWorker {
+    pub tx: Sender<SuiteAsk>,
+    pub rx: Receiver<SuiteFound>,
+    pub export_cancel: Option<Arc<AtomicBool>>,
+}
+
+/// Spawns the background worker that loads media assets, renders live preview frames,
+/// plays timeline audio via WASAPI, and launches offline exports.
+pub fn worker(wake: impl Fn() + Send + Sync + 'static) -> SuiteWorker {
+    let (tx, rx_in) = channel::<SuiteAsk>();
+    let (tx_out, rx) = channel::<SuiteFound>();
+    let wake = Arc::new(wake);
+    std::thread::Builder::new()
+        .name("kaleido-suite".into())
+        .spawn(move || {
+            let mut viewers = HashMap::new();
+            let mut photos = HashMap::new();
+            let mut audio_player: Option<AudioPlayer> = None;
+            let mut waiting = VecDeque::new();
+            loop {
+                if waiting.is_empty() {
+                    match rx_in.recv() {
+                        Ok(ask) => waiting.push_back(ask),
+                        Err(_) => break,
+                    }
+                }
+                waiting.extend(rx_in.try_iter());
+                let Some(ask) = waiting.pop_front() else { continue };
+                // Drop superseded preview frame requests while scrubbing/sliding.
+                if matches!(ask, SuiteAsk::RenderPreview { .. })
+                    && waiting.iter().any(|later| matches!(later, SuiteAsk::RenderPreview { .. }))
+                {
+                    continue;
+                }
+                match ask {
+                    SuiteAsk::LoadAsset(path) => {
+                        let kind = MediaKind::from_path(&path);
+                        let (duration, size, fps, has_audio, thumb) = match kind {
+                            MediaKind::Photo => {
+                                let loaded = load_photo(&path, Some((320, 180))).ok();
+                                let full_size = load_photo(&path, None).map(|(w, h, _)| (w as u32, h as u32)).unwrap_or((1920, 1080));
+                                (Some(5.0), full_size, 0.0, false, loaded)
+                            }
+                            MediaKind::Video => {
+                                let info = kaleido_engine::probe(&path);
+                                let thumb = win::thumbnail(&path, 320, 180);
+                                if let Some(info) = info {
+                                    (
+                                        Some(info.length.as_secs_f32().max(0.5)),
+                                        info.size,
+                                        info.fps as f32,
+                                        info.audio_tracks > 0,
+                                        thumb,
+                                    )
+                                } else {
+                                    (Some(10.0), (1920, 1080), 30.0, true, thumb)
+                                }
+                            }
+                        };
+                        let _ = tx_out.send(SuiteFound::AssetLoaded { path, duration, size, fps, has_audio, thumb });
+                        wake();
+                    }
+                    SuiteAsk::RenderPreview { t, timeline } => {
+                        let (pw, ph) = (854, 480);
+                        let rgba = render_frame(&timeline, t, pw, ph, &mut viewers, &mut photos);
+                        let _ = tx_out.send(SuiteFound::Preview { picture: (pw, ph, rgba) });
+                        wake();
+                    }
+                    SuiteAsk::PlayAudio { timeline, start_secs } => {
+                        if let Some(mut p) = audio_player.take() {
+                            p.stop();
+                        }
+                        let mixed = mix_timeline_audio(&timeline);
+                        if !mixed.is_empty() {
+                            let start_frame = ((start_secs.max(0.0) as f64) * 48_000.0).round() as usize;
+                            if start_frame < mixed.len() {
+                                audio_player = Some(AudioPlayer::start(mixed.into(), start_frame));
+                            }
+                        }
+                    }
+                    SuiteAsk::StopAudio => {
+                        if let Some(mut p) = audio_player.take() {
+                            p.stop();
+                        }
+                    }
+                    SuiteAsk::Export { timeline, config, at_secs, cancel } => {
+                        let tx_exp = tx_out.clone();
+                        let wake_exp = wake.clone();
+                        let _ = std::thread::Builder::new().name("kaleido-export".into()).spawn(move || {
+                            let res = export_timeline(
+                                &timeline,
+                                &config,
+                                at_secs,
+                                |p| {
+                                    let _ = tx_exp.send(SuiteFound::ExportProgress(p));
+                                    wake_exp();
+                                },
+                                cancel,
+                            );
+                            let _ = tx_exp.send(SuiteFound::ExportDone(res));
+                            wake_exp();
+                        });
+                    }
+                    SuiteAsk::ExportFrame { timeline, at_secs, width, height, output, jpeg } => {
+                        let tx_exp = tx_out.clone();
+                        let wake_exp = wake.clone();
+                        let _ = std::thread::Builder::new().name("kaleido-frame-export".into()).spawn(move || {
+                            let res = export_still_frame(&timeline, at_secs, width, height, &output, jpeg);
+                            let _ = tx_exp.send(SuiteFound::ExportDone(res));
+                            wake_exp();
+                        });
+                    }
+                }
+            }
+        })
+        .ok();
+    SuiteWorker { tx, rx, export_cancel: None }
+}
+
+/// Applies results from `SuiteWorker` into `State` and schedules preview frames when dirty.
+pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
+    let make_tex = |name: &str, (w, h, rgba): Picture| {
+        ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([w, h], &rgba), TextureOptions::LINEAR)
+    };
+    for found in worker.rx.try_iter() {
+        match found {
+            SuiteFound::AssetLoaded { path, duration, size, fps, has_audio, thumb } => {
+                if let Some(asset) = s.suite.media.iter_mut().find(|m| m.path == path) {
+                    if let Some(d) = duration {
+                        asset.duration = d;
+                    }
+                    if size.0 > 0 && size.1 > 0 {
+                        asset.size = size;
+                    }
+                    asset.fps = fps;
+                    asset.has_audio = has_audio;
+                    if let Some(pic) = thumb {
+                        asset.thumb = Some(make_tex("suite-thumb", pic));
+                    }
+                }
+            }
+            SuiteFound::Preview { picture } => {
+                let image = ColorImage::from_rgba_unmultiplied([picture.0, picture.1], &picture.2);
+                match &mut s.suite.preview {
+                    Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                    None => s.suite.preview = Some(ctx.load_texture("suite-preview", image, TextureOptions::LINEAR)),
+                }
+            }
+            SuiteFound::ExportProgress(p) => {
+                s.suite.export_progress = Some(p);
+            }
+            SuiteFound::ExportDone(res) => {
+                s.suite.export_progress = None;
+                worker.export_cancel = None;
+                match res {
+                    Ok(path) => {
+                        s.suite.export_open = false;
+                        s.say(format!("Exported {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
+                        win::reveal(&path);
+                    }
+                    Err(why) => {
+                        s.say(why, true);
+                    }
+                }
+            }
+        }
+    }
+
+    // Advance playhead during playback when Suite is active.
+    if s.side == 1 && s.suite.playing {
+        let dt = if s.suite.last_tick > 0.0 { (s.t - s.suite.last_tick).clamp(0.0, 0.1) as f32 } else { 0.0 };
+        s.suite.last_tick = s.t;
+        let total = s.suite.duration();
+        if total <= 0.0 {
+            s.suite.playing = false;
+            let _ = worker.tx.send(SuiteAsk::StopAudio);
+        } else {
+            s.suite.playhead += dt;
+            if s.suite.playhead >= total {
+                s.suite.playhead = 0.0;
+                s.suite.playing = false;
+                let _ = worker.tx.send(SuiteAsk::StopAudio);
+            }
+            s.suite.mark_dirty();
+        }
+    } else {
+        s.suite.last_tick = s.t;
+    }
+
+    // Request a new preview composite when dirty and Suite is active.
+    if s.side == 1 && s.suite.preview_dirty {
+        s.suite.preview_dirty = false;
+        let _ = worker.tx.send(SuiteAsk::RenderPreview {
+            t: s.suite.playhead,
+            timeline: s.suite.to_timeline_spec(),
+        });
+    }
+}
+
+/// Main Suite workspace layout.
+pub fn show(ui: &mut Ui, area: Rect, s: &mut State) {
+    // Keyboard shortcuts (when not typing in a text field and no modal is open).
+    if !s.suite.export_open && !s.suite.library_picker_open && !ui.ctx().egui_wants_keyboard_input() {
+        if ui.input(|i| i.key_pressed(Key::Space)) {
+            toggle_playback(s);
+        }
+        if ui.input(|i| i.key_pressed(Key::S)) {
+            if s.suite.split_at_playhead() {
+                s.say("Clip split at playhead", false);
+            }
+        }
+        if ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+            s.suite.delete_selected();
+        }
+        if ui.input(|i| i.key_pressed(Key::ArrowLeft)) {
+            s.suite.playhead = (s.suite.playhead - 1.0 / 30.0).max(0.0);
+            s.suite.mark_dirty();
+        }
+        if ui.input(|i| i.key_pressed(Key::ArrowRight)) {
+            s.suite.playhead = (s.suite.playhead + 1.0 / 30.0).min(s.suite.duration().max(0.0));
+            s.suite.mark_dirty();
+        }
+    }
+
+    let timeline_h = (area.height() * 0.34).clamp(200.0, 265.0);
+    let top_rect = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - timeline_h - GAP));
+    let timeline_rect = Rect::from_min_max(pos2(area.left(), top_rect.bottom() + GAP), area.max);
+
+    let media_w = (area.width() * 0.22).clamp(230.0, 290.0);
+    let inspector_w = (area.width() * 0.25).clamp(280.0, 340.0);
+    let media_rect = Rect::from_min_size(top_rect.min, vec2(media_w, top_rect.height()));
+    let inspector_rect = Rect::from_min_max(pos2(top_rect.right() - inspector_w, top_rect.top()), top_rect.max);
+    let preview_rect = Rect::from_min_max(pos2(media_rect.right() + GAP, top_rect.top()), pos2(inspector_rect.left() - GAP, top_rect.bottom()));
+
+    media_bin(ui, media_rect, s);
+    preview_panel(ui, preview_rect, s);
+    inspector_panel(ui, inspector_rect, s);
+    timeline_panel(ui, timeline_rect, s);
+
+    // Floating drag ghost when dragging an asset from Media bin to Timeline.
+    if let Some(asset_id) = s.suite.dragging_asset {
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+            let label = s.suite.media.iter().find(|m| m.id == asset_id).map(|m| m.name.as_str()).unwrap_or("Media");
+            let w = (text_w(ui, label, sb(12.0)) + 24.0).min(220.0);
+            let ghost = Rect::from_min_size(pos + vec2(12.0, 12.0), vec2(w, 28.0));
+            let layer = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, ui.scope_id().with("suite-drag-ghost")));
+            layer.rect(ghost, R, RAISED, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            layer.text(ghost.center(), Align2::CENTER_CENTER, elide(ui, label, sb(12.0), w - 16.0), sb(12.0), TEXT);
+        }
+        if !ui.input(|i| i.pointer.primary_down()) {
+            // If released outside timeline, just clear drag state.
+            s.suite.dragging_asset = None;
+        }
+    }
+
+    if s.suite.library_picker_open {
+        library_picker_modal(ui, area, s);
+    }
+    if s.suite.export_open {
+        export_modal(ui, area, s);
+    }
+}
+
+fn toggle_playback(s: &mut State) {
+    if s.suite.duration() <= 0.0 {
+        return;
+    }
+    s.suite.playing = !s.suite.playing;
+    if s.suite.playing {
+        if s.suite.playhead >= s.suite.duration() - 0.05 {
+            s.suite.playhead = 0.0;
+        }
+        s.actions.push(Action::SuitePlayAudio);
+    } else {
+        s.actions.push(Action::SuiteStopAudio);
+    }
+}
+
+fn clock(secs: f32) -> String {
+    let tenths = (secs.max(0.0) * 10.0).round() as u32;
+    format!("{}:{:02}.{}", tenths / 600, (tenths / 10) % 60, tenths % 10)
+}
+
+/// Top-left tile: Media bin with Import from PC, Add from Library, and draggable items.
+fn media_bin(ui: &mut Ui, r: Rect, s: &mut State) {
+    let note = format!("{} items", s.suite.media.len());
+    let inner = tile(ui, r, "Media", &note, false);
+    let bar = Rect::from_min_size(inner.min, vec2(inner.width(), 30.0));
+    let half = ((bar.width() - GAP) / 2.0).floor();
+    if button(ui, Rect::from_min_size(bar.min, vec2(half, 30.0)), "suite-import-pc", ico::PLUS, "PC", false, Kind::Plain)
+        .on_hover_text("Browse videos or photos from your PC")
+        .clicked()
+    {
+        s.actions.push(Action::ImportSuiteMedia);
+    }
+    if button(ui, Rect::from_min_size(pos2(bar.left() + half + GAP, bar.top()), vec2(bar.width() - half - GAP, 30.0)), "suite-import-lib", ico::FILM, "Library", false, Kind::Plain)
+        .on_hover_text("Pick videos or screenshots from Kaleido Library")
+        .clicked()
+    {
+        s.suite.library_picker_open = true;
+    }
+
+    let list_r = Rect::from_min_max(pos2(inner.left(), bar.bottom() + 8.0), inner.max);
+    if s.suite.media.is_empty() {
+        let p = ui.painter();
+        let text = p.layout("Add videos or photos from PC or Library, then drag them to the timeline.".to_owned(), f(12.5), FAINT, list_r.width() - 16.0);
+        p.galley(list_r.center() - text.size() / 2.0, text, FAINT);
+        return;
+    }
+
+    let mut child = ui.new_child(UiBuilder::new().max_rect(list_r));
+    child.spacing_mut().item_spacing.y = 4.0;
+    let mut remove_id = None;
+    let mut double_clicked_id = None;
+    ScrollArea::vertical().id_salt("suite-media-scroll").auto_shrink(false).show(&mut child, |ui| {
+        for asset in &s.suite.media {
+            let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click_and_drag());
+            let over = ui.rect_contains_pointer(row_r);
+            card(ui, row_r, if over { RAISED } else { INSET });
+            let p = ui.painter();
+
+            // Thumbnail box.
+            let thumb_r = Rect::from_min_size(row_r.min + vec2(4.0, 4.0), vec2(74.0, 46.0));
+            p.rect_filled(thumb_r, 3.0, Color32::BLACK);
+            match &asset.thumb {
+                Some(tex) => drop(picture(ui, thumb_r, tex)),
+                None => drop(p.text(thumb_r.center(), Align2::CENTER_CENTER, if asset.kind == MediaKind::Photo { ico::CAMERA } else { ico::VIDEO }, icon(16.0), FAINT)),
+            }
+
+            // Remove button on hover.
+            let close_r = Rect::from_min_size(pos2(row_r.right() - 24.0, row_r.top() + 4.0), vec2(20.0, 20.0));
+            if over {
+                let close_hit = ui.interact(close_r, ui.scope_id().with(("rm-asset", asset.id)), Sense::click());
+                p.text(close_r.center(), Align2::CENTER_CENTER, ico::CLOSE, icon(10.0), if close_hit.hovered() { TEXT } else { DIM });
+                if close_hit.clicked() {
+                    remove_id = Some(asset.id);
+                }
+            }
+
+            let text_x = thumb_r.right() + 8.0;
+            let text_w_avail = (row_r.right() - text_x - 24.0).max(20.0);
+            p.text(pos2(text_x, row_r.top() + 18.0), Align2::LEFT_CENTER, elide(ui, &asset.name, sb(12.5), text_w_avail), sb(12.5), TEXT);
+            let meta = match asset.kind {
+                MediaKind::Photo => format!("Photo · {}×{}", asset.size.0, asset.size.1),
+                MediaKind::Video => format!("Video · {}", clock(asset.duration)),
+            };
+            p.text(pos2(text_x, row_r.top() + 37.0), Align2::LEFT_CENTER, elide(ui, &meta, f(11.5), text_w_avail), f(11.5), DIM);
+
+            if resp.drag_started() {
+                s.suite.dragging_asset = Some(asset.id);
+            }
+            if resp.double_clicked() {
+                double_clicked_id = Some(asset.id);
+            }
+        }
+    });
+    if let Some(id) = remove_id {
+        s.suite.media.retain(|m| m.id != id);
+    }
+    if let Some(id) = double_clicked_id {
+        s.suite.add_asset_to_timeline(id, None);
+    }
+}
+
+/// Top-center tile: live composited preview canvas + transport bar + Export buttons.
+fn preview_panel(ui: &mut Ui, r: Rect, s: &mut State) {
+    card(ui, r, PANEL);
+    let inner = r.shrink(8.0);
+    let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 34.0), inner.max);
+    let view = Rect::from_min_max(inner.min, pos2(inner.right(), bar.top() - 6.0));
+    let p = ui.painter();
+    p.rect_filled(view, R - 2.0, Color32::BLACK);
+
+    if s.suite.video_clips.is_empty() && s.suite.text_clips.is_empty() {
+        p.text(view.center(), Align2::CENTER_CENTER, "Drag media onto the timeline to begin editing", f(13.5), FAINT);
+    } else if let Some(tex) = &s.suite.preview {
+        let shown = picture(ui, view.shrink(2.0), tex);
+        // Allow dragging selected text overlay directly inside the preview.
+        if let Some(Selection::Text(tid)) = s.suite.selected {
+            let drag_resp = ui.interact(shown, ui.scope_id().with("suite-text-drag"), Sense::drag());
+            if let (true, Some(pos)) = (drag_resp.dragged(), drag_resp.interact_pointer_pos()) {
+                if let Some(tc) = s.suite.text_clips.iter_mut().find(|c| c.id == tid) {
+                    tc.overlay.x = ((pos.x - shown.left()) / shown.width().max(1.0)).clamp(0.05, 0.95);
+                    tc.overlay.y = ((pos.y - shown.top()) / shown.height().max(1.0)).clamp(0.05, 0.95);
+                    s.suite.mark_dirty();
+                }
+            }
+        }
+    } else {
+        p.text(view.center(), Align2::CENTER_CENTER, "Rendering preview…", f(13.0), FAINT);
+    }
+
+    // Transport & Export bar.
+    let mut row = Row(bar);
+    let play_glyph = if s.suite.playing { ico::PAUSE } else { ico::PLAY };
+    if icon_button(ui, row.left(34.0), "suite-play", play_glyph).on_hover_text("Play / Pause (Space)").clicked() {
+        toggle_playback(s);
+    }
+    let time_str = format!("{} / {}", clock(s.suite.playhead), clock(s.suite.duration()));
+    digits(ui, row.left(145.0).left_center() + vec2(4.0, 0.0), Align2::LEFT_CENTER, &time_str, 1.8, TEXT);
+
+    // Right side: Export + Export Frame buttons.
+    let export_w = button_w(ui, ico::SAVE, "Export", false);
+    if button(ui, row.right(export_w), "suite-export-btn", ico::SAVE, "Export", false, Kind::Plain).clicked() {
+        s.suite.playing = false;
+        s.actions.push(Action::SuiteStopAudio);
+        let src = s.suite.source_size();
+        s.suite.export.sync_preset_bitrate(src);
+        s.suite.export_open = true;
+    }
+    let frame_w = button_w(ui, ico::CAMERA, "Export frame", false);
+    if button(ui, row.right(frame_w), "suite-export-frame", ico::CAMERA, "Export frame", false, Kind::Ghost)
+        .on_hover_text("Save current preview frame as PNG")
+        .clicked()
+    {
+        s.actions.push(Action::SuiteExportFrame);
+    }
+}
+
+/// Top-right tile: Inspector for the selected Video/Photo, Text, or Audio clip.
+fn inspector_panel(ui: &mut Ui, r: Rect, s: &mut State) {
+    let title = match s.suite.selected {
+        Some(Selection::Video(_)) => "Clip Inspector",
+        Some(Selection::Text(_)) => "Text Inspector",
+        Some(Selection::Audio(_)) => "Audio Inspector",
+        None => "Inspector",
+    };
+    let inner = tile(ui, r, title, "", false);
+
+    let Some(sel) = s.suite.selected else {
+        let p = ui.painter();
+        let text = p.layout("Select a clip on the timeline to adjust Color Correction, Effects, Text, or Audio.".to_owned(), f(12.5), FAINT, inner.width() - 16.0);
+        p.galley(inner.center() - text.size() / 2.0, text, FAINT);
+        return;
+    };
+
+    match sel {
+        Selection::Video(id) => video_inspector(ui, inner, s, id),
+        Selection::Text(id) => text_inspector(ui, inner, s, id),
+        Selection::Audio(id) => audio_inspector(ui, inner, s, id),
+    }
+}
+
+fn slider_row(ui: &mut Ui, salt: impl Salt, label: &str, value: &mut f32, lo: f32, hi: f32, fmt: impl FnOnce(f32) -> String) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    let p = ui.painter();
+    p.text(row.left_top() + vec2(0.0, 2.0), Align2::LEFT_TOP, label, f(12.0), DIM);
+    p.text(row.right_top() + vec2(0.0, 2.0), Align2::RIGHT_TOP, fmt(*value), mono(11.5), TEXT);
+    let track = Rect::from_min_max(pos2(row.left(), row.top() + 22.0), pos2(row.right(), row.bottom()));
+    if let Some(nv) = slider(ui, track, salt, *value, lo, hi) {
+        if (nv - *value).abs() > 1e-4 {
+            *value = nv;
+            return true;
+        }
+    }
+    false
+}
+
+fn toggle_row(ui: &mut Ui, salt: impl Salt, label: &str, on: &mut bool) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+    ui.painter().text(row.left_center(), Align2::LEFT_CENTER, label, f(12.5), TEXT);
+    let sw = Rect::from_min_size(pos2(row.right() - 40.0, row.center().y - 10.0), vec2(40.0, 20.0));
+    if toggle(ui, sw, salt, *on) {
+        *on = !*on;
+        return true;
+    }
+    false
+}
+
+fn video_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
+    let tab_r = Rect::from_min_size(inner.min, vec2(inner.width(), 28.0));
+    let tab_idx = if s.suite.inspector_tab == InspectorTab::Effects { 1 } else { 0 };
+    if let Some(pick) = segmented(ui, tab_r, "suite-insp-tabs", &["Color", "Effects"], tab_idx) {
+        s.suite.inspector_tab = if pick == 1 { InspectorTab::Effects } else { InspectorTab::Color };
+    }
+
+    let body = Rect::from_min_max(pos2(inner.left(), tab_r.bottom() + 8.0), inner.max);
+    let mut dirty = false;
+    let mut want_detach = false;
+
+    let Some(clip) = s.suite.video_clips.iter_mut().find(|c| c.id == id) else { return };
+    let mut child = ui.new_child(UiBuilder::new().max_rect(body));
+    child.spacing_mut().item_spacing.y = 4.0;
+    ScrollArea::vertical().id_salt("suite-insp-scroll").auto_shrink(false).show(&mut child, |ui| {
+        if s.suite.inspector_tab == InspectorTab::Effects {
+            dirty |= toggle_row(ui, "fx-gray", "Grayscale (B&W)", &mut clip.effects.grayscale);
+            dirty |= toggle_row(ui, "fx-sepia", "Sepia", &mut clip.effects.sepia);
+            dirty |= slider_row(ui, "fx-vig", "Vignette", &mut clip.effects.vignette, 0.0, 1.0, |v| format!("{:.0}%", v * 100.0));
+            dirty |= slider_row(ui, "fx-blur", "Blur", &mut clip.effects.blur, 0.0, 10.0, |v| format!("{:.1} px", v));
+            dirty |= slider_row(ui, "fx-sharp", "Sharpen", &mut clip.effects.sharpen, 0.0, 1.0, |v| format!("{:.0}%", v * 100.0));
+            dirty |= slider_row(ui, "fx-fi", "Fade In", &mut clip.effects.fade_in, 0.0, 3.0, |v| format!("{:.1} s", v));
+            dirty |= slider_row(ui, "fx-fo", "Fade Out", &mut clip.effects.fade_out, 0.0, 3.0, |v| format!("{:.1} s", v));
+            let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            if button(ui, br, "fx-reset", "", "Reset effects", false, Kind::Ghost).clicked() {
+                clip.effects = Effects::default();
+                dirty = true;
+            }
+        } else {
+            dirty |= slider_row(ui, "cc-bright", "Brightness", &mut clip.grade.brightness, -1.0, 1.0, |v| format!("{:+.0}", v * 100.0));
+            dirty |= slider_row(ui, "cc-cont", "Contrast", &mut clip.grade.contrast, -1.0, 1.0, |v| format!("{:+.0}", v * 100.0));
+            dirty |= slider_row(ui, "cc-sat", "Saturation", &mut clip.grade.saturation, -1.0, 1.0, |v| format!("{:+.0}", v * 100.0));
+            dirty |= slider_row(ui, "cc-temp", "Temperature", &mut clip.grade.temperature, -1.0, 1.0, |v| format!("{:+.0}", v * 100.0));
+            dirty |= slider_row(ui, "cc-exp", "Exposure", &mut clip.grade.exposure, -2.0, 2.0, |v| format!("{:+.2} EV", v));
+            let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            if button(ui, br, "cc-reset", "", "Reset color", false, Kind::Ghost).clicked() {
+                clip.grade = ColorGrade::default();
+                dirty = true;
+            }
+        }
+
+        // Audio controls for video clips.
+        if !clip.is_photo {
+            ui.add_space(6.0);
+            let (div, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().hline(div.x_range(), div.center().y, Stroke::new(1.0, LINE));
+            ui.add_space(4.0);
+            if clip.audio_linked {
+                dirty |= slider_row(ui, "v-vol", "Audio Volume", &mut clip.volume, 0.0, 2.0, |v| format!("{:.0}%", v * 100.0));
+                dirty |= toggle_row(ui, "v-mute", "Mute Audio", &mut clip.muted);
+                let (dr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                if button(ui, dr, "v-detach", ico::MUSIC, "Detach Audio to Track", false, Kind::Plain).clicked() {
+                    want_detach = true;
+                }
+            } else {
+                let (nr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                ui.painter().text(nr.left_center(), Align2::LEFT_CENTER, "Audio detached (see A1 track)", f(12.0), DIM);
+            }
+        }
+    });
+
+    if dirty {
+        s.suite.mark_dirty();
+    }
+    if want_detach && s.suite.detach_audio() {
+        s.say("Audio detached to A1 track", false);
+    }
+}
+
+fn text_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
+    let mut dirty = false;
+    let Some(tc) = s.suite.text_clips.iter_mut().find(|c| c.id == id) else { return };
+    let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
+    child.spacing_mut().item_spacing.y = 6.0;
+    ScrollArea::vertical().id_salt("suite-text-insp").auto_shrink(false).show(&mut child, |ui| {
+        let (lbl, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().text(lbl.left_center(), Align2::LEFT_CENTER, "Text", f(12.0), DIM);
+
+        let (well, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+        card(ui, well, SUNK);
+        let mut te_ui = ui.new_child(UiBuilder::new().max_rect(well.shrink(6.0)));
+        if te_ui.add(TextEdit::multiline(&mut tc.overlay.text).hint_text("Overlay text").frame(Frame::NONE).desired_width(well.width() - 12.0).font(f(13.0)).text_color(TEXT)).changed() {
+            dirty = true;
+        }
+
+        dirty |= slider_row(ui, "tx-size", "Font Size", &mut tc.overlay.font_size, 18.0, 160.0, |v| format!("{:.0} px", v));
+        dirty |= toggle_row(ui, "tx-bold", "Bold", &mut tc.overlay.bold);
+
+        let (ar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+        let cur_align = match tc.overlay.align {
+            TextAlign::Left => 0,
+            TextAlign::Center => 1,
+            TextAlign::Right => 2,
+        };
+        if let Some(pick) = segmented(ui, ar, "tx-align", &["Left", "Center", "Right"], cur_align) {
+            tc.overlay.align = match pick {
+                0 => TextAlign::Left,
+                2 => TextAlign::Right,
+                _ => TextAlign::Center,
+            };
+            dirty = true;
+        }
+
+        // Color swatches.
+        let (cr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+        ui.painter().text(cr.left_center(), Align2::LEFT_CENTER, "Color", f(12.0), DIM);
+        let swatches: [[u8; 4]; 6] = [
+            [255, 255, 255, 255],
+            [20, 20, 20, 255],
+            [237, 58, 12, 255],
+            [250, 204, 21, 255],
+            [56, 189, 248, 255],
+            [74, 222, 128, 255],
+        ];
+        for (i, sw) in swatches.iter().enumerate() {
+            let sr = Rect::from_min_size(pos2(cr.right() - (swatches.len() - i) as f32 * 26.0, cr.center().y - 10.0), vec2(20.0, 20.0));
+            let resp = ui.interact(sr, ui.scope_id().with(("tx-sw", i)), Sense::click());
+            ui.painter().rect_filled(sr, 3.0, Color32::from_rgb(sw[0], sw[1], sw[2]));
+            if tc.overlay.color == *sw {
+                ui.painter().rect_stroke(sr, 3.0, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
+            }
+            if resp.clicked() {
+                tc.overlay.color = *sw;
+                dirty = true;
+            }
+        }
+
+        let mut has_bg = tc.overlay.bg_color.is_some();
+        if toggle_row(ui, "tx-bg", "Background Box", &mut has_bg) {
+            tc.overlay.bg_color = if has_bg { Some([0, 0, 0, 150]) } else { None };
+            dirty = true;
+        }
+        dirty |= slider_row(ui, "tx-op", "Opacity", &mut tc.overlay.opacity, 0.0, 1.0, |v| format!("{:.0}%", v * 100.0));
+        dirty |= slider_row(ui, "tx-x", "Position X", &mut tc.overlay.x, 0.05, 0.95, |v| format!("{:.0}%", v * 100.0));
+        dirty |= slider_row(ui, "tx-y", "Position Y", &mut tc.overlay.y, 0.05, 0.95, |v| format!("{:.0}%", v * 100.0));
+    });
+    if dirty {
+        s.suite.mark_dirty();
+    }
+}
+
+fn audio_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
+    let mut dirty = false;
+    let Some(ac) = s.suite.audio_clips.iter_mut().find(|c| c.id == id) else { return };
+    let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
+    child.spacing_mut().item_spacing.y = 6.0;
+    dirty |= slider_row(&mut child, "a-vol", "Volume", &mut ac.volume, 0.0, 2.0, |v| format!("{:.0}%", v * 100.0));
+    dirty |= toggle_row(&mut child, "a-mute", "Mute", &mut ac.muted);
+    dirty |= slider_row(&mut child, "a-fi", "Fade In", &mut ac.fade_in, 0.0, 3.0, |v| format!("{:.1} s", v));
+    dirty |= slider_row(&mut child, "a-fo", "Fade Out", &mut ac.fade_out, 0.0, 3.0, |v| format!("{:.1} s", v));
+    if dirty {
+        s.suite.mark_dirty();
+    }
+}
+
+/// Bottom tile: Multi-track Timeline (T1 Text, V1 Video/Photo, A1 Detached Audio).
+fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
+    card(ui, r, PANEL);
+    let inner = r.shrink(8.0);
+
+    // Toolbar.
+    let bar = Rect::from_min_size(inner.min, vec2(inner.width(), 30.0));
+    let mut row = Row(bar);
+    if button(ui, row.left(button_w(ui, ico::CUT, "Split", false)), "tl-split", ico::CUT, "Split", false, Kind::Plain)
+        .on_hover_text("Split selected clip at playhead (S)")
+        .clicked()
+    {
+        if s.suite.split_at_playhead() {
+            s.say("Split clip at playhead", false);
+        } else {
+            s.say("Move playhead inside a clip to split it", true);
+        }
+    }
+    if button(ui, row.left(button_w(ui, ico::MUSIC, "Detach audio", false)), "tl-detach", ico::MUSIC, "Detach audio", false, Kind::Plain)
+        .on_hover_text("Split audio from selected video clip onto the A1 track")
+        .clicked()
+    {
+        if s.suite.detach_audio() {
+            s.say("Audio detached to A1 track", false);
+        } else {
+            s.say("Select a video clip with linked audio first", true);
+        }
+    }
+    if button(ui, row.left(button_w(ui, ico::TEXT, "Add text", false)), "tl-text", ico::TEXT, "Add text", false, Kind::Plain)
+        .on_hover_text("Add a text overlay at the playhead")
+        .clicked()
+    {
+        s.suite.add_text_clip();
+    }
+    if button(ui, row.left(button_w(ui, ico::DELETE, "Delete", false)), "tl-del", ico::DELETE, "Delete", false, Kind::Ghost)
+        .on_hover_text("Delete selected clip (Del)")
+        .clicked()
+    {
+        s.suite.delete_selected();
+    }
+
+    // Zoom slider on right.
+    let zoom_r = row.right(120.0);
+    ui.painter().text(row.right(38.0).right_center(), Align2::RIGHT_CENTER, "Zoom", f(12.0), DIM);
+    if let Some(z) = slider(ui, zoom_r, "tl-zoom", s.suite.zoom, 20.0, 180.0) {
+        s.suite.zoom = z;
+    }
+
+    // Track headers (left column) + scrollable timeline canvas.
+    let body = Rect::from_min_max(pos2(inner.left(), bar.bottom() + 6.0), inner.max);
+    let label_w = 68.0;
+    let tracks_rect = Rect::from_min_max(pos2(body.left() + label_w, body.top()), body.max);
+    let ruler_h = 22.0;
+    let track_h = ((body.height() - ruler_h - 8.0) / 3.0).clamp(32.0, 48.0);
+
+    // Paint track labels.
+    let p = ui.painter();
+    for (idx, name) in [(0, "T1 Text"), (1, "V1 Video"), (2, "A1 Audio")] {
+        let ty = body.top() + ruler_h + 4.0 + idx as f32 * (track_h + 2.0);
+        let lr = Rect::from_min_size(pos2(body.left(), ty), vec2(label_w - 4.0, track_h));
+        card(ui, lr, INSET);
+        p.text(lr.center(), Align2::CENTER_CENTER, name, sb(11.0), DIM);
+    }
+
+    // Handle dropping an asset dragged from Media bin onto the timeline.
+    let zoom = s.suite.zoom;
+    let total_secs = (s.suite.duration() + 10.0).max(20.0);
+    let canvas_w = (total_secs * zoom).max(tracks_rect.width());
+
+    let mut scroll_ui = ui.new_child(UiBuilder::new().max_rect(tracks_rect));
+    let scroll_out = ScrollArea::horizontal().id_salt("suite-tl-scroll").auto_shrink(false).show(&mut scroll_ui, |ui| {
+        let (canvas, _) = ui.allocate_exact_size(vec2(canvas_w, body.height()), Sense::hover());
+        let p = ui.painter();
+        card(ui, canvas, SUNK);
+
+        // Time ruler.
+        let ruler = Rect::from_min_size(canvas.min, vec2(canvas.width(), ruler_h));
+        p.rect_filled(ruler, 0.0, INSET);
+        let ruler_resp = ui.interact(ruler, ui.scope_id().with("tl-ruler"), Sense::click_and_drag());
+        if let Some(pos) = ruler_resp.interact_pointer_pos() {
+            let nt = ((pos.x - canvas.left()) / zoom).max(0.0);
+            if (nt - s.suite.playhead).abs() > 1e-3 {
+                s.suite.playhead = nt;
+                if s.suite.playing {
+                    s.suite.playing = false;
+                    s.actions.push(Action::SuiteStopAudio);
+                }
+                s.suite.mark_dirty();
+            }
+        }
+        let step_secs = if zoom >= 100.0 { 1.0 } else if zoom >= 45.0 { 2.0 } else { 5.0 };
+        let mut sec = 0.0f32;
+        while sec <= total_secs {
+            let x = canvas.left() + sec * zoom;
+            p.vline(x, (ruler.bottom() - 6.0)..=ruler.bottom(), Stroke::new(1.0, LINE));
+            p.text(pos2(x + 3.0, ruler.center().y - 1.0), Align2::LEFT_CENTER, mmss(sec as u32), f(10.5), DIM);
+            sec += step_secs;
+        }
+
+        // Track lanes background.
+        let lane_y = |idx: usize| canvas.top() + ruler_h + 4.0 + idx as f32 * (track_h + 2.0);
+        for idx in 0..3 {
+            let y = lane_y(idx);
+            p.rect_filled(Rect::from_min_size(pos2(canvas.left(), y), vec2(canvas.width(), track_h)), 2.0, Color32::from_rgb(24, 24, 24));
+        }
+
+        // Draw T1 Text clips.
+        draw_text_track(ui, canvas.left(), lane_y(0), track_h, zoom, &mut s.suite);
+        // Draw V1 Video/Photo clips.
+        draw_video_track(ui, canvas.left(), lane_y(1), track_h, zoom, &mut s.suite);
+        // Draw A1 Detached Audio clips.
+        draw_audio_track(ui, canvas.left(), lane_y(2), track_h, zoom, &mut s.suite);
+
+        // Playhead line.
+        let px = canvas.left() + s.suite.playhead * zoom;
+        p.vline(px, canvas.top()..=canvas.bottom(), Stroke::new(1.5, ACCENT));
+        p.circle_filled(pos2(px, ruler.bottom() - 2.0), 4.5, ACCENT);
+        canvas
+    });
+
+    // Drop target check when releasing a dragged Media bin asset over the timeline.
+    if let Some(asset_id) = s.suite.dragging_asset {
+        if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+            if tracks_rect.contains(pos) {
+                ui.painter().rect_stroke(tracks_rect, R, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                if !ui.input(|i| i.pointer.primary_down()) {
+                    let drop_x = pos.x - tracks_rect.left() + scroll_out.state.clamped_offset().x;
+                    let drop_t = (drop_x / zoom).max(0.0);
+                    // Snap to end of existing clips if very close, otherwise place at drop_t.
+                    let end = s.suite.video_end();
+                    let placed = if (drop_t - end).abs() < 0.4 || s.suite.video_clips.is_empty() { end } else { drop_t };
+                    s.suite.add_asset_to_timeline(asset_id, Some(placed));
+                    s.suite.dragging_asset = None;
+                }
+            }
+        }
+    }
+}
+
+fn draw_video_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &mut SuiteState) {
+    let mut dirty = false;
+    for clip in &mut suite.video_clips {
+        let x0 = origin_x + clip.timeline_start * zoom;
+        let w = (clip.duration * zoom).max(16.0);
+        let rect = Rect::from_min_size(pos2(x0, y + 2.0), vec2(w, h - 4.0));
+        let selected = suite.selected == Some(Selection::Video(clip.id));
+        let fill = if clip.is_photo { Color32::from_rgb(52, 64, 82) } else { Color32::from_rgb(56, 56, 62) };
+        ui.painter().rect_filled(rect, 4.0, fill);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+
+        // Edge trim handles + body drag.
+        let left_h = Rect::from_min_size(rect.min, vec2(8.0, rect.height()));
+        let right_h = Rect::from_min_size(pos2(rect.right() - 8.0, rect.top()), vec2(8.0, rect.height()));
+        let rl = ui.interact(left_h, ui.scope_id().with(("v-l", clip.id)), Sense::drag());
+        let rr = ui.interact(right_h, ui.scope_id().with(("v-r", clip.id)), Sense::drag());
+        let rb = ui.interact(rect, ui.scope_id().with(("v-b", clip.id)), Sense::click_and_drag());
+
+        if rb.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
+            suite.selected = Some(Selection::Video(clip.id));
+        }
+        if rl.dragged() {
+            let dt = rl.drag_delta().x / zoom;
+            let max_shrink = clip.duration - 0.25;
+            let min_shift = if clip.is_photo { -clip.timeline_start } else { (-clip.source_start).max(-clip.timeline_start) };
+            let delta = dt.clamp(min_shift, max_shrink);
+            clip.timeline_start += delta;
+            if !clip.is_photo {
+                clip.source_start += delta;
+            }
+            clip.duration -= delta;
+            dirty = true;
+        } else if rr.dragged() {
+            let dt = rr.drag_delta().x / zoom;
+            let max_dur = (clip.max_source_duration - clip.source_start).max(0.25);
+            clip.duration = (clip.duration + dt).clamp(0.25, max_dur);
+            dirty = true;
+        } else if rb.dragged() {
+            clip.timeline_start = (clip.timeline_start + rb.drag_delta().x / zoom).max(0.0);
+            dirty = true;
+        }
+
+        let badge_txt = if !clip.is_photo && !clip.audio_linked { " [No Audio]" } else { "" };
+        let label = format!("{}{badge_txt}", clip.name);
+        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, elide(ui, &label, sb(11.5), (w - 14.0).max(10.0)), sb(11.5), TEXT);
+    }
+    if dirty {
+        suite.mark_dirty();
+    }
+}
+
+fn draw_audio_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &mut SuiteState) {
+    let mut dirty = false;
+    for clip in &mut suite.audio_clips {
+        let x0 = origin_x + clip.timeline_start * zoom;
+        let w = (clip.duration * zoom).max(16.0);
+        let rect = Rect::from_min_size(pos2(x0, y + 2.0), vec2(w, h - 4.0));
+        let selected = suite.selected == Some(Selection::Audio(clip.id));
+        let fill = if clip.muted { Color32::from_rgb(44, 44, 44) } else { Color32::from_rgb(36, 74, 68) };
+        ui.painter().rect_filled(rect, 4.0, fill);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+
+        let left_h = Rect::from_min_size(rect.min, vec2(8.0, rect.height()));
+        let right_h = Rect::from_min_size(pos2(rect.right() - 8.0, rect.top()), vec2(8.0, rect.height()));
+        let rl = ui.interact(left_h, ui.scope_id().with(("a-l", clip.id)), Sense::drag());
+        let rr = ui.interact(right_h, ui.scope_id().with(("a-r", clip.id)), Sense::drag());
+        let rb = ui.interact(rect, ui.scope_id().with(("a-b", clip.id)), Sense::click_and_drag());
+
+        if rb.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
+            suite.selected = Some(Selection::Audio(clip.id));
+        }
+        if rl.dragged() {
+            let dt = rl.drag_delta().x / zoom;
+            let delta = dt.clamp((-clip.source_start).max(-clip.timeline_start), clip.duration - 0.25);
+            clip.timeline_start += delta;
+            clip.source_start += delta;
+            clip.duration -= delta;
+            dirty = true;
+        } else if rr.dragged() {
+            let dt = rr.drag_delta().x / zoom;
+            let max_dur = (clip.max_source_duration - clip.source_start).max(0.25);
+            clip.duration = (clip.duration + dt).clamp(0.25, max_dur);
+            dirty = true;
+        } else if rb.dragged() {
+            clip.timeline_start = (clip.timeline_start + rb.drag_delta().x / zoom).max(0.0);
+            dirty = true;
+        }
+
+        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, elide(ui, &clip.name, sb(11.5), (w - 14.0).max(10.0)), sb(11.5), TEXT);
+    }
+    if dirty {
+        suite.mark_dirty();
+    }
+}
+
+fn draw_text_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &mut SuiteState) {
+    let mut dirty = false;
+    for clip in &mut suite.text_clips {
+        let x0 = origin_x + clip.timeline_start * zoom;
+        let w = (clip.duration * zoom).max(16.0);
+        let rect = Rect::from_min_size(pos2(x0, y + 2.0), vec2(w, h - 4.0));
+        let selected = suite.selected == Some(Selection::Text(clip.id));
+        ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(88, 56, 46));
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+
+        let left_h = Rect::from_min_size(rect.min, vec2(8.0, rect.height()));
+        let right_h = Rect::from_min_size(pos2(rect.right() - 8.0, rect.top()), vec2(8.0, rect.height()));
+        let rl = ui.interact(left_h, ui.scope_id().with(("t-l", clip.id)), Sense::drag());
+        let rr = ui.interact(right_h, ui.scope_id().with(("t-r", clip.id)), Sense::drag());
+        let rb = ui.interact(rect, ui.scope_id().with(("t-b", clip.id)), Sense::click_and_drag());
+
+        if rb.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
+            suite.selected = Some(Selection::Text(clip.id));
+        }
+        if rl.dragged() {
+            let dt = rl.drag_delta().x / zoom;
+            let delta = dt.clamp(-clip.timeline_start, clip.duration - 0.25);
+            clip.timeline_start += delta;
+            clip.duration -= delta;
+            dirty = true;
+        } else if rr.dragged() {
+            clip.duration = (clip.duration + rr.drag_delta().x / zoom).clamp(0.25, 3600.0);
+            dirty = true;
+        } else if rb.dragged() {
+            clip.timeline_start = (clip.timeline_start + rb.drag_delta().x / zoom).max(0.0);
+            dirty = true;
+        }
+
+        let label = format!("T: {}", clip.overlay.text.lines().next().unwrap_or("Text"));
+        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, elide(ui, &label, sb(11.5), (w - 14.0).max(10.0)), sb(11.5), TEXT);
+    }
+    if dirty {
+        suite.mark_dirty();
+    }
+}
+
+/// In-Suite modal to browse and add videos/screenshots from Kaleido's Library.
+fn library_picker_modal(ui: &mut Ui, full: Rect, s: &mut State) {
+    Area::new(ui.scope_id().with("suite-lib-picker")).order(Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+        ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(160));
+        let modal = Rect::from_center_size(full.center(), vec2(full.width().min(620.0), full.height().min(480.0)));
+        card(ui, modal, PANEL);
+        ui.painter().rect_stroke(modal, R, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let inner = modal.shrink(14.0);
+
+        let head = Rect::from_min_size(inner.min, vec2(inner.width(), 30.0));
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Add from Library", sb(15.0), TEXT);
+        if icon_button(ui, Rect::from_min_size(pos2(head.right() - 28.0, head.top()), vec2(28.0, 28.0)), "lib-pick-close", ico::CLOSE).clicked()
+            || ui.input(|i| i.key_pressed(Key::Escape))
+        {
+            s.suite.library_picker_open = false;
+        }
+
+        // Search box.
+        let search_r = Rect::from_min_size(pos2(inner.left(), head.bottom() + 8.0), vec2(inner.width(), 32.0));
+        card(ui, search_r, SUNK);
+        let mut s_ui = ui.new_child(UiBuilder::new().max_rect(search_r.shrink2(vec2(10.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+        s_ui.add(TextEdit::singleline(&mut s.suite.library_picker_search).hint_text("Search Library videos & screenshots…").frame(Frame::NONE).desired_width(search_r.width() - 20.0).font(f(13.0)).text_color(TEXT));
+
+        let list_r = Rect::from_min_max(pos2(inner.left(), search_r.bottom() + 10.0), pos2(inner.right(), inner.bottom() - 40.0));
+        let q = s.suite.library_picker_search.trim().to_lowercase();
+        let items: Vec<_> = s.items.iter().filter(|it| q.is_empty() || it.name.to_lowercase().contains(&q) || it.app.to_lowercase().contains(&q)).cloned().collect();
+
+        let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list_r));
+        list_ui.spacing_mut().item_spacing.y = 4.0;
+        ScrollArea::vertical().id_salt("suite-lib-pick-scroll").auto_shrink(false).show(&mut list_ui, |ui| {
+            if items.is_empty() {
+                ui.painter().text(list_r.center(), Align2::CENTER_CENTER, "No Library files found", f(13.0), FAINT);
+            }
+            for item in &items {
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                card(ui, row, INSET);
+                let kind = if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO };
+                ui.painter().text(row.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, kind, icon(14.0), DIM);
+                let already = s.suite.media.iter().any(|m| m.path == item.path);
+                let btn_lbl = if already { "Added" } else { "Add" };
+                let bw = button_w(ui, "", btn_lbl, false);
+                let br = Rect::from_min_size(pos2(row.right() - bw - 6.0, row.center().y - 14.0), vec2(bw, 28.0));
+                ui.painter().text(row.left_center() + vec2(34.0, 0.0), Align2::LEFT_CENTER, elide(ui, &item.title(), sb(13.0), br.left() - row.left() - 44.0), sb(13.0), TEXT);
+                if button(ui, br, ("lib-add", item.path.to_string_lossy().len()), "", btn_lbl, false, if already { Kind::Ghost } else { Kind::Plain }).clicked() && !already {
+                    s.actions.push(Action::AddToSuite(item.path.clone()));
+                }
+            }
+        });
+
+        let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 32.0), inner.max);
+        let done_w = button_w(ui, "", "Done", false);
+        if button(ui, Rect::from_min_size(pos2(foot.right() - done_w, foot.top()), vec2(done_w, 32.0)), "lib-pick-done", "", "Done", false, Kind::Plain).clicked() {
+            s.suite.library_picker_open = false;
+        }
+    });
+}
+
+/// Export modal matching every option from the user's reference export panel.
+fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
+    Area::new(ui.scope_id().with("suite-export-modal")).order(Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
+        ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(170));
+        let modal = Rect::from_center_size(full.center(), vec2(490.0, 640.0f32.min(full.height() - 24.0)));
+        card(ui, modal, PANEL);
+        ui.painter().rect_stroke(modal, R, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        let inner = modal.shrink(18.0);
+        let exporting = s.suite.export_progress.is_some();
+
+        // Header.
+        let head = Rect::from_min_size(inner.min, vec2(inner.width(), 28.0));
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Export", sb(16.0), TEXT);
+        if !exporting
+            && (icon_button(ui, Rect::from_min_size(pos2(head.right() - 28.0, head.top()), vec2(28.0, 28.0)), "exp-close", ico::CLOSE).clicked()
+                || ui.input(|i| i.key_pressed(Key::Escape)))
+        {
+            s.suite.export_open = false;
+        }
+
+        let body = Rect::from_min_max(pos2(inner.left(), head.bottom() + 10.0), pos2(inner.right(), inner.bottom() - 48.0));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(body));
+        child.spacing_mut().item_spacing.y = 8.0;
+
+        let label_w = 132.0;
+        let field_x = |row: Rect| row.left() + label_w;
+        let field_w = |row: Rect| (row.width() - label_w).max(120.0);
+        let src_size = s.suite.source_size();
+
+        ScrollArea::vertical().id_salt("suite-export-scroll").auto_shrink(false).show(&mut child, |ui| {
+            // Export timeline.
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Export timeline", f(13.0), DIM);
+            ui.painter().text(pos2(field_x(r), r.center().y), Align2::LEFT_CENTER, &s.suite.export.timeline_name, f(13.0), TEXT);
+
+            // Name.
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Name", f(13.0), TEXT);
+            let well = Rect::from_min_size(pos2(field_x(r), r.top()), vec2(field_w(r), 32.0));
+            card(ui, well, SUNK);
+            let mut te = ui.new_child(UiBuilder::new().max_rect(well.shrink2(vec2(10.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+            te.add(TextEdit::singleline(&mut s.suite.export.name).hint_text("File name").frame(Frame::NONE).desired_width(well.width() - 20.0).font(f(13.0)).text_color(TEXT));
+
+            // Export to + folder picker.
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Export to", f(13.0), TEXT);
+            let pick_r = Rect::from_min_size(pos2(r.right() - 34.0, r.top()), vec2(34.0, 32.0));
+            let path_r = Rect::from_min_max(pos2(field_x(r), r.top()), pos2(pick_r.left() - 6.0, r.bottom()));
+            card(ui, path_r, SUNK);
+            let out_str = s.suite.export.output_path().display().to_string().replace('\\', "/");
+            ui.painter().text(path_r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, elide_front(ui, &out_str, f(12.5), path_r.width() - 18.0), f(12.5), TEXT);
+            card(ui, pick_r, INSET);
+            if icon_button(ui, pick_r, "exp-folder", ico::FOLDER).on_hover_text("Choose export folder").clicked() {
+                s.actions.push(Action::PickExportFolder);
+            }
+
+            // Divider.
+            let (div, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+            ui.painter().hline(div.x_range(), div.center().y, Stroke::new(1.0, LINE));
+
+            // [x] Video ^ collapsible header.
+            let (vh, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+            let chk = Rect::from_min_size(pos2(vh.left(), vh.center().y - 9.0), vec2(18.0, 18.0));
+            let chk_resp = ui.interact(chk, ui.scope_id().with("exp-vid-chk"), Sense::click());
+            ui.painter().rect_filled(chk, 3.0, if s.suite.export.include_video { ACCENT } else { SUNK });
+            if s.suite.export.include_video {
+                ui.painter().text(chk.center(), Align2::CENTER_CENTER, ico::CHECK, icon(11.0), TEXT);
+            }
+            if chk_resp.clicked() {
+                s.suite.export.include_video = !s.suite.export.include_video;
+            }
+            let exp_hit = ui.interact(Rect::from_min_max(pos2(chk.right() + 8.0, vh.top()), vh.max), ui.scope_id().with("exp-vid-fold"), Sense::click());
+            ui.painter().text(pos2(chk.right() + 10.0, vh.center().y), Align2::LEFT_CENTER, "Video", sb(13.5), TEXT);
+            ui.painter().text(pos2(chk.right() + 56.0, vh.center().y), Align2::LEFT_CENTER, if s.suite.export.video_expanded { ico::UP } else { ico::DOWN }, icon(10.0), DIM);
+            if exp_hit.clicked() {
+                s.suite.export.video_expanded = !s.suite.export.video_expanded;
+            }
+
+            if s.suite.export.include_video && s.suite.export.video_expanded {
+                // Resolution.
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Resolution", f(13.0), TEXT);
+                let res_names: Vec<&str> = RESOLUTIONS.iter().map(|(n, ..)| *n).collect();
+                if let Some(pick) = dropdown(ui, Rect::from_min_size(pos2(field_x(r), r.top()), vec2(field_w(r), 32.0)), "exp-res", &res_names, s.suite.export.resolution) {
+                    s.suite.export.resolution = pick;
+                    s.suite.export.sync_preset_bitrate(src_size);
+                }
+
+                // Bit rate preset + tooltip.
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Bit rate", f(13.0), TEXT);
+                let help_r = Rect::from_min_size(pos2(r.left() + 52.0, r.center().y - 9.0), vec2(18.0, 18.0));
+                ui.painter().text(help_r.center(), Align2::CENTER_CENTER, ico::HELP, icon(12.0), DIM);
+                ui.interact(help_r, ui.scope_id().with("exp-br-help"), Sense::hover())
+                    .on_hover_text("Higher Kbps gives sharper video and larger files. CBR keeps a constant rate; VBR adapts to scene motion.");
+                if let Some(pick) = dropdown(ui, Rect::from_min_size(pos2(field_x(r), r.top()), vec2(field_w(r), 32.0)), "exp-br-preset", &BitratePreset::ALL, s.suite.export.bitrate_preset.index()) {
+                    s.suite.export.bitrate_preset = BitratePreset::from_index(pick);
+                    s.suite.export.sync_preset_bitrate(src_size);
+                }
+
+                // Numeric Kbps input.
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                let kbps_box = Rect::from_min_size(pos2(field_x(r), r.top()), vec2((field_w(r) - 46.0).max(90.0), 32.0));
+                card(ui, kbps_box, SUNK);
+                let mut te = ui.new_child(UiBuilder::new().max_rect(kbps_box.shrink2(vec2(10.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+                if te.add(TextEdit::singleline(&mut s.suite.export.bitrate_kbps_text).hint_text("Bitrate Kbps").frame(Frame::NONE).desired_width(kbps_box.width() - 20.0).font(mono(13.0)).text_color(TEXT)).changed() {
+                    s.suite.export.bitrate_preset = BitratePreset::Custom;
+                }
+                ui.painter().text(pos2(kbps_box.right() + 10.0, r.center().y), Align2::LEFT_CENTER, "Kbps", f(12.5), DIM);
+
+                // CBR / VBR radio buttons.
+                for (mode, label) in [(RateControl::Cbr, "CBR (Static Bit Rate)"), (RateControl::Vbr, "VBR (Variable Bit Rate)")] {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                    let hit_r = Rect::from_min_size(pos2(field_x(r), r.top()), vec2(field_w(r), 24.0));
+                    let resp = ui.interact(hit_r, ui.scope_id().with(("exp-rc", label)), Sense::click());
+                    let c = pos2(hit_r.left() + 8.0, hit_r.center().y);
+                    let active = s.suite.export.rate_control == mode;
+                    ui.painter().circle_stroke(c, 7.0, Stroke::new(1.5, if active { ACCENT } else { DIM }));
+                    if active {
+                        ui.painter().circle_filled(c, 3.5, ACCENT);
+                    }
+                    ui.painter().text(pos2(c.x + 14.0, c.y), Align2::LEFT_CENTER, label, f(12.5), TEXT);
+                    if resp.clicked() {
+                        s.suite.export.rate_control = mode;
+                    }
+                }
+
+                // Codec (from hardware-supported codecs on this PC).
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Codec", f(13.0), TEXT);
+                let codec_names: Vec<&str> = s
+                    .codecs
+                    .iter()
+                    .map(|c| match c {
+                        Codec::H264 => "H.264",
+                        Codec::Hevc => "HEVC",
+                        Codec::Av1 => "AV1",
+                    })
+                    .collect();
+                let cur_codec = s.suite.export.codec.min(codec_names.len().saturating_sub(1));
+                if !codec_names.is_empty() {
+                    if let Some(pick) = dropdown(ui, Rect::from_min_size(pos2(field_x(r), r.top()), vec2(field_w(r), 32.0)), "exp-codec", &codec_names, cur_codec) {
+                        s.suite.export.codec = pick;
+                    }
+                }
+
+                // Format (mp4, mov, png, jpg).
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Format", f(13.0), TEXT);
+                let fmt_names: Vec<&str> = FORMATS.iter().map(|(n, _)| *n).collect();
+                if let Some(pick) = dropdown(ui, Rect::from_min_size(pos2(field_x(r), r.top()), vec2(field_w(r), 32.0)), "exp-fmt", &fmt_names, s.suite.export.format) {
+                    s.suite.export.format = pick;
+                }
+
+                // Frame rate.
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Frame rate", f(13.0), TEXT);
+                let fps_names: Vec<&str> = FRAME_RATES.iter().map(|(n, _)| *n).collect();
+                if let Some(pick) = dropdown(ui, Rect::from_min_size(pos2(field_x(r), r.top()), vec2(field_w(r), 32.0)), "exp-fps", &fps_names, s.suite.export.fps) {
+                    s.suite.export.fps = pick;
+                    s.suite.export.sync_preset_bitrate(src_size);
+                }
+
+                // Color space.
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Color space", f(13.0), DIM);
+                ui.painter().text(pos2(field_x(r), r.center().y), Align2::LEFT_CENTER, "Rec. 709 SDR", f(13.0), DIM);
+            } else if !s.suite.export.include_video {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Video disabled — timeline audio will export as 48 kHz stereo WAV.", f(12.0), DIM);
+            }
+        });
+
+        // Footer: progress bar or estimated size + Cancel / Export buttons.
+        let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 36.0), inner.max);
+        ui.painter().hline(inner.x_range(), foot.top() - 6.0, Stroke::new(1.0, LINE));
+        if let Some(prog) = s.suite.export_progress {
+            let cancel_w = button_w(ui, "", "Cancel", false);
+            let cancel_r = Rect::from_min_size(pos2(foot.right() - cancel_w, foot.top() + 2.0), vec2(cancel_w, 32.0));
+            let bar_r = Rect::from_min_max(pos2(foot.left(), foot.center().y - 5.0), pos2(cancel_r.left() - 12.0, foot.center().y + 5.0));
+            ui.painter().rect_filled(bar_r, 4.0, SUNK);
+            ui.painter().rect_filled(Rect::from_min_size(bar_r.min, vec2(bar_r.width() * prog.clamp(0.0, 1.0), bar_r.height())), 4.0, ACCENT);
+            ui.painter().text(pos2(bar_r.left(), bar_r.top() - 10.0), Align2::LEFT_CENTER, format!("Exporting {:.0}%", prog * 100.0), f(11.5), DIM);
+            if button(ui, cancel_r, "exp-abort", "", "Cancel", false, Kind::Ghost).clicked() {
+                s.actions.push(Action::CancelSuiteExport);
+            }
+        } else {
+            let est_mb = (s.suite.export.bitrate_kbps(src_size) as f32 / 8.0) * s.suite.duration() / 1024.0;
+            let est = if s.suite.export.format().is_image() {
+                "Still image".to_owned()
+            } else {
+                format!("Est. {:.1} MB · {}", est_mb, clock(s.suite.duration()))
+            };
+            ui.painter().text(foot.left_center(), Align2::LEFT_CENTER, est, f(12.0), DIM);
+            let exp_w = button_w(ui, ico::SAVE, "Export", false);
+            let can_w = button_w(ui, "", "Cancel", false);
+            let exp_r = Rect::from_min_size(pos2(foot.right() - exp_w, foot.top() + 2.0), vec2(exp_w, 32.0));
+            let can_r = Rect::from_min_size(pos2(exp_r.left() - can_w - 6.0, foot.top() + 2.0), vec2(can_w, 32.0));
+            if button(ui, can_r, "exp-cancel", "", "Cancel", false, Kind::Ghost).clicked() {
+                s.suite.export_open = false;
+            }
+            if button(ui, exp_r, "exp-go", ico::SAVE, "Export", false, Kind::Plain).clicked() {
+                s.actions.push(Action::StartSuiteExport);
+            }
+        }
+    });
+}

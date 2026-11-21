@@ -150,17 +150,30 @@ pub struct Encoder {
     bitrate: u32,
 }
 
+/// Rate control mode for video encoding.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RateControl {
+    #[default]
+    Cbr,
+    Vbr,
+}
+
 impl Encoder {
     /// Finds a hardware encoder that works with the capture device. Each one only
     /// accepts a device on its own GPU, so on a two-GPU laptop the first few can fail.
     pub fn new(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32) -> Result<Self> {
+        Self::new_with_mode(manager, codec, size, fps, bitrate, RateControl::Cbr)
+    }
+
+    /// Same as `new`, with explicit CBR or VBR rate control (used by Suite export).
+    pub fn new_with_mode(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl) -> Result<Self> {
         let mut last_error = Error::from(MF_E_TOPO_CODEC_NOT_FOUND);
         if RUNNING.load(Relaxed) >= LIMIT.load(Relaxed) {
             return Err(E_OUTOFMEMORY.into());
         }
         unsafe {
             for candidate in candidates(codec)? {
-                match Self::start(&candidate, manager, codec, size, fps, bitrate) {
+                match Self::start(&candidate, manager, codec, size, fps, bitrate, rate_control) {
                     Ok(encoder) => return Ok(encoder),
                     Err(e) => {
                         last_error = e;
@@ -172,7 +185,7 @@ impl Encoder {
         Err(last_error)
     }
 
-    unsafe fn start(candidate: &IMFActivate, manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32) -> Result<Self> {
+    unsafe fn start(candidate: &IMFActivate, manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl) -> Result<Self> {
         unsafe {
             let (mut text, mut length) = (PWSTR::null(), 0);
             candidate.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut text, &mut length)?;
@@ -186,7 +199,11 @@ impl Encoder {
 
             // Encoder options are best effort: not every driver knows every one.
             if let Ok(options) = transform.cast::<ICodecAPI>() {
-                let _ = options.SetValue(&CODECAPI_AVEncCommonRateControlMode, &number(eAVEncCommonRateControlMode_CBR.0 as u32));
+                let mode = match rate_control {
+                    RateControl::Cbr => eAVEncCommonRateControlMode_CBR.0 as u32,
+                    RateControl::Vbr => eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32,
+                };
+                let _ = options.SetValue(&CODECAPI_AVEncCommonRateControlMode, &number(mode));
                 let _ = options.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &number(bitrate));
                 // A keyframe every two seconds: the grain at which a clip can start.
                 let _ = options.SetValue(&CODECAPI_AVEncMPVGOPSize, &number(fps * 2));
@@ -251,6 +268,62 @@ impl Encoder {
         state.waiting.push_back((sample, pts));
         self.core.feed(&mut state)?;
         Ok(!displaced)
+    }
+
+    /// Hands a frame to the encoder for offline export, waiting if the queue is
+    /// full so no frame is ever dropped.
+    pub fn push_sync(&mut self, frame: &ID3D11Texture2D, pts: i64, duration: i64) -> Result<()> {
+        let sample = unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, frame, 0, false)?;
+            buffer.SetCurrentLength(buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(pts)?;
+            sample.SetSampleDuration(duration)?;
+            sample
+        };
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            {
+                let mut state = self.core.state.lock().unwrap();
+                if let Some(why) = state.failed.take() {
+                    return Err(why);
+                }
+                if state.waiting.len() < WAITING {
+                    state.waiting.push_back((sample, pts));
+                    self.core.feed(&mut state)?;
+                    return Ok(());
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::from(E_OUTOFMEMORY));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Drains remaining packets after all offline frames have been pushed.
+    pub fn drain(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        while !self.core.state.lock().unwrap().waiting.is_empty() && Instant::now() < deadline {
+            packets.extend(self.packets.try_iter());
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        unsafe {
+            let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+        }
+        let mut quiet = Instant::now();
+        while quiet.elapsed() < std::time::Duration::from_millis(120) && Instant::now() < deadline {
+            let before = packets.len();
+            packets.extend(self.packets.try_iter());
+            if packets.len() > before {
+                quiet = Instant::now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        self.core.state.lock().unwrap().failed.take().map_or(Ok(()), Err)
     }
 
     /// Asks for a keyframe soon, so that a paused recording can go on without

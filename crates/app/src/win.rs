@@ -19,7 +19,7 @@ use windows::{
         },
         UI::{
             Shell::{
-                FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Videos, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
+                FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Downloads, FOLDERID_Videos, FOS_ALLOWMULTISELECT, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
                 SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW,
             },
             WindowsAndMessaging::{MB_OK, SW_SHOWNORMAL},
@@ -51,6 +51,15 @@ pub fn videos() -> PathBuf {
     }
     let known = unsafe { SHGetKnownFolderPath(&FOLDERID_Videos, KF_FLAG_DEFAULT, None).ok().and_then(|path| owned(path)) };
     known.map_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Videos"), PathBuf::from)
+}
+
+/// The user's Downloads folder (default destination for Suite exports).
+pub fn downloads() -> PathBuf {
+    if let Some(home) = other_home() {
+        return home.join("Downloads");
+    }
+    let known = unsafe { SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok().and_then(|path| owned(path)) };
+    known.map_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads"), PathBuf::from)
 }
 
 /// Where the settings are kept between runs.
@@ -125,6 +134,52 @@ pub fn pick_file(now: Option<&Path>, media: crate::settings::Media) -> Option<Pa
         }
         dialog.Show(None).ok()?;
         owned(dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?).map(PathBuf::from)
+    }
+}
+
+/// Asks the user to select one or more video or photo files from disk for Suite.
+pub fn pick_media_files(start: Option<&Path>) -> Vec<PathBuf> {
+    unsafe {
+        let Ok(dialog) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) else {
+            return Vec::new();
+        };
+        if let Ok(opts) = dialog.GetOptions() {
+            let _ = dialog.SetOptions(opts | FOS_ALLOWMULTISELECT);
+        }
+        let kinds = [
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
+                pszName: w!("Videos and Photos"),
+                pszSpec: w!("*.mp4;*.mov;*.mkv;*.avi;*.wmv;*.png;*.jpg;*.jpeg;*.bmp;*.gif"),
+            },
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
+                pszName: w!("Videos"),
+                pszSpec: w!("*.mp4;*.mov;*.mkv;*.avi;*.wmv"),
+            },
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
+                pszName: w!("Photos"),
+                pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif"),
+            },
+        ];
+        let _ = dialog.SetFileTypes(&kinds);
+        if let Some(folder) = start.filter(|folder| folder.is_dir()) {
+            if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder.as_os_str()), None) {
+                let _ = dialog.SetFolder(&item);
+            }
+        }
+        if dialog.Show(None).is_err() {
+            return Vec::new();
+        }
+        let Ok(results) = dialog.GetResults() else { return Vec::new() };
+        let count = results.GetCount().unwrap_or(0);
+        let mut out = Vec::new();
+        for i in 0..count {
+            if let Ok(item) = results.GetItemAt(i) {
+                if let Some(path) = item.GetDisplayName(SIGDN_FILESYSPATH).ok().and_then(|p| owned(p)) {
+                    out.push(PathBuf::from(path));
+                }
+            }
+        }
+        out
     }
 }
 

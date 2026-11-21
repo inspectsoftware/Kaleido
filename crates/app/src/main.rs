@@ -22,6 +22,8 @@ mod raster;
 mod settings;
 mod state;
 mod studio;
+mod suite;
+mod suite_state;
 mod switcher;
 mod win;
 
@@ -56,6 +58,8 @@ struct App {
     settings_file: PathBuf,
     /// Reads the library's files off this thread.
     reader: library::Reader,
+    /// Decodes preview frames, plays audio, and runs offline exports for Suite.
+    suite: suite::SuiteWorker,
     /// The preview picture now on screen.
     shown: u64,
     /// When the display list and the output folder were last looked at.
@@ -104,10 +108,11 @@ impl App {
         shared.switch.lock().unwrap().keys = state.switch_keys();
         *shared.switch_keys.lock().unwrap() = state.switch_text();
         *shared.stage_pairs.lock().unwrap() = state.pairs.clone();
-        let (wake, woken) = (ctx.clone(), ctx.clone());
+        let (wake, woken, wake_suite) = (ctx.clone(), ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        let suite = suite::worker(move || wake_suite.request_repaint());
+        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -221,6 +226,7 @@ impl App {
             state.free = win::free_space(&state.folder);
         }
         library::take(&self.reader, state, ui.ctx());
+        suite::take(&mut self.suite, state, ui.ctx());
 
         for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
             match event {
@@ -323,6 +329,63 @@ impl App {
                 Action::Bookmark => self.engine.send(Command::Bookmark),
                 Action::Stream => self.engine.send(Command::Stream(if state.snap.streaming.is_some() { None } else { state.stream_to() })),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
+                Action::AddToSuite(path) => {
+                    let info = state.details.get(&path).and_then(|d| d.info.as_ref());
+                    let dur = info.map(|i| i.length.as_secs_f32()).filter(|&d| d > 0.0);
+                    let size = info.map_or((1920, 1080), |i| i.size);
+                    let fps = info.map_or(30.0, |i| i.fps as f32);
+                    let has_audio = info.map_or(true, |i| i.audio_tracks > 0);
+                    state.suite.add_media(path.clone(), dur, size, fps, has_audio);
+                    let _ = self.suite.tx.send(suite::SuiteAsk::LoadAsset(path.clone()));
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    state.say(format!("Added {name} to Suite"), false);
+                }
+                Action::ImportSuiteMedia => {
+                    let picked = win::pick_media_files(Some(&state.folder));
+                    let count = picked.len();
+                    for path in picked {
+                        state.suite.add_media(path.clone(), None, (1920, 1080), 30.0, true);
+                        let _ = self.suite.tx.send(suite::SuiteAsk::LoadAsset(path));
+                    }
+                    if count > 0 {
+                        state.say(format!("Added {count} {} to Media", if count == 1 { "file" } else { "files" }), false);
+                    }
+                }
+                Action::PickExportFolder => {
+                    if let Some(folder) = win::pick_folder(&state.suite.export.folder) {
+                        state.suite.export.folder = folder;
+                    }
+                }
+                Action::StartSuiteExport => {
+                    let src_size = state.suite.source_size();
+                    let config = state.suite.export.to_config(&state.codecs, src_size);
+                    let timeline = state.suite.to_timeline_spec();
+                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    self.suite.export_cancel = Some(cancel.clone());
+                    state.suite.export_progress = Some(0.0);
+                    let _ = self.suite.tx.send(suite::SuiteAsk::Export { timeline, config, at_secs: state.suite.playhead, cancel });
+                }
+                Action::CancelSuiteExport => {
+                    if let Some(flag) = &self.suite.export_cancel {
+                        flag.store(true, Relaxed);
+                    }
+                }
+                Action::SuiteExportFrame => {
+                    let src_size = state.suite.source_size();
+                    let (w, h) = state.suite.export.resolved_size(src_size);
+                    let stem = state.suite.export.name.trim();
+                    let stem = if stem.is_empty() { "Frame" } else { stem };
+                    let out = state.suite.export.folder.join(format!("{stem}_frame.png"));
+                    let timeline = state.suite.to_timeline_spec();
+                    let _ = self.suite.tx.send(suite::SuiteAsk::ExportFrame { timeline, at_secs: state.suite.playhead, width: w, height: h, output: out, jpeg: false });
+                }
+                Action::SuitePlayAudio => {
+                    let timeline = state.suite.to_timeline_spec();
+                    let _ = self.suite.tx.send(suite::SuiteAsk::PlayAudio { timeline, start_secs: state.suite.playhead });
+                }
+                Action::SuiteStopAudio => {
+                    let _ = self.suite.tx.send(suite::SuiteAsk::StopAudio);
+                }
             }
         }
         self.carry_out();
@@ -626,7 +689,7 @@ mod shots {
         let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
         state.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
         state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
-        state.side = 1;
+        state.side = 2;
         state.free = Some(212 << 30);
         let made = [
             ("Starfall Clip 2026-11-14 20-15-02", "Starfall", FileKind::Clip, 20, 3),
@@ -832,7 +895,7 @@ mod shots {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
         let mut state = State::new(root.join("hardware-test"));
-        state.side = 1;
+        state.side = 2;
         state.scan();
         assert!(state.items.len() >= 3, "expected a recording, a clip and a screenshot");
         let reader = library::reader(Some(root.join("hardware-test-thumbnails")), || {});
@@ -878,7 +941,7 @@ mod shots {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
         let mut state = State::new(root.join("hardware-test-trim"));
         state.thumbs = Some(root.join("hardware-test-trim-data"));
-        state.side = 1;
+        state.side = 2;
         state.scan();
         let before: Vec<PathBuf> = state.items.iter().map(|item| item.path.clone()).collect();
         let whole = state.items.iter().find(|item| item.kind == state::FileKind::Recording && !item.name.contains("trim")).expect("run the engine's hardware tests first").path.clone();
@@ -931,5 +994,49 @@ mod shots {
         // From the keyframe at or before 2.5 s (they are 2 s apart) to 5 s.
         assert!((2.4..4.8).contains(&copy.length.as_secs_f32()), "{copy:?}");
         std::fs::remove_file(&made[0].path).unwrap();
+    }
+
+    #[test]
+    fn render_suite() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
+        state.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
+        state.codecs = vec![kaleido_engine::Codec::H264, kaleido_engine::Codec::Hevc];
+        state.side = 1;
+        let a1 = state.suite.add_media(PathBuf::from("D:\\Videos\\Kaleido\\Starfall Clip.mp4"), Some(12.0), (1920, 1080), 60.0, true);
+        let a2 = state.suite.add_media(PathBuf::from("D:\\Videos\\Kaleido\\Cover.png"), Some(5.0), (1920, 1080), 0.0, false);
+        state.suite.add_asset_to_timeline(a1, Some(0.0));
+        state.suite.add_asset_to_timeline(a2, Some(12.0));
+        state.suite.playhead = 4.0;
+        state.suite.add_text_clip();
+        state.suite.selected = Some(suite_state::Selection::Video(state.suite.video_clips[0].id));
+        state.suite.detach_audio();
+        state.suite.selected = Some(suite_state::Selection::Video(state.suite.video_clips[0].id));
+
+        let mut step = 0;
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            draw(ui, &mut state);
+        });
+        harness.run_steps(3);
+        harness.render().unwrap().save(out.join("suite.png")).unwrap();
+        drop(harness);
+
+        state.suite.export_open = true;
+        let mut step = 0;
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            draw(ui, &mut state);
+        });
+        harness.run_steps(3);
+        harness.render().unwrap().save(out.join("suite-export.png")).unwrap();
     }
 }

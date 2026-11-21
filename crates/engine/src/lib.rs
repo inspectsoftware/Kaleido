@@ -39,20 +39,23 @@ pub mod replay;
 mod rtmp;
 mod sound;
 mod stage;
+pub mod suite_export;
+pub mod suite_fx;
+pub mod suite_play;
 mod voice;
 
 pub use alert::{Alert, Place};
 pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
-pub use encode::{Codec, codecs};
+pub use encode::{Codec, RateControl, codecs};
 #[doc(hidden)]
 pub use encode::limit_encoders;
 pub use gif::gif;
-pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, running, thumbnail_file};
+pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, running, save_picture, thumbnail_file};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};
-pub use sound::Sound;
+pub use sound::{Sound, decode_full};
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE};
