@@ -27,11 +27,11 @@ The owner uses Kaleido on this PC, installed, with real clips in `Videos\Kaleido
 ## Every feature or bugfix ends with a new installer
 
 The owner tests each change by installing it. A change is finished when its installer
-is in `installers\` and you have told the owner its path.
+is in `%USERPROFILE%\Downloads\` and you have told the owner its path.
 
 Run `tools\release.ps1 <version> "<commit subject>" "<what changed>"`. It sets the
 version (the patch number up for a fix, the minor number for a feature), runs the
-tests, builds, compiles `installers\Kaleido-<version>-setup.exe`, starts the built
+tests, builds, compiles `%USERPROFILE%\Downloads\Kaleido-<version>-setup.exe`, starts the built
 app once, and commits. Add `-Hardware` when the engine changed: it also runs the
 tests that need this PC's display and GPUs. Then tell the owner the installer's path.
 
