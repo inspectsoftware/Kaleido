@@ -122,6 +122,39 @@ impl TimelineSpec {
         let t = self.text_clips.iter().map(|c| c.timeline_start + c.duration).fold(0.0f32, f32::max);
         v.max(a).max(t)
     }
+
+    /// Returns a content fingerprint of all audible tracks & clip timings so the
+    /// audio playback worker can reuse an already-mixed timeline buffer on Play/Pause.
+    pub fn audio_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.duration().to_bits().hash(&mut h);
+        for v in &self.video_clips {
+            if !v.is_photo && v.audio_linked && !v.muted && v.volume > 1e-4 && v.duration > 0.0 {
+                1u8.hash(&mut h);
+                v.path.hash(&mut h);
+                v.timeline_start.to_bits().hash(&mut h);
+                v.source_start.to_bits().hash(&mut h);
+                v.duration.to_bits().hash(&mut h);
+                v.volume.to_bits().hash(&mut h);
+                v.effects.fade_in.to_bits().hash(&mut h);
+                v.effects.fade_out.to_bits().hash(&mut h);
+            }
+        }
+        for a in &self.audio_clips {
+            if !a.muted && a.volume > 1e-4 && a.duration > 0.0 {
+                2u8.hash(&mut h);
+                a.path.hash(&mut h);
+                a.timeline_start.to_bits().hash(&mut h);
+                a.source_start.to_bits().hash(&mut h);
+                a.duration.to_bits().hash(&mut h);
+                a.volume.to_bits().hash(&mut h);
+                a.fade_in.to_bits().hash(&mut h);
+                a.fade_out.to_bits().hash(&mut h);
+            }
+        }
+        h.finish()
+    }
 }
 
 /// Mixes all audible clips in `timeline` into a 48 kHz stereo `f32` buffer.
@@ -217,7 +250,12 @@ pub fn render_frame_ex(
     let mut undecodable = false;
 
     // Active video/photo clip at timestamp `t` (topmost/last clip wins if overlapping during drag).
-    if let Some(clip) = timeline.video_clips.iter().rfind(|c| t >= c.timeline_start && t < c.timeline_start + c.duration) {
+    if let Some(clip) = timeline
+        .video_clips
+        .iter()
+        .rfind(|c| t >= c.timeline_start && t < c.timeline_start + c.duration)
+        .or_else(|| timeline.video_clips.iter().rfind(|c| t >= c.timeline_start && t <= c.timeline_start + c.duration + 1e-3))
+    {
         let local_t = (t - clip.timeline_start).max(0.0);
         let raw = if clip.is_photo {
             photos

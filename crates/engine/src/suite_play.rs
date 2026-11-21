@@ -1,11 +1,12 @@
 //! Lightweight WASAPI shared-mode audio playback for Suite timeline preview.
 //! Keeps a persistent low-latency WASAPI render stream alive while active so
-//! pressing Play outputs audio immediately without Windows stream-start fade-in.
+//! pressing Play outputs audio immediately without Windows stream-start fade-in,
+//! and publishes an atomic playback clock so video stays in lockstep with audio.
 use crate::audio::RATE;
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::JoinHandle,
 };
@@ -14,50 +15,116 @@ use windows::Win32::{
     System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
 };
 
+const MODE_IDLE: u32 = 0;
+const MODE_PLAYING: u32 = 1;
+const MODE_FINISHED: u32 = 2;
+const MODE_NO_AUDIO: u32 = 3;
+
+/// Live playback state reported by `AudioClock` for a given playback generation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AudioClockState {
+    /// Audio is still decoding, mixing, or starting for this generation.
+    Pending,
+    /// Audio is actively playing; contains the heard timeline position in seconds.
+    Playing(f32),
+    /// Audio reached the end of the mixed timeline buffer.
+    Finished,
+    /// Timeline has no audible audio (or no output device); drive playback from wall clock.
+    NoAudio,
+}
+
+/// Lock-free master clock shared between the WASAPI playback thread and the Suite UI.
+#[derive(Default)]
+pub struct AudioClock {
+    token: AtomicU64,
+    mode: AtomicU32,
+    heard_frame: AtomicU64,
+}
+
+impl AudioClock {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn state(&self, expected_token: u64) -> AudioClockState {
+        if self.token.load(Ordering::Acquire) != expected_token {
+            return AudioClockState::Pending;
+        }
+        match self.mode.load(Ordering::Acquire) {
+            MODE_PLAYING => AudioClockState::Playing(self.heard_frame.load(Ordering::Relaxed) as f32 / RATE as f32),
+            MODE_FINISHED => AudioClockState::Finished,
+            MODE_NO_AUDIO => AudioClockState::NoAudio,
+            _ => AudioClockState::Pending,
+        }
+    }
+
+    pub fn set_playing(&self, token: u64, heard_frame: u64) {
+        self.heard_frame.store(heard_frame, Ordering::Relaxed);
+        self.mode.store(MODE_PLAYING, Ordering::Release);
+        self.token.store(token, Ordering::Release);
+    }
+
+    pub fn set_finished(&self, token: u64) {
+        self.mode.store(MODE_FINISHED, Ordering::Release);
+        self.token.store(token, Ordering::Release);
+    }
+
+    pub fn set_no_audio(&self, token: u64) {
+        self.mode.store(MODE_NO_AUDIO, Ordering::Release);
+        self.token.store(token, Ordering::Release);
+    }
+
+    pub fn clear(&self) {
+        self.mode.store(MODE_IDLE, Ordering::Release);
+    }
+}
+
 struct PlayCmd {
+    token: u64,
     samples: Arc<[[f32; 2]]>,
     start_frame: usize,
 }
 
 enum StreamState {
     Paused,
-    Playing { samples: Arc<[[f32; 2]]>, pos: f64 },
+    Playing { token: u64, samples: Arc<[[f32; 2]]>, start_frame: usize, pos: f64 },
 }
 
-/// Persistent WASAPI audio output stream for instant-start Suite playback.
+/// Persistent WASAPI audio output stream for instant-start, clock-synced Suite playback.
 pub struct AudioPlayer {
     stop: Arc<AtomicBool>,
     pending: Arc<Mutex<Option<Option<PlayCmd>>>>,
+    clock: Arc<AudioClock>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl AudioPlayer {
-    /// Starts the persistent WASAPI output thread and immediately begins playing
-    /// `samples` from `start_frame` (pre-filling the first buffer before `Start()`).
-    pub fn start(samples: Arc<[[f32; 2]]>, start_frame: usize) -> Self {
+    /// Starts the persistent WASAPI output thread in a warm paused state.
+    pub fn new(clock: Arc<AudioClock>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let pending = Arc::new(Mutex::new(None));
         let stop_flag = stop.clone();
         let pending_bg = pending.clone();
-        let initial = PlayCmd { samples, start_frame };
+        let clock_bg = clock.clone();
         let thread = std::thread::Builder::new()
             .name("kaleido-suite-play".into())
             .spawn(move || {
-                let _ = run_playback(initial, &pending_bg, &stop_flag);
+                let _ = run_playback(&pending_bg, &clock_bg, &stop_flag);
             })
             .ok();
-        Self { stop, pending, thread }
+        Self { stop, pending, clock, thread }
     }
 
     /// Immediately switches playback to `samples` at `start_frame` on the already-open stream.
-    pub fn play(&self, samples: Arc<[[f32; 2]]>, start_frame: usize) {
+    pub fn play(&self, token: u64, samples: Arc<[[f32; 2]]>, start_frame: usize) {
         if let Ok(mut guard) = self.pending.lock() {
-            *guard = Some(Some(PlayCmd { samples, start_frame }));
+            *guard = Some(Some(PlayCmd { token, samples, start_frame }));
         }
     }
 
     /// Immediately silences playback without tearing down the WASAPI stream.
     pub fn pause(&self) {
+        self.clock.clear();
         if let Ok(mut guard) = self.pending.lock() {
             *guard = Some(None);
         }
@@ -69,7 +136,8 @@ impl AudioPlayer {
     }
 
     pub fn stop(&mut self) {
-        self.stop.store(true, Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
+        self.clock.clear();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -95,16 +163,10 @@ unsafe fn write_frames(
         for i in 0..frames {
             let frame = match state {
                 StreamState::Paused => [0.0f32, 0.0f32],
-                StreamState::Playing { samples, pos } => {
+                StreamState::Playing { samples, pos, .. } => {
                     let idx = *pos as usize;
-                    if idx < samples.len() {
-                        let s = samples[idx];
-                        *pos += step;
-                        s
-                    } else {
-                        *state = StreamState::Paused;
-                        [0.0, 0.0]
-                    }
+                    *pos += step;
+                    if idx < samples.len() { samples[idx] } else { [0.0, 0.0] }
                 }
             };
             let base = ptr.add(i * out_channels * bytes_per_sample);
@@ -132,8 +194,8 @@ unsafe fn write_frames(
 }
 
 fn run_playback(
-    initial: PlayCmd,
     pending: &Mutex<Option<Option<PlayCmd>>>,
+    clock: &AudioClock,
     stop: &AtomicBool,
 ) -> windows::core::Result<()> {
     unsafe {
@@ -152,7 +214,7 @@ fn run_playback(
         };
         let bytes_per_sample = (mix.wBitsPerSample / 8).max(1) as usize;
 
-        // Request a low-latency buffer (30 ms) so Play/Pause responds instantaneously.
+        // Request a low-latency buffer (~30 ms) so Play/Pause responds instantaneously.
         let mut default_period = 0i64;
         let mut min_period = 0i64;
         let _ = client.GetDevicePeriod(Some(&mut default_period), Some(&mut min_period));
@@ -161,47 +223,96 @@ fn run_playback(
         CoTaskMemFree(Some(mix_ptr as _));
         init?;
 
-        let buffer_frames = client.GetBufferSize()?;
+        let buffer_frames = client.GetBufferSize()? as usize;
         let render: IAudioRenderClient = client.GetService()?;
         let step = RATE as f64 / out_rate as f64;
-        let mut state = StreamState::Playing {
-            samples: initial.samples,
-            pos: initial.start_frame as f64,
-        };
+        // While paused, keep only ~1 device period (~10 ms) of silence queued so the
+        // WASAPI stream stays warm (no Windows fade-in) while new audio starts within 10 ms.
+        let period_frames = (((default_period.max(100_000) as f64) / 10_000_000.0) * out_rate as f64).ceil() as usize;
+        let idle_cushion = period_frames.clamp(1, (buffer_frames / 2).max(1));
 
-        // Pre-fill the buffer BEFORE Start() so Windows Audio Engine outputs audio
-        // immediately from frame 0 without ramping out of an empty buffer.
+        let mut state = StreamState::Paused;
         if buffer_frames > 0 {
-            let ptr = render.GetBuffer(buffer_frames)?;
-            write_frames(ptr, buffer_frames as usize, out_channels, bytes_per_sample, is_float, step, &mut state);
-            render.ReleaseBuffer(buffer_frames, 0)?;
+            let prefill = idle_cushion.min(buffer_frames);
+            let ptr = render.GetBuffer(prefill as u32)?;
+            write_frames(ptr, prefill, out_channels, bytes_per_sample, is_float, step, &mut state);
+            render.ReleaseBuffer(prefill as u32, 0)?;
         }
         client.Start()?;
 
-        while !stop.load(Relaxed) {
+        while !stop.load(Ordering::Relaxed) {
             if let Ok(mut guard) = pending.lock() {
                 if let Some(cmd) = guard.take() {
                     state = match cmd {
                         Some(play) => StreamState::Playing {
+                            token: play.token,
                             samples: play.samples,
+                            start_frame: play.start_frame,
                             pos: play.start_frame as f64,
                         },
-                        None => StreamState::Paused,
+                        None => {
+                            clock.clear();
+                            StreamState::Paused
+                        }
                     };
                 }
             }
-            let padding = client.GetCurrentPadding()?;
-            let avail = buffer_frames.saturating_sub(padding) as usize;
-            if avail == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(3));
-                continue;
+            let padding = client.GetCurrentPadding()? as usize;
+            let avail = buffer_frames.saturating_sub(padding);
+            match &mut state {
+                StreamState::Paused => {
+                    if padding < idle_cushion && avail > 0 {
+                        let to_write = (idle_cushion - padding).min(avail);
+                        let ptr = render.GetBuffer(to_write as u32)?;
+                        write_frames(ptr, to_write, out_channels, bytes_per_sample, is_float, step, &mut state);
+                        render.ReleaseBuffer(to_write as u32, 0)?;
+                    }
+                }
+                StreamState::Playing { .. } => {
+                    let written = if avail > 0 {
+                        let ptr = render.GetBuffer(avail as u32)?;
+                        write_frames(ptr, avail, out_channels, bytes_per_sample, is_float, step, &mut state);
+                        render.ReleaseBuffer(avail as u32, 0)?;
+                        avail
+                    } else {
+                        0
+                    };
+                    if let StreamState::Playing { token, samples, start_frame, pos } = &state {
+                        let buffered = padding + written;
+                        let heard = (*pos - buffered as f64 * step).max(*start_frame as f64);
+                        if heard >= samples.len() as f64 {
+                            clock.set_finished(*token);
+                            state = StreamState::Paused;
+                        } else {
+                            clock.set_playing(*token, heard as u64);
+                        }
+                    }
+                }
             }
-            let ptr = render.GetBuffer(avail as u32)?;
-            write_frames(ptr, avail, out_channels, bytes_per_sample, is_float, step, &mut state);
-            render.ReleaseBuffer(avail as u32, 0)?;
-            std::thread::sleep(std::time::Duration::from_millis(3));
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let _ = client.Stop();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_clock_tracks_generation_and_modes() {
+        let clock = AudioClock::new();
+        assert_eq!(clock.state(1), AudioClockState::Pending);
+        clock.set_playing(1, RATE as u64 * 2);
+        assert_eq!(clock.state(1), AudioClockState::Playing(2.0));
+        // A newer generation sees Pending until the audio thread catches up.
+        assert_eq!(clock.state(2), AudioClockState::Pending);
+        clock.set_no_audio(2);
+        assert_eq!(clock.state(2), AudioClockState::NoAudio);
+        clock.set_finished(2);
+        assert_eq!(clock.state(2), AudioClockState::Finished);
+        clock.clear();
+        assert_eq!(clock.state(2), AudioClockState::Pending);
     }
 }

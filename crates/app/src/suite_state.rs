@@ -680,6 +680,7 @@ pub struct SuiteState {
     pub projects: Vec<SuiteProject>,
     pub active_project: usize,
     pub playing: bool,
+    pub play_gen: u64,
     pub last_tick: f64,
     /// Asset ID currently being dragged from the Media bin toward the Timeline.
     pub dragging_asset: Option<u64>,
@@ -710,6 +711,7 @@ impl SuiteState {
             projects: vec![first],
             active_project: 0,
             playing: false,
+            play_gen: 0,
             last_tick: 0.0,
             dragging_asset: None,
             library_picker_open: false,

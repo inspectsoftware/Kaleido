@@ -16,7 +16,7 @@ use kaleido_engine::{
         ExportConfig, TimelineSpec, export_still_frame, export_timeline, mix_timeline_audio_cached, render_frame_ex,
     },
     suite_fx::{ColorGrade, Effects, TextAlign, load_photo},
-    suite_play::AudioPlayer,
+    suite_play::{AudioClock, AudioClockState, AudioPlayer},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -33,10 +33,14 @@ type Picture = (usize, usize, Vec<u8>);
 pub enum SuiteAsk {
     LoadAsset(PathBuf),
     RenderPreview { t: f32, exact: bool, timeline: TimelineSpec },
-    PlayAudio { timeline: TimelineSpec, start_secs: f32 },
-    StopAudio,
     Export { timeline: TimelineSpec, config: ExportConfig, at_secs: f32, cancel: Arc<AtomicBool> },
     ExportFrame { timeline: TimelineSpec, at_secs: f32, width: u32, height: u32, output: PathBuf, jpeg: bool },
+}
+
+pub enum AudioAsk {
+    Predecode(PathBuf),
+    Play { token: u64, timeline: TimelineSpec, start_secs: f32 },
+    Pause,
 }
 
 pub enum SuiteFound {
@@ -48,23 +52,128 @@ pub enum SuiteFound {
 
 pub struct SuiteWorker {
     pub tx: Sender<SuiteAsk>,
+    pub audio_tx: Sender<AudioAsk>,
+    pub audio_clock: Arc<AudioClock>,
     pub rx: Receiver<SuiteFound>,
     pub export_cancel: Option<Arc<AtomicBool>>,
 }
 
-/// Spawns the background worker that loads media assets, renders live preview frames,
-/// plays timeline audio via a persistent WASAPI stream, and launches offline exports.
+/// Spawns the background workers: one for media loading, live preview frames, and
+/// offline exports, and a dedicated audio thread for pre-decoding, timeline mixing,
+/// and clock-synced persistent WASAPI playback so video decoding never delays audio.
 pub fn worker(wake: impl Fn() + Send + Sync + 'static) -> SuiteWorker {
     let (tx, rx_in) = channel::<SuiteAsk>();
+    let (audio_tx, audio_rx) = channel::<AudioAsk>();
     let (tx_out, rx) = channel::<SuiteFound>();
+    let audio_clock = Arc::new(AudioClock::new());
     let wake = Arc::new(wake);
+
+    // Dedicated audio thread: pre-decodes video/audio clips, caches timeline mix,
+    // and drives the persistent WASAPI stream without ever blocking on video frames.
+    {
+        let clock = audio_clock.clone();
+        let wake_audio = wake.clone();
+        let _ = std::thread::Builder::new()
+            .name("kaleido-suite-audio".into())
+            .spawn(move || {
+                let mut audio_cache: HashMap<PathBuf, Vec<[f32; 2]>> = HashMap::new();
+                let mut last_mix: Option<(u64, Arc<[[f32; 2]]>)> = None;
+                let mut audio_player: Option<AudioPlayer> = None;
+                let mut predecodes: VecDeque<PathBuf> = VecDeque::new();
+                let mut pending_ctrl: Option<AudioAsk> = None;
+
+                let enqueue = |msg: AudioAsk, predecodes: &mut VecDeque<PathBuf>, pending_ctrl: &mut Option<AudioAsk>| match msg {
+                    AudioAsk::Predecode(path) => {
+                        if !predecodes.contains(&path) {
+                            predecodes.push_back(path);
+                        }
+                    }
+                    ctrl => *pending_ctrl = Some(ctrl),
+                };
+
+                loop {
+                    if pending_ctrl.is_none() && predecodes.is_empty() {
+                        match audio_rx.recv() {
+                            Ok(msg) => enqueue(msg, &mut predecodes, &mut pending_ctrl),
+                            Err(_) => break,
+                        }
+                    }
+                    for msg in audio_rx.try_iter() {
+                        enqueue(msg, &mut predecodes, &mut pending_ctrl);
+                    }
+
+                    // Always prioritize Play/Pause over background Predecode.
+                    if let Some(ctrl) = pending_ctrl.take() {
+                        match ctrl {
+                            AudioAsk::Play { token, timeline, start_secs } => {
+                                let fp = timeline.audio_fingerprint();
+                                let samples = if let Some((cached_fp, cached)) = &last_mix {
+                                    if *cached_fp == fp {
+                                        cached.clone()
+                                    } else {
+                                        let mixed: Arc<[[f32; 2]]> = mix_timeline_audio_cached(&timeline, &mut audio_cache).into();
+                                        last_mix = Some((fp, mixed.clone()));
+                                        mixed
+                                    }
+                                } else {
+                                    let mixed: Arc<[[f32; 2]]> = mix_timeline_audio_cached(&timeline, &mut audio_cache).into();
+                                    last_mix = Some((fp, mixed.clone()));
+                                    mixed
+                                };
+                                let start_frame = ((start_secs.max(0.0) as f64) * 48_000.0).round() as usize;
+                                let has_audible = !samples.is_empty()
+                                    && start_frame < samples.len()
+                                    && samples[start_frame..].iter().any(|s| s[0].abs() > 1e-6 || s[1].abs() > 1e-6);
+                                if has_audible {
+                                    if !audio_player.as_ref().is_some_and(|p| p.is_alive()) {
+                                        audio_player = Some(AudioPlayer::new(clock.clone()));
+                                    }
+                                    if let Some(player) = audio_player.as_ref().filter(|p| p.is_alive()) {
+                                        player.play(token, samples, start_frame);
+                                    } else {
+                                        clock.set_no_audio(token);
+                                    }
+                                } else {
+                                    if let Some(player) = &audio_player {
+                                        player.pause();
+                                    }
+                                    clock.set_no_audio(token);
+                                }
+                                wake_audio();
+                            }
+                            AudioAsk::Pause => {
+                                if let Some(player) = &audio_player {
+                                    player.pause();
+                                } else {
+                                    clock.clear();
+                                }
+                            }
+                            AudioAsk::Predecode(_) => {}
+                        }
+                        continue;
+                    }
+
+                    if let Some(path) = predecodes.pop_front() {
+                        // Pre-warm the persistent WASAPI stream once Suite has audio media.
+                        if !audio_player.as_ref().is_some_and(|p| p.is_alive()) {
+                            audio_player = Some(AudioPlayer::new(clock.clone()));
+                        }
+                        if !audio_cache.contains_key(&path) {
+                            let samples = kaleido_engine::decode_full(&path, 0).unwrap_or_default();
+                            audio_cache.insert(path, samples);
+                        }
+                    }
+                }
+            });
+    }
+
+    // Video preview, asset metadata, and export worker thread.
+    let audio_tx_bg = audio_tx.clone();
     std::thread::Builder::new()
         .name("kaleido-suite".into())
         .spawn(move || {
             let mut viewers = HashMap::new();
             let mut photos = HashMap::new();
-            let mut audio_cache: HashMap<PathBuf, Vec<[f32; 2]>> = HashMap::new();
-            let mut audio_player: Option<AudioPlayer> = None;
             let mut waiting = VecDeque::new();
             loop {
                 if waiting.is_empty() {
@@ -95,15 +204,18 @@ pub fn worker(wake: impl Fn() + Send + Sync + 'static) -> SuiteWorker {
                                 let dur = if samples.is_empty() {
                                     None
                                 } else {
-                                    let secs = (samples.len() as f32 / 48_000.0).max(0.25);
-                                    audio_cache.insert(path.clone(), samples);
-                                    Some(secs)
+                                    Some((samples.len() as f32 / 48_000.0).max(0.25))
                                 };
+                                let _ = audio_tx_bg.send(AudioAsk::Predecode(path.clone()));
                                 (dur, (0, 0), 0.0, true, None)
                             }
                             MediaKind::Video => {
                                 let info = kaleido_engine::probe(&path);
                                 let thumb = win::thumbnail(&path, 320, 180);
+                                let has_audio = info.as_ref().map_or(true, |i| i.audio_tracks > 0);
+                                if has_audio {
+                                    let _ = audio_tx_bg.send(AudioAsk::Predecode(path.clone()));
+                                }
                                 if let Some(info) = info {
                                     (
                                         Some(info.length.as_secs_f32().max(0.5)),
@@ -121,29 +233,12 @@ pub fn worker(wake: impl Fn() + Send + Sync + 'static) -> SuiteWorker {
                         wake();
                     }
                     SuiteAsk::RenderPreview { t, exact, timeline } => {
-                        let (pw, ph) = if exact { (854, 480) } else { (640, 360) };
+                        // Use exact 16:9 even dimensions (800×450) so Viewer::open_within matches
+                        // 1:1 with zero CPU bilinear rescaling on 16:9 recordings.
+                        let (pw, ph) = (800, 450);
                         let (rgba, undecodable) = render_frame_ex(&timeline, t, pw, ph, exact, &mut viewers, &mut photos);
                         let _ = tx_out.send(SuiteFound::Preview { picture: (pw, ph, rgba), undecodable });
                         wake();
-                    }
-                    SuiteAsk::PlayAudio { timeline, start_secs } => {
-                        let mixed = mix_timeline_audio_cached(&timeline, &mut audio_cache);
-                        let start_frame = ((start_secs.max(0.0) as f64) * 48_000.0).round() as usize;
-                        if !mixed.is_empty() && start_frame < mixed.len() {
-                            let samples: Arc<[[f32; 2]]> = mixed.into();
-                            if let Some(player) = audio_player.as_ref().filter(|p| p.is_alive()) {
-                                player.play(samples, start_frame);
-                            } else {
-                                audio_player = Some(AudioPlayer::start(samples, start_frame));
-                            }
-                        } else if let Some(player) = &audio_player {
-                            player.pause();
-                        }
-                    }
-                    SuiteAsk::StopAudio => {
-                        if let Some(player) = &audio_player {
-                            player.pause();
-                        }
                     }
                     SuiteAsk::Export { timeline, config, at_secs, cancel } => {
                         let tx_exp = tx_out.clone();
@@ -176,7 +271,7 @@ pub fn worker(wake: impl Fn() + Send + Sync + 'static) -> SuiteWorker {
             }
         })
         .ok();
-    SuiteWorker { tx, rx, export_cancel: None }
+    SuiteWorker { tx, audio_tx, audio_clock, rx, export_cancel: None }
 }
 
 /// Applies results from `SuiteWorker` into `State` and schedules preview frames when dirty.
@@ -242,23 +337,62 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
         }
     }
 
-    // Advance playhead during playback when Suite is active.
+    // Advance playhead during playback when Suite is active, locked to the WASAPI audio clock.
     if s.side == 1 && s.suite.playing {
         let dt = if s.suite.last_tick > 0.0 { (s.t - s.suite.last_tick).clamp(0.0, 0.1) as f32 } else { 0.0 };
         s.suite.last_tick = s.t;
         let total = s.suite.duration();
         if total <= 0.0 {
             s.suite.playing = false;
-            let _ = worker.tx.send(SuiteAsk::StopAudio);
+            let _ = worker.audio_tx.send(AudioAsk::Pause);
         } else {
-            let proj = s.suite.project_mut();
-            proj.playhead += dt;
-            if proj.playhead >= total {
-                proj.playhead = 0.0;
-                s.suite.playing = false;
-                let _ = worker.tx.send(SuiteAsk::StopAudio);
+            let mut stop_at_end = false;
+            let mut moved = false;
+            match worker.audio_clock.state(s.suite.play_gen) {
+                AudioClockState::Pending => {
+                    // Wait for audio decoding/WASAPI start before advancing the playhead
+                    // so video and audio always launch in exact lockstep.
+                }
+                AudioClockState::Playing(secs) => {
+                    let proj = s.suite.project_mut();
+                    let next = secs.clamp(0.0, total);
+                    if (next - proj.playhead).abs() > 1e-4 {
+                        proj.playhead = next;
+                        moved = true;
+                    }
+                    if proj.playhead >= total {
+                        stop_at_end = true;
+                    }
+                }
+                AudioClockState::Finished => {
+                    let proj = s.suite.project_mut();
+                    if proj.playhead < total - 0.05 {
+                        proj.playhead += dt;
+                        moved = true;
+                        if proj.playhead >= total {
+                            stop_at_end = true;
+                        }
+                    } else {
+                        stop_at_end = true;
+                    }
+                }
+                AudioClockState::NoAudio => {
+                    let proj = s.suite.project_mut();
+                    proj.playhead += dt;
+                    moved = true;
+                    if proj.playhead >= total {
+                        stop_at_end = true;
+                    }
+                }
             }
-            s.suite.mark_dirty();
+            if stop_at_end {
+                s.suite.project_mut().playhead = 0.0;
+                s.suite.playing = false;
+                let _ = worker.audio_tx.send(AudioAsk::Pause);
+                s.suite.mark_dirty();
+            } else if moved {
+                s.suite.mark_dirty();
+            }
         }
     } else {
         s.suite.last_tick = s.t;
@@ -450,6 +584,7 @@ fn toggle_playback(s: &mut State) {
         if s.suite.project().playhead >= s.suite.duration() - 0.05 {
             s.suite.project_mut().playhead = 0.0;
         }
+        s.suite.play_gen = s.suite.play_gen.wrapping_add(1).max(1);
         s.actions.push(Action::SuitePlayAudio);
     } else {
         s.actions.push(Action::SuiteStopAudio);
@@ -982,13 +1117,13 @@ fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
                 }
                 if scrubbing_now {
                     s.suite.mark_scrub_dirty();
-                } else if clicked_now {
+                } else {
                     s.suite.mark_dirty();
                 }
             }
         }
-        // When the user finishes dragging the playhead, snap to an exact full-res frame.
-        if s.suite.scrubbing && !scrubbing_now {
+        // When the user finishes dragging or clicks the timeline, snap to an exact frame.
+        if (s.suite.scrubbing && !scrubbing_now) || (clicked_now && !s.suite.preview_exact) {
             s.suite.mark_dirty();
         }
         s.suite.scrubbing = scrubbing_now;

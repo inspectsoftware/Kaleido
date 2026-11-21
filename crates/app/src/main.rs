@@ -388,10 +388,14 @@ impl App {
                 }
                 Action::SuitePlayAudio => {
                     let timeline = state.suite.to_timeline_spec();
-                    let _ = self.suite.tx.send(suite::SuiteAsk::PlayAudio { timeline, start_secs: state.suite.project().playhead });
+                    let _ = self.suite.audio_tx.send(suite::AudioAsk::Play {
+                        token: state.suite.play_gen,
+                        timeline,
+                        start_secs: state.suite.project().playhead,
+                    });
                 }
                 Action::SuiteStopAudio => {
-                    let _ = self.suite.tx.send(suite::SuiteAsk::StopAudio);
+                    let _ = self.suite.audio_tx.send(suite::AudioAsk::Pause);
                 }
             }
         }
