@@ -932,6 +932,7 @@ mod shots {
         // Two windows chosen to follow.
         model.marked = None;
         model.chosen = vec![2, 4];
+        model.muted = vec!["discord".into(), "chrome".into()];
         let follow = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&follow, "switcher-follow.png");
         model.chosen.clear();

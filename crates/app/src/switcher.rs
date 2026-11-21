@@ -100,6 +100,9 @@ pub struct Entry {
     pub looks: Vec<Look>,
     /// `Some` for what can be one half of a pair: a window, a display.
     pub half: Option<Half>,
+    /// For a display: the programs with a window on it, each of which can be
+    /// muted for the stream from its card.
+    pub programs: Vec<String>,
 }
 
 /// How a remembered half reads in the settings file: a program's file name
@@ -145,12 +148,15 @@ pub fn remember(pairs: &[String], used: &str) -> Vec<String> {
 pub struct Desk {
     pub windows: Vec<OpenWindow>,
     pub screens: Vec<(u32, u32)>,
+    /// The programs with a window on each screen.
+    pub on_screens: Vec<Vec<String>>,
 }
 
 impl Desk {
     pub fn now() -> Self {
-        let screens = kaleido_engine::sources().into_iter().filter(|source| matches!(source.target, Target::Display(_))).map(|source| (source.width, source.height)).collect();
-        Self { windows: kaleido_engine::open_windows(), screens }
+        let screens: Vec<(u32, u32)> = kaleido_engine::sources().into_iter().filter(|source| matches!(source.target, Target::Display(_))).map(|source| (source.width, source.height)).collect();
+        let on_screens = (0..screens.len()).map(kaleido_engine::programs_on_display).collect();
+        Self { windows: kaleido_engine::open_windows(), screens, on_screens }
     }
 }
 
@@ -168,17 +174,17 @@ pub fn named(program: &str) -> String {
 pub fn entries(desk: &Desk, _pairs: &[String]) -> Vec<Entry> {
     let mut all = vec![
         // The two that are not one window: what they do, in the words the owner asked for (2026-11-21).
-        Entry { choice: Choice::Show(StagePick::Front), name: "Follow me".into(), note: "The listed program you are in".into(), looks: vec![Look::Front], half: None },
-        Entry { choice: Choice::Recorded, name: "Same as recording".into(), note: "Whatever Kaleido records".into(), looks: vec![Look::Recorded], half: None },
+        Entry { choice: Choice::Show(StagePick::Front), name: "Follow me".into(), note: "The listed program you are in".into(), looks: vec![Look::Front], half: None, programs: Vec::new() },
+        Entry { choice: Choice::Recorded, name: "Same as recording".into(), note: "Whatever Kaleido records".into(), looks: vec![Look::Recorded], half: None, programs: Vec::new() },
     ];
     for window in &desk.windows {
         let note = if window.title == window.name { String::new() } else { window.title.clone() };
         let half = Half { show: StageSource::Window(window.handle), keep: StageSource::Program(window.program.clone()) };
-        all.push(Entry { choice: Choice::Show(StagePick::One(StageSource::Window(window.handle))), name: window.name.clone(), note, looks: vec![Look::Icon(window.path.clone())], half: Some(half) });
+        all.push(Entry { choice: Choice::Show(StagePick::One(StageSource::Window(window.handle))), name: window.name.clone(), note, looks: vec![Look::Icon(window.path.clone())], half: Some(half), programs: Vec::new() });
     }
     for (at, (width, height)) in desk.screens.iter().enumerate() {
         let half = Half { show: StageSource::Display(at), keep: StageSource::Display(at) };
-        all.push(Entry { choice: Choice::Show(StagePick::One(StageSource::Display(at))), name: format!("Screen {}", at + 1), note: format!("{width}×{height}"), looks: vec![Look::Screen], half: Some(half) });
+        all.push(Entry { choice: Choice::Show(StagePick::One(StageSource::Display(at))), name: format!("Screen {}", at + 1), note: format!("{width}×{height}"), looks: vec![Look::Screen], half: Some(half), programs: desk.on_screens.get(at).cloned().unwrap_or_default() });
     }
     all
 }
@@ -198,8 +204,10 @@ pub enum Click {
     Choose(usize),
     /// Follow the windows in the set: the one in front is shown.
     Follow,
-    /// Mute a program for the stream, or hear it again (its ⋯).
+    /// Mute a program for the stream, or hear it again (its speaker).
     Mute(usize),
+    /// The same for one of the programs on a screen: the card, then the program's place.
+    MuteOn(usize, usize),
 }
 
 /// The tiles and where the switcher is among them. Plain logic, tested.
@@ -288,6 +296,15 @@ impl Model {
         }
     }
 
+    /// The program a mute click is for: a window's, or one on a screen.
+    pub fn muting(&self, click: Click) -> Option<String> {
+        match click {
+            Click::Mute(at) => self.program(at).map(str::to_owned),
+            Click::MuteOn(at, k) => self.entries.get(at)?.programs.get(k).cloned(),
+            _ => None,
+        }
+    }
+
     /// Whether a program is muted for the stream.
     pub fn is_muted(&self, program: &str) -> bool {
         self.muted.iter().any(|muted| !muted.is_empty() && program.starts_with(muted.as_str()))
@@ -356,13 +373,14 @@ impl Model {
             }
             Click::Follow => self.follow_chosen(),
             // The window carries a mute out; the switcher only shows it at once.
-            Click::Mute(at) => {
-                if let Some(program) = self.program(at).map(str::to_owned) {
+            Click::Mute(at) | Click::MuteOn(at, _) => {
+                if let Some(program) = self.muting(click) {
                     match self.muted.iter().position(|muted| program.starts_with(muted.as_str())) {
                         Some(there) => drop(self.muted.remove(there)),
                         None => self.muted.push(program),
                     }
                 }
+                let _ = at;
                 None
             }
             Click::Scroll(by) => {
@@ -628,9 +646,36 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     text(&p, pos2(text_x, pic.bottom() + 24.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &entry.name, bold(15.0), wide), bold(15.0), TXT);
     text(&p, pos2(text_x, pic.bottom() + 44.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &entry.note, f(12.0), wide), f(12.0), W_DIM);
 
+    // A screen's programs, each with its speaker, over the bottom of its picture.
+    let mut screen_mute = None;
+    if model.mode == 0 && !entry.programs.is_empty() {
+        let mut x = pic.left() + 52.0;
+        let y = pic.bottom() - 14.0;
+        for (k, name) in entry.programs.iter().enumerate() {
+            let muted = model.is_muted(name);
+            let shown = crate::wall::elide(&p, &named(name), sb(11.5), 90.0);
+            let w = wid(&p, &shown, sb(11.5)) + 34.0;
+            if x + w > pic.right() - 6.0 {
+                break;
+            }
+            let chip = Rect::from_min_size(pos2(x, y - 12.0), vec2(w, 24.0));
+            let button = ui.interact(chip, Id::NULL.with(("switcher-mute-on", at, k)), Sense::click());
+            rrect(&p, chip, 12.0, if button.hovered() { Color32::from_rgba_unmultiplied(40, 40, 44, 240) } else { al(Color32::BLACK, 0.75) });
+            edge(&p, chip, 12.0, if muted { al(kit::ACCENT, 0.7) } else { al(Color32::WHITE, 0.16) }, 1.0);
+            glyph(&p, pos2(chip.left() + 13.0, y), Align2::CENTER_CENTER, if muted { "\u{E74F}" } else { "\u{E767}" }, 11.0, if muted { kit::ACCENT } else { TXT });
+            text(&p, pos2(chip.left() + 25.0, y), Align2::LEFT_CENTER, &shown, sb(11.5), if muted { W_DIM } else { TXT });
+            if button.on_hover_text(if muted { "Muted for the stream: click to hear it" } else { "Mute for the stream" }).clicked() {
+                screen_mute = Some(Click::MuteOn(at, k));
+            }
+            x = chip.right() + 6.0;
+        }
+    }
     let chosen = model.chosen.contains(&at);
     let can_follow = model.followable(at).is_some();
     let mut asked = resp.clicked().then_some(if model.ctrl && can_follow { Click::Choose(at) } else { Click::Pick(at) });
+    if screen_mute.is_some() {
+        asked = screen_mute;
+    }
     // The ⋯ on a window: muted for the stream, or heard.
     if let Some(program) = program {
         let muted = model.is_muted(program);
@@ -639,7 +684,8 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         if button.hovered() || muted {
             p.circle_filled(dots.center(), 15.0, if button.hovered() { CHIP } else { al(CHIP, 0.6) });
         }
-        glyph(&p, dots.center(), Align2::CENTER_CENTER, if muted { "\u{E74F}" } else { "\u{E712}" }, 14.0, if muted { kit::ACCENT } else if button.hovered() { TXT } else { W_DIM });
+        // A speaker: heard, or crossed out in red, muted for the stream.
+        glyph(&p, dots.center(), Align2::CENTER_CENTER, if muted { "\u{E74F}" } else { "\u{E767}" }, 14.0, if muted { kit::ACCENT } else if button.hovered() { TXT } else { W_DIM });
         let tip = if muted { "Muted for the stream: click to hear it" } else { "Mute for the stream" };
         if button.on_hover_text(tip).clicked() {
             asked = Some(Click::Mute(at));
@@ -1133,10 +1179,7 @@ impl Switcher {
         let frame: Painted<Click> = self.painter.paint_with(panel, events, place.scale, &mut |ui| draw(ui, &snapshot, visible, &hint, &lookup));
         (self.again, self.dirty) = (frame.again, false);
         let model = self.model.as_mut()?;
-        let muted = match frame.pick {
-            Some(Click::Mute(at)) => model.program(at).map(str::to_owned),
-            _ => None,
-        };
+        let muted = frame.pick.and_then(|click| model.muting(click));
         let picked = frame.pick.and_then(|click| {
             let picked = model.click(click, visible);
             self.dirty = true;
@@ -1203,6 +1246,7 @@ pub fn sample_desk() -> Desk {
             window(14, "chrome", "Google Chrome", "Patch notes - Google Chrome"),
         ],
         screens: vec![(2560, 1440), (2560, 1440)],
+        on_screens: vec![vec!["fortniteclient-win64-shipping".into(), "chrome".into()], vec!["discord".into(), "spotify".into()]],
     }
 }
 
@@ -1307,6 +1351,9 @@ mod tests {
         assert!(model.is_muted("discord"));
         model.click(Click::Mute(3), 5);
         assert!(!model.is_muted("discord"));
+        // A program on a screen, from the screen's card: Chrome on screen 1.
+        model.click(Click::MuteOn(6, 1), 5);
+        assert!(model.is_muted("chrome") && !model.is_muted("fortniteclient-win64-shipping"));
         model.click(Click::Mode(1), 5);
         assert!(model.chosen.is_empty() && model.followable(0).is_none(), "only the output's mode follows a set");
     }

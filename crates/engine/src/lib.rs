@@ -102,6 +102,12 @@ pub fn sources() -> Vec<Source> {
     displays.chain(windows).collect()
 }
 
+/// The programs with a window on display `at` (counted as `Target::Display`
+/// counts them), in small letters, each once: whose sound goes with it.
+pub fn programs_on_display(at: usize) -> Vec<String> {
+    desktop::programs_of(Target::Display(at))
+}
+
 /// Where each display is on the desktop, in pixels (left, top, right, bottom),
 /// in the order `Target::Display` counts them: the primary one first.
 pub fn display_areas() -> Vec<[i32; 4]> {
