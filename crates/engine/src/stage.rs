@@ -75,6 +75,15 @@ pub enum StageMode {
     Programs(Vec<String>),
 }
 
+/// The stage window open now, by its handle; 0 for none. The window program
+/// places it (off screen, at full size) and asks for it here.
+static OPEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The output window, while there is one.
+pub fn window() -> Option<isize> {
+    Some(OPEN.load(Relaxed)).filter(|handle| *handle != 0)
+}
+
 /// The stage window and the thread that answers Windows for it.
 pub struct StageWindow {
     pub handle: isize,
@@ -99,6 +108,8 @@ impl StageWindow {
                     WM_GETMINMAXINFO => {
                         let info = &mut *(lparam.0 as *mut MINMAXINFO);
                         info.ptMinTrackSize = POINT { x: 320, y: 200 };
+                        // As large as the largest display, off screen, whatever its frame.
+                        info.ptMaxTrackSize = POINT { x: 8192, y: 8192 };
                         LRESULT(0)
                     }
                     _ => DefWindowProcW(window, message, wparam, lparam),
@@ -132,7 +143,10 @@ impl StageWindow {
             })
             .ok()?;
         match told.recv() {
-            Ok(Some(handle)) => Some(Self { handle, thread: Some(thread) }),
+            Ok(Some(handle)) => {
+                OPEN.store(handle, Relaxed);
+                Some(Self { handle, thread: Some(thread) })
+            }
             _ => {
                 let _ = thread.join();
                 None
@@ -143,6 +157,7 @@ impl StageWindow {
 
 impl Drop for StageWindow {
     fn drop(&mut self) {
+        let _ = OPEN.compare_exchange(self.handle, 0, Relaxed, Relaxed);
         unsafe {
             let _ = PostMessageW(Some(HWND(self.handle as _)), CLOSE, WPARAM(0), LPARAM(0));
         }

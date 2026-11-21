@@ -162,9 +162,9 @@ pub struct Layout {
 }
 
 pub fn layout(full: Rect) -> Layout {
-    let bar = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 132.0));
-    let (small, sgap) = (86.0, 10.0);
-    let sx = full.right() - 48.0 - 4.0 * small - 3.0 * sgap;
+    let bar = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 84.0));
+    let (small, sgap) = (60.0, 8.0);
+    let sx = full.right() - 32.0 - 4.0 * small - 3.0 * sgap;
     let smalls = [0, 1, 2, 3].map(|i| Rect::from_min_size(pos2(sx + i as f32 * (small + sgap), bar.center().y - small / 2.0), vec2(small, small)));
     let (tw, th, gap) = (268.0, 240.0, 18.0);
     let left = full.center().x - (4.0 * tw + 3.0 * gap) / 2.0;
@@ -293,13 +293,13 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     vquad(&p, l.bar, al(Color32::BLACK, 0.55), al(Color32::BLACK, 0.3));
     p.hline(l.bar.x_range(), l.bar.bottom() - 0.5, Stroke::new(1.0, al(Color32::WHITE, 0.14)));
     let ty = l.bar.center().y;
-    crate::wall::logo(ui, pos2(l.bar.left() + 70.0, ty), 44.0);
-    put(&p, pos2(l.bar.left() + 104.0, ty - 10.0), Align2::LEFT_CENTER, crate::wall::galley(&p, "KALEIDO", bold(17.0), TXT, 3.4, Default::default()));
+    crate::wall::logo(ui, pos2(l.bar.left() + 52.0, ty), 32.0);
+    put(&p, pos2(l.bar.left() + 78.0, ty - 8.0), Align2::LEFT_CENTER, crate::wall::galley(&p, "KALEIDO", bold(14.0), TXT, 2.8, Default::default()));
     let about = match &view.problem {
         Some(problem) => problem.clone(),
         None => [view.source.as_str(), view.encoding.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" · "),
     };
-    let about_r = text(&p, pos2(l.bar.left() + 105.0, ty + 13.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &about, f(12.5), 420.0), f(12.5), W_DIM);
+    let about_r = text(&p, pos2(l.bar.left() + 79.0, ty + 10.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &about, f(12.5), 420.0), f(12.5), W_DIM);
     // What is running, as pills, between the name and the small tiles.
     let mut running: Vec<(Color32, &str, String)> = Vec::new();
     if let Some(time) = view.recording {
@@ -316,9 +316,9 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     let mut x = (full.center().x - total / 2.0).max(about_r.right().max(l.bar.left() + 260.0) + 24.0);
     if x + total < l.smalls[0].left() - 24.0 {
         for ((colour, word, time), w) in running.iter().zip(widths) {
-            let pill = Rect::from_min_size(pos2(x, ty - 17.0), vec2(w, 34.0));
-            rrect(&p, pill, 17.0, al(Color32::BLACK, 0.6));
-            edge(&p, pill, 17.0, al(Color32::WHITE, 0.14), 1.0);
+            let pill = Rect::from_min_size(pos2(x, ty - 15.0), vec2(w, 30.0));
+            rrect(&p, pill, 15.0, al(Color32::BLACK, 0.6));
+            edge(&p, pill, 15.0, al(Color32::WHITE, 0.14), 1.0);
             dot(&p, pos2(pill.left() + 17.0, ty), 4.5, *colour);
             let k = caps(&p, pos2(pill.left() + 30.0, ty), Align2::LEFT_CENTER, word, 11.0, W_DIM);
             num(&p, pos2(k.right() + 8.0, ty + 1.0), Align2::LEFT_CENTER, time, 17.0, TXT, 600.0);
@@ -335,12 +335,12 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     for (r, (g, name, lit, does)) in l.smalls.iter().zip(smalls) {
         let resp = ui.interact(*r, Id::NULL.with(("overlay-small", name)), Sense::click());
         let hot = resp.hovered() && does.is_some();
-        glass(&p, *r, 12.0, hot);
+        glass(&p, *r, 10.0, hot);
         let colour = if does.is_none() { FNT } else if lit { LIT } else { SOFT };
-        glyph(&p, pos2(r.center().x, r.top() + 34.0), Align2::CENTER_CENTER, g, 22.0, colour);
-        text(&p, pos2(r.center().x, r.bottom() - 18.0), Align2::CENTER_CENTER, name, sb(12.0), if does.is_none() { FNT } else if lit || hot { TXT } else { W_DIM });
+        glyph(&p, pos2(r.center().x, r.top() + 23.0), Align2::CENTER_CENTER, g, 16.0, colour);
+        text(&p, pos2(r.center().x, r.bottom() - 13.0), Align2::CENTER_CENTER, name, sb(10.5), if does.is_none() { FNT } else if lit || hot { TXT } else { W_DIM });
         if lit {
-            dot(&p, pos2(r.right() - 13.0, r.top() + 13.0), 3.5, LIT);
+            dot(&p, pos2(r.right() - 9.0, r.top() + 9.0), 3.0, LIT);
         }
         if resp.clicked() {
             pick = does.or(pick);

@@ -58,6 +58,8 @@ pub struct Shared {
     pub show_view: Arc<AtomicUsize>,
     /// How long instant replay keeps, in seconds, for the overlay.
     pub replay_length: Arc<AtomicU64>,
+    /// Keep the output window for Discord out of sight (`stage_place`).
+    pub stage_hidden: Arc<AtomicBool>,
     /// The user chose Quit in the tray menu, or Windows is closing us.
     pub quit: Arc<AtomicBool>,
     /// Set by the window to end the thread.
@@ -165,6 +167,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // program in front again whenever the output window stops showing
         // listed programs, as the engine's own feed starts again then.
         let current = std::cell::RefCell::new(StagePick::Front);
+        let mut placed = crate::stage_place::Placed::default();
         let mut picks_before = false;
         // What hotkeys and clicks picked, to carry out once their messages are handled.
         let chosen = std::cell::RefCell::new(Vec::<Picked>::new());
@@ -302,6 +305,8 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 shared.events.lock().unwrap().extend(events);
                 wake();
             }
+            // The output window for Discord, out of sight or in it.
+            crate::stage_place::keep(&mut placed, shared.stage_hidden.load(Relaxed));
             // The overlay paints again when what it shows changes or it was pointed at.
             if let Some(overlay) = overlay.as_mut().filter(|overlay| overlay.is_open()) {
                 let view = crate::overlay::view(&engine.snapshot(), &shared, shown(&current.borrow()));

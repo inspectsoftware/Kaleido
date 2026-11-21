@@ -21,6 +21,7 @@ mod overlay;
 mod raster;
 mod region;
 mod settings;
+mod stage_place;
 mod state;
 mod studio;
 mod switcher;
@@ -64,6 +65,9 @@ struct App {
     looked: f64,
     /// A part of a display being marked on the display itself.
     marking: Option<region::Marking>,
+    /// The output window's picture being taken, and when the last was asked for.
+    on_air: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
+    on_air_asked: f64,
     /// The user chose Quit: the next close request is real, not "hide to the tray".
     quitting: bool,
     /// Started by Windows at sign-in: how many more painted frames must hide the
@@ -95,7 +99,7 @@ impl App {
 
         let engine = Arc::new(Engine::start(state.settings()));
         engine.send(Command::Stage(state.stage_mode()));
-        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), replay_length: Arc::new(state.replay_length().as_secs().into()), ..Default::default() };
+        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), replay_length: Arc::new(state.replay_length().as_secs().into()), stage_hidden: Arc::new((state.get("stage.hide") == 1).into()), ..Default::default() };
         *shared.keys.lock().unwrap() = state.hotkeys();
         shared.auto.store(state.get("rec.auto"), Relaxed);
         *shared.auto_list.lock().unwrap() = state.programs("apps.record");
@@ -111,7 +115,7 @@ impl App {
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, marking: None, quitting: false, hide: if hidden { 2 } else { 0 } }
+        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, marking: None, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -196,6 +200,7 @@ impl App {
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
             self.shared.replay_length.store(state.replay_length().as_secs(), Relaxed);
+            self.shared.stage_hidden.store(state.get("stage.hide") == 1, Relaxed);
             *self.shared.keys.lock().unwrap() = state.hotkeys();
             self.shared.auto.store(state.get("rec.auto"), Relaxed);
             *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
@@ -230,6 +235,26 @@ impl App {
             state.free = win::free_space(&state.folder);
         }
         library::take(&self.reader, state, ui.ctx());
+        // What Discord sees, twice a second, off this thread: the window itself is out of sight.
+        if let Some(taken) = self.on_air.as_ref().and_then(|taking| taking.try_recv().ok()) {
+            self.on_air = None;
+            match (taken, &mut state.on_air) {
+                (Some(image), Some(texture)) => texture.set(image, TextureOptions::LINEAR),
+                (Some(image), None) => state.on_air = Some(ui.ctx().load_texture("on-air", image, TextureOptions::LINEAR)),
+                (None, _) => {}
+            }
+        }
+        if self.on_air.is_none() && state.get("stage.on") == 1 && state.t - self.on_air_asked > 0.5 {
+            if let Some(handle) = kaleido_engine::stage_window() {
+                self.on_air_asked = state.t;
+                let (give, take) = std::sync::mpsc::channel();
+                self.on_air = Some(take);
+                std::thread::spawn(move || {
+                    let image = switcher::window_picture(handle, 640).map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba));
+                    let _ = give.send(image);
+                });
+            }
+        }
 
         for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
             match event {
@@ -265,6 +290,16 @@ impl App {
         if state.countdown.is_some_and(|at| state.t >= at) {
             state.countdown = None;
             self.engine.send(Command::Record(true));
+        }
+
+        // The window's content scales with the window, as a picture does: the
+        // wall is laid out for 1600 × 1180 points and always shows whole.
+        let ctx = ui.ctx().clone();
+        let zoom = ctx.zoom_factor();
+        let size = ctx.content_rect().size() * zoom;
+        let wanted = (size.x / wall::DESIGN.x).min(size.y / wall::DESIGN.y).clamp(0.5, 2.0);
+        if (wanted - zoom).abs() > 0.005 {
+            ctx.set_zoom_factor(wanted);
         }
 
         draw(ui, state);
@@ -407,7 +442,7 @@ fn main() -> eframe::Result {
     // "--hidden" is how Windows starts us at sign-in: straight to the tray.
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
-    let viewport = ViewportBuilder::default().with_inner_size([1600.0, 1000.0]).with_min_inner_size([1100.0, 720.0]).with_icon(icon).with_visible(!hidden);
+    let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
     eframe::run_native("Kaleido", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 

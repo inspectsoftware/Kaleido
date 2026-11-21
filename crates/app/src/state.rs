@@ -226,6 +226,9 @@ pub struct State {
     /// Bytes free on the drive the output folder is on.
     pub free: Option<u64>,
     pub preview: Option<eframe::egui::TextureHandle>,
+    /// What the output window for Discord shows now, taken from it twice a
+    /// second: the window itself is out of sight, so this is where it is seen.
+    pub on_air: Option<eframe::egui::TextureHandle>,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
     pub changed: bool,
@@ -273,6 +276,7 @@ impl State {
             thumbs: None,
             free: None,
             preview: None,
+            on_air: None,
             actions: Vec::new(),
             changed: false,
         }

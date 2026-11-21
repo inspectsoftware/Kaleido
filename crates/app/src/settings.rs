@@ -146,7 +146,8 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Discord", &[
         ("", &[
-            item("stage.on", "Output window", "Opens a window named Kaleido Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
+            item("stage.on", "Output window", "Opens a window named Kaleido Output: share that window in Discord", Ctl::Toggle, 0),
+            item("stage.hide", "Keep it out of sight", "The window sits past the edge of every display, as large as your largest one so Discord gets every pixel, with no taskbar button. Discord still lists it. If Discord shows it black, turn this off: it becomes a window you can see and size, which may sit behind others but not be minimised", Ctl::Toggle, 1),
             item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one. Or what you pick with the switcher (Hotkeys page) or a program's hotkey: a pick turns this to Listed programs", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
             item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
         ]),

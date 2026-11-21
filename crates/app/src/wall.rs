@@ -48,6 +48,9 @@ pub(crate) const RED: Color32 = kit::ACCENT;
 pub(crate) const INK: Color32 = kit::INK;
 
 const R_TILE: f32 = 12.0;
+/// The size the window's content is laid out for, in points: the whole wall
+/// in six columns. A window of another size shows it larger or smaller.
+pub const DESIGN: Vec2 = vec2(1600.0, 1180.0);
 /// The header's height, above the wall.
 const HEAD: f32 = 72.0;
 /// The wall's margin, the gap between tiles and the height of a row of them.
@@ -1475,9 +1478,9 @@ fn t_discord(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let b = frame(&p, r, T::Discord, live, false, hot);
     let x = chevron(&p, r, hot);
     switch(ui, pos2(x - 18.0, r.top() + 25.0), "stage.on", s);
-    // What is being captured, which is what Discord sees when it shows what is recorded.
+    // What Discord sees: the output window's own picture, or what is captured until there is one.
     let th = Rect::from_min_size(b.min, vec2((b.width() * 0.34).min(150.0), 84.0));
-    match &s.preview {
+    match s.on_air.as_ref().filter(|_| live).or(s.preview.as_ref()) {
         Some(texture) => image(&p, th, 8.0, texture.id(), cover_uv(th, texture.aspect_ratio())),
         None => rrect(&p, th, 8.0, WELL),
     }

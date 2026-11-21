@@ -154,10 +154,12 @@ pub fn named(program: &str) -> String {
     letters.next().map_or(String::new(), |first| first.to_uppercase().chain(letters).collect())
 }
 
-/// Every tile, in order: the program in front, what is recorded, the windows
-/// (most recently used first), the displays, then the pairs remembered and
-/// "Screen 1 + Screen 2" when there are two displays.
-pub fn entries(desk: &Desk, pairs: &[String]) -> Vec<Entry> {
+/// Every card, in order: Follow me, Same as recording, the windows (most
+/// recently used first), then the displays. Never two side by side: that
+/// halves the picture each gets, and Discord's quality with it (the owner,
+/// 2026-11-21). Follow me is how the output window goes from one program to
+/// another. `pairs` is kept for a pair picked before.
+pub fn entries(desk: &Desk, _pairs: &[String]) -> Vec<Entry> {
     let mut all = vec![
         // The two that are not one window: what they do, in the words the owner asked for (2026-11-21).
         Entry { choice: Choice::Show(StagePick::Front), name: "Follow me".into(), note: "The listed program you are in".into(), looks: vec![Look::Front], half: None },
@@ -171,33 +173,6 @@ pub fn entries(desk: &Desk, pairs: &[String]) -> Vec<Entry> {
     for (at, (width, height)) in desk.screens.iter().enumerate() {
         let half = Half { show: StageSource::Display(at), keep: StageSource::Display(at) };
         all.push(Entry { choice: Choice::Show(StagePick::One(StageSource::Display(at))), name: format!("Screen {}", at + 1), note: format!("{width}×{height}"), looks: vec![Look::Screen], half: Some(half) });
-    }
-    // A half as a tile shows it: a program by an open window of its, a display by its number.
-    let part = |source: &StageSource| -> (String, Look, bool) {
-        match source {
-            StageSource::Program(program) => match desk.windows.iter().find(|window| window.program.starts_with(program.as_str())) {
-                Some(window) => (window.name.clone(), Look::Icon(window.path.clone()), true),
-                None => (named(program), Look::Icon(None), false),
-            },
-            StageSource::Display(at) => (format!("Screen {}", at + 1), Look::Screen, *at < desk.screens.len()),
-            StageSource::Window(_) => (String::new(), Look::Icon(None), false),
-        }
-    };
-    let mut remembered: Vec<String> = pairs.to_vec();
-    let both = "screen:1 + screen:2".to_owned();
-    if desk.screens.len() >= 2 && !remembered.contains(&both) {
-        remembered.push(both);
-    }
-    for text in remembered {
-        let Some((one, two)) = pair_from(&text) else { continue };
-        let ((first, first_look, first_there), (second, second_look, second_there)) = (part(&one), part(&two));
-        let note = match (first_there, second_there) {
-            (true, true) => "Side by side".to_owned(),
-            (false, true) => format!("{first} is not open"),
-            (true, false) => format!("{second} is not open"),
-            (false, false) => "Neither is open".to_owned(),
-        };
-        all.push(Entry { choice: Choice::Show(StagePick::Two(one, two)), name: format!("{first} + {second}"), note, looks: vec![first_look, second_look], half: None });
     }
     all
 }
@@ -307,6 +282,9 @@ impl Model {
         }
     }
 }
+
+/// Whether a + on a card makes a pair. Off: see `entries`.
+const PAIRS_OFFERED: bool = false;
 
 /// A card's size in points: a 16:9 picture, the name and a note under it.
 const CELL: Vec2 = vec2(244.0, 196.0);
@@ -518,7 +496,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
 
     let mut asked = resp.clicked().then_some(Click::Pick(at));
     // The + for a pair, where the pointer is, or on the card marked.
-    if entry.half.is_some() && (hot || marked || ui.rect_contains_pointer(r)) {
+    if PAIRS_OFFERED && entry.half.is_some() && (hot || marked || ui.rect_contains_pointer(r)) {
         let plus = Rect::from_center_size(pos2(pic.right() - 20.0, pic.top() + 20.0), vec2(28.0, 28.0));
         let button = ui.interact(plus, Id::NULL.with(("switcher-pair", at)), Sense::click());
         p.circle_filled(plus.center(), 14.0, if marked { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
@@ -1070,20 +1048,13 @@ mod tests {
     }
 
     #[test]
-    fn the_tiles_are_the_front_what_is_recorded_windows_screens_and_pairs() {
-        let pairs = vec!["discord + fortnite".to_owned(), "spotify + discord".to_owned(), "steam + discord".to_owned()];
+    fn the_tiles_are_follow_me_same_as_recording_windows_and_screens() {
+        let pairs = vec!["discord + fortnite".to_owned(), "spotify + discord".to_owned()];
         let tiles = entries(&sample_desk(), &pairs);
         let names: Vec<&str> = tiles.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, ["Follow me", "Same as recording", "Fortnite", "Discord", "Spotify", "Google Chrome", "Screen 1", "Screen 2", "Discord + Fortnite", "Spotify + Discord", "Steam + Discord", "Screen 1 + Screen 2"]);
+        assert_eq!(names, ["Follow me", "Same as recording", "Fortnite", "Discord", "Spotify", "Google Chrome", "Screen 1", "Screen 2"], "no pairs side by side, even remembered ones");
         assert_eq!(tiles[3].note, "#general | Friends - Discord");
         assert_eq!(tiles[3].choice, Choice::Show(StagePick::One(StageSource::Window(12))), "a window tile shows that very window");
-        assert_eq!(tiles[8].choice, Choice::Show(StagePick::Two(program("discord"), program("fortnite"))));
-        assert_eq!(tiles[8].note, "Side by side");
-        assert_eq!(tiles[10].note, "Steam is not open");
-        assert_eq!(tiles[11].choice, Choice::Show(StagePick::Two(StageSource::Display(0), StageSource::Display(1))));
-        // With one display there is no Screen 1 + Screen 2, unless the user made it.
-        let one = Desk { screens: vec![(1920, 1080)], ..sample_desk() };
-        assert!(!entries(&one, &[]).iter().any(|entry| entry.name == "Screen 1 + Screen 2"));
     }
 
     #[test]
@@ -1128,10 +1099,6 @@ mod tests {
         // Marked, a click on a tile that cannot be half of a pair picks it alone.
         model.click(Click::Mark(6), 5);
         assert_eq!(model.click(Click::Pick(1), 5).map(|picked| picked.choice), Some(Choice::Recorded));
-        // A remembered pair, picked, is remembered again.
-        let mut model = Model::new(entries(&sample_desk(), &["spotify + discord".into()]), None, false);
-        let at = model.entries.iter().position(|entry| entry.name == "Spotify + Discord").unwrap();
-        assert_eq!(model.click(Click::Pick(at), 5).and_then(|picked| picked.pair).as_deref(), Some("spotify + discord"));
     }
 
     #[test]
@@ -1145,9 +1112,9 @@ mod tests {
         model.follow(4);
         assert_eq!(model.first, 1);
         model.click(Click::Scroll(1), 4);
-        assert_eq!(model.first, 5.min(count - 4));
+        assert_eq!(model.first, 5.min(count - 4), "not past the last");
         model.click(Click::Scroll(-1), 4);
-        assert_eq!(model.first, 1);
+        assert_eq!(model.first, 0);
         model.click(Click::Scroll(-1), 4);
         assert_eq!(model.first, 0, "not before the first");
         assert_eq!(fits(10_000.0, count), count, "all fit: no pages");

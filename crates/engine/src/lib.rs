@@ -55,7 +55,7 @@ pub use reader::{Viewer, trim, verify};
 pub use sound::Sound;
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
-pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE};
+pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE, window as stage_window};
 pub use voice::Voice;
 
 use std::{
