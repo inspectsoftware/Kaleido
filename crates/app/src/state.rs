@@ -191,7 +191,10 @@ pub struct State {
     /// first, as `switcher::pair_text` writes them.
     pub pairs: Vec<String>,
     pub tab: usize,
+    /// What the main window shows: 0 the wall of tiles, 1 the library, 2 every setting.
     pub side: usize,
+    /// The tile of the wall that is open in place to its full options.
+    pub open: Option<crate::wall::T>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
     pub scrub: f32,
     /// When the countdown ends and the recording starts, if one is running.
@@ -250,6 +253,7 @@ impl State {
             binding: None,
             tab: 0,
             side: 0,
+            open: None,
             scrub: 0.0,
             countdown: None,
             toast: None,
@@ -435,7 +439,7 @@ impl State {
 
     /// The length the replay buffer is set to.
     pub fn replay_length(&self) -> Duration {
-        Duration::from_secs([15, 30, 60, 120, 300, 600, 1200, 1800, 3600][self.get("replay.keep")])
+        Duration::from_secs(REPLAY_STOPS[self.get("replay.length").min(REPLAY_STOPS.len() - 1)])
     }
     /// How much the clip hotkey saves. An hour stands for "everything kept": the
     /// engine gives what it has when asked for more.
@@ -788,6 +792,13 @@ impl State {
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
 
+                // Before 0.26 the length was one of nine: it becomes the same length among today's.
+                "replay.keep" => {
+                    let old = [15, 30, 60, 120, 300, 600, 1200, 1800, 3600];
+                    if let Some(at) = value.parse::<usize>().ok().and_then(|i| old.get(i)).and_then(|secs| REPLAY_STOPS.iter().position(|stop| stop == secs)) {
+                        self.values.insert("replay.length", at);
+                    }
+                }
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
                 "stage.pair" if crate::switcher::pair_from(value).is_some() && self.pairs.len() < crate::switcher::PAIRS => self.pairs.push(value.to_owned()),
                 "tags" => {
@@ -823,6 +834,12 @@ impl State {
         }
     }
 }
+
+/// The lengths instant replay can keep, in seconds, as the owner asked for them
+/// (2026-11-21): every 15 seconds to 2:30, every 30 to 10 minutes, every minute
+/// to 20, then every 5 to the hour.
+pub const REPLAY_STOPS: [u64; 43] = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420, 450, 480, 510, 540, 570, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1140, 1200, 1500, 1800, 2100, 2400, 2700, 3000, 3300, 3600];
+pub const REPLAY_WORDS: [&str; 43] = ["15 s", "30 s", "45 s", "1:00", "1:15", "1:30", "1:45", "2:00", "2:15", "2:30", "3:00", "3:30", "4:00", "4:30", "5:00", "5:30", "6:00", "6:30", "7:00", "7:30", "8:00", "8:30", "9:00", "9:30", "10:00", "11 min", "12 min", "13 min", "14 min", "15 min", "16 min", "17 min", "18 min", "19 min", "20 min", "25 min", "30 min", "35 min", "40 min", "45 min", "50 min", "55 min", "60 min"];
 
 /// How many tracks "Per program" keeps for programs: a game, voice chat, music
 /// and one more. A free one is written all the same, as silence.
@@ -1000,6 +1017,29 @@ mod tests {
         assert_eq!(key("key.shot"), "Ctrl + Shift + F1", "one the user set is theirs");
         let fresh = State::new(PathBuf::from("C:\\Clips"));
         assert!(fresh.hotkeys().iter().all(|(text, _)| !text.contains("+ F") && !text.contains("Shift")), "no default needs an F-key, or Shift (Alt + Shift switches the keyboard language)");
+    }
+
+    /// A replay length saved as one of the nine of before 0.26 is the same
+    /// length among today's steps, and today's survive a save.
+    #[test]
+    fn an_old_replay_length_keeps_its_length() {
+        let file = std::env::temp_dir().join(format!("kaleido-settings-replay-{}.txt", std::process::id()));
+        for (old, secs) in [(0, 15), (3, 120), (4, 300), (6, 1200), (8, 3600)] {
+            std::fs::write(&file, format!("replay.keep={old}\n")).unwrap();
+            let mut state = State::new(PathBuf::from("C:\\Clips"));
+            state.load(&file);
+            assert_eq!(state.replay_length(), Duration::from_secs(secs));
+        }
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        assert_eq!(state.replay_length(), Duration::from_secs(120), "two minutes by default");
+        state.set("replay.length", REPLAY_STOPS.iter().position(|&stop| stop == 165 + 15).unwrap());
+        state.save(&file);
+        let mut again = State::new(PathBuf::from("C:\\Clips"));
+        again.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(again.replay_length(), Duration::from_secs(180));
+        assert_eq!(REPLAY_STOPS.len(), REPLAY_WORDS.len());
+        assert!(REPLAY_STOPS.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]

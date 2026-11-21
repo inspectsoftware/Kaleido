@@ -23,6 +23,7 @@ mod settings;
 mod state;
 mod studio;
 mod switcher;
+mod wall;
 mod win;
 
 use state::{Action, State};
@@ -34,7 +35,7 @@ fn draw(root: &mut Ui, state: &mut State) {
     ui.set_clip_rect(full);
     ui.painter().rect_filled(full, 0.0, kit::BG);
     state.t = ui.input(|i| i.time);
-    studio::show(ui, state);
+    wall::show(ui, state);
 
     // What the last action did. Bad news stays longer.
     let Some((text, since, bad)) = &state.toast else { return };
@@ -376,7 +377,7 @@ fn main() -> eframe::Result {
     // "--hidden" is how Windows starts us at sign-in: straight to the tray.
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
-    let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon).with_visible(!hidden);
+    let viewport = ViewportBuilder::default().with_inner_size([1600.0, 1000.0]).with_min_inner_size([1100.0, 720.0]).with_icon(icon).with_visible(!hidden);
     eframe::run_native("Kaleido", eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
@@ -485,7 +486,11 @@ mod shots {
             draw(ui, state);
         });
         harness.run_steps(2);
-        // The picture is 874 points wide and starts at 13, 58: 2.196 display pixels to the point.
+        // While marking, the whole picture shows in the preview's tile, as large as fits.
+        let tile = wall::preview_rect(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))).shrink(1.0);
+        let shown = Rect::from_center_size(tile.center(), vec2(320.0, 180.0) * (tile.width() / 320.0).min(tile.height() / 180.0));
+        let scale = 1920.0 / shown.width();
+        let want = [(200.0 - shown.left()) * scale, (200.0 - shown.top()) * scale, 300.0 * scale, 200.0 * scale].map(|v| v as u32);
         harness.hover_at(pos2(200.0, 200.0));
         harness.drag_at(pos2(200.0, 200.0));
         harness.run_steps(2);
@@ -494,8 +499,8 @@ mod shots {
         harness.drop_at(pos2(500.0, 400.0));
         harness.run_steps(2);
         let part = state.borrow().pick.as_ref().and_then(|pick| pick.part).expect("nothing was marked");
-        for (got, want) in part.into_iter().zip([410, 311, 659, 439]) {
-            assert!(got % 2 == 0 && got.abs_diff(want) <= 8, "{part:?}");
+        for (got, want) in part.into_iter().zip(want) {
+            assert!(got % 2 == 0 && got.abs_diff(want) <= 8, "{part:?} against {want}");
         }
         harness.key_press(Key::Enter);
         harness.run_steps(2);
@@ -510,8 +515,11 @@ mod shots {
         assert_eq!(state.borrow().target, Target::Region(0, part));
     }
 
-    /// Renders the window off screen to `target/shots/studio.png` from made-up
-    /// engine state, so the look can be checked without a display or an encoder.
+    /// Renders the window off screen from made-up engine state, so the look can
+    /// be checked without a display or an encoder: the wall to
+    /// `target/shots/wall.png`, with the Audio tile open to `wall-audio.png`,
+    /// every option to `every-option.png`, and the wall on a smaller window,
+    /// in four columns, to `wall-small.png`.
     #[test]
     fn render_window() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -544,28 +552,47 @@ mod shots {
             // Whatever the engine reports beyond this is left at its default.
             ..Default::default()
         };
-        // Show the page with the most on it: audio, with a track per program and one left out.
+        // Audio, with a track per program and one left out.
         state.tab = 2;
         state.set("audio.tracks", 2);
         state.words.insert("apps.leave", "spotify".into());
-        let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
-            step += 1;
-            // New fonts only apply from the next pass, and text in a family that
-            // is not registered yet panics: spend the first pass installing them.
-            if step == 1 {
-                return kit::install(ui.ctx());
-            }
-            if state.preview.is_none() {
-                // A stand-in for the screen: a plain gradient.
-                let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
-                let picture = ColorImage::new([320, 180], pixels.collect());
-                state.preview = Some(ui.ctx().load_texture("preview", picture, TextureOptions::LINEAR));
-            }
-            draw(ui, &mut state);
-        });
-        harness.run_steps(4);
-        harness.render().unwrap().save(out.join("studio.png")).unwrap();
+        state.set("audio.mic", 1);
+        state.set("stage.on", 1);
+        state.words.insert("alert.p1", r"C:\Pictures\gg.png".into());
+        state.words.insert("sound.p1", r"C:\Sounds\airhorn.wav".into());
+        let state = std::cell::RefCell::new(state);
+        let shot = |size: Vec2, name: &str| {
+            let mut step = 0;
+            let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+                let state = &mut *state.borrow_mut();
+                step += 1;
+                // New fonts only apply from the next pass, and text in a family that
+                // is not registered yet panics: spend the first pass installing them.
+                // Each render is a new context, so the preview is loaded into each.
+                if step == 1 {
+                    state.preview = None;
+                    return kit::install(ui.ctx());
+                }
+                if state.preview.is_none() {
+                    // A stand-in for the screen: a plain gradient.
+                    let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
+                    let picture = ColorImage::new([320, 180], pixels.collect());
+                    state.preview = Some(ui.ctx().load_texture("preview", picture, TextureOptions::LINEAR));
+                }
+                draw(ui, state);
+                state.actions.clear();
+            });
+            harness.run_steps(4);
+            harness.render().unwrap().save(out.join(name)).unwrap();
+        };
+        shot(vec2(1600.0, 1000.0), "wall.png");
+        state.borrow_mut().open = Some(wall::T::Audio);
+        shot(vec2(1600.0, 1000.0), "wall-audio.png");
+        state.borrow_mut().open = None;
+        state.borrow_mut().side = 2;
+        shot(vec2(1600.0, 1000.0), "every-option.png");
+        state.borrow_mut().side = 0;
+        shot(vec2(1280.0, 800.0), "wall-small.png");
     }
     /// The Video page with two sources recorded beside the main one, one of
     /// which the graphics card gave no encoder, to `target/shots/video.png`.

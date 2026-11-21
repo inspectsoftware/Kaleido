@@ -1,4 +1,4 @@
-# Kaleido requirements
+﻿# Kaleido requirements
 
 The owner's product requirements, received 2026-11-14, with the state of each item.
 `DESIGN.md` says how things are built; this file says what must exist.
@@ -94,7 +94,8 @@ wait until the engine is competitive.
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay
-- [x] Configurable replay duration: 15 s to 60 min
+- [x] Configurable replay duration: 15 s to 60 min, on a slider in 43 steps: every 15 s to 2:30,
+      every 30 s to 10 min, every minute to 20, every 5 minutes to the hour
 - [x] Save replay without stopping the buffer
 - [x] Manual bookmarks during recording: Alt+F3 or the flag button. Kept with the
       recording and shown on the trim view's track

@@ -11,6 +11,8 @@ pub enum Ctl {
     Toggle,
     Seg(&'static [&'static str]),
     Drop(&'static [&'static str]),
+    /// Many choices in order, picked along a slider: the value's words show beside it.
+    Steps(&'static [&'static str]),
     /// A hotkey, shown as a key cap with its default. A click, then the new keys, changes it.
     Key(&'static str),
     /// One key on its own (a letter, a digit, a function key), with its
@@ -48,7 +50,7 @@ impl Item {
     pub fn choices(&self) -> usize {
         match self.ctl {
             Ctl::Toggle => 2,
-            Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
+            Ctl::Seg(options) | Ctl::Drop(options) | Ctl::Steps(options) => options.len(),
             Ctl::Key(_) | Ctl::Letter(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => 1,
         }
     }
@@ -82,7 +84,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ("Replay", &[
         ("", &[
             item("replay.on", "Instant replay", "Keeps the last minutes in memory · nothing is written until you clip", Ctl::Toggle, 1),
-            item("replay.keep", "Replay length", "Short buffers stay in memory. Long ones go to temporary files", Ctl::Drop(&["15 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes", "20 minutes", "30 minutes", "60 minutes"]), 3),
+            item("replay.length", "Replay length", "How much is kept, from 15 seconds to an hour: finely at first, in bigger steps as it grows. Short buffers stay in memory. Long ones go to temporary files", Ctl::Steps(&crate::state::REPLAY_WORDS), 7),
             item("replay.hotkey", "The clip hotkey saves", "The Clip button uses the handle under the preview instead", Ctl::Drop(&["Everything kept", "The last 15 seconds", "The last 30 seconds", "The last minute", "The last 2 minutes", "The last 5 minutes"]), 0),
         ]),
         ("When a clip is saved", &[
@@ -254,7 +256,20 @@ pub fn reset(s: &mut State, page: usize) {
 }
 
 pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
-    for (group, items) in PAGES[page].1 {
+    let names: Vec<&str> = PAGES[page].1.iter().map(|(group, _)| *group).collect();
+    groups(ui, page, &names, s);
+}
+
+/// The page with this name, by its place in `PAGES`.
+pub fn page_at(name: &str) -> usize {
+    PAGES.iter().position(|(page, _)| *page == name).unwrap_or_else(|| panic!("no page {name}"))
+}
+
+/// Some of a page's groups, in the page's order. `""` is the group that sits
+/// directly on the page; `ALSO` is the Video page's sources recorded beside the
+/// main one on their own, which otherwise follow its `""` group.
+pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
+    for (group, items) in PAGES[page].1.iter().filter(|(group, _)| which.contains(group)) {
         if group.is_empty() {
             items.iter().for_each(|it| row(ui, it, s));
             // Right under the tracks and the lists it follows, above the microphone's own settings.
@@ -272,13 +287,19 @@ pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
         }
         Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-            ui.painter().text(head.left_center(), Align2::LEFT_CENTER, group, kit::f(13.5), kit::DIM);
+            ui.painter().text(head.left_center(), Align2::LEFT_CENTER, *group, kit::f(13.5), kit::DIM);
             ui.add_space(6.0);
             items.iter().for_each(|it| row(ui, it, s));
         });
         ui.add_space(10.0);
     }
+    if which.contains(&ALSO) && PAGES[page].0 == "Video" && !which.contains(&"") {
+        extra_record(ui, s);
+    }
 }
+
+/// The name `groups` knows the Video page's "Also record" by.
+pub const ALSO: &str = "Also record";
 
 /// Which program's sound is going to which track, live. It answers "is my voice
 /// chat really on its own track?" before the recording, not after.
@@ -399,7 +420,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
     // Only the choices this PC can do are shown. `offered` leads from what is
     // shown back to the setting's own numbering.
     let options: &[&str] = match it.ctl {
-        Ctl::Seg(options) | Ctl::Drop(options) => options,
+        Ctl::Seg(options) | Ctl::Drop(options) | Ctl::Steps(options) => options,
         _ => &[],
     };
     let offered = s.offered(it.key).unwrap_or_else(|| (0..options.len()).collect());
@@ -413,6 +434,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Toggle => (42.0, 24.0),
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
+        Ctl::Steps(_) => ((avail * 0.5).min(300.0), 30.0),
         Ctl::Key(_) | Ctl::Letter(_) => (kit::chip_w(ui, &keys), 26.0),
         Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => (avail, 36.0),
     };
@@ -440,9 +462,10 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Toggle => kit::toggle(ui, c, it.key, v == 1).then_some(1 - v),
         Ctl::Seg(_) => kit::segmented(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Drop(_) => kit::dropdown(ui, c, it.key, &shown, at).map(|i| offered[i]),
+        Ctl::Steps(_) => kit::steps(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Key(_) => {
             let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, kit::TEXT, if waiting { kit::ACCENT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
             if resp.on_hover_text("Click, then press the new keys. Esc keeps the old ones").clicked() {
                 s.binding = (!waiting).then_some(it.key);
             }
@@ -465,7 +488,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         }
         Ctl::Letter(_) => {
             let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, kit::TEXT, if waiting { kit::ACCENT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
             if resp.on_hover_text("Click, then press the new key. Esc keeps the old one").clicked() {
                 s.binding = (!waiting).then_some(it.key);
             }

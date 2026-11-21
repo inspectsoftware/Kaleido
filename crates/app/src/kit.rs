@@ -1,36 +1,42 @@
-//! Shared look: colours, fonts and the few painted widgets every variant uses.
-//! Each widget paints into a rect it is given and reports the click, so a variant
+//! Shared look: colours, fonts and the few painted widgets every surface uses.
+//! Each widget paints into a rect it is given and reports the click, so a surface
 //! owns its whole layout.
 //!
-//! The look follows the instrument-panel reference video: flat charcoal tiles a few
-//! pixels apart on a near-black page, one red accent, dot-matrix numerals, knobs
-//! and a white line chart. Colours are sampled from that video.
+//! The look is concept 07, "Live Wall" (branch `prototype/ui`, chosen 2026-11-20):
+//! black, greys and white only. Each step of grey is one level of the surface; white
+//! is what matters or what is on. Red is the one colour, for a recording in
+//! progress and for what went wrong.
 use eframe::egui::{self, *};
-use std::{f32::consts::PI, sync::Arc};
+use std::sync::Arc;
 
 /// What a widget needs to tell itself apart from its neighbours: a `&str` or `(&str, index)`.
 pub trait Salt: std::hash::Hash + std::fmt::Debug + Copy {}
 impl<T: std::hash::Hash + std::fmt::Debug + Copy> Salt for T {}
 
-pub const BG: Color32 = Color32::from_rgb(17, 17, 17);
+/// The page, under every tile.
+pub const BG: Color32 = Color32::from_rgb(6, 6, 7);
 /// A tile.
-pub const PANEL: Color32 = Color32::from_rgb(47, 47, 47);
+pub const PANEL: Color32 = Color32::from_rgb(18, 18, 19);
 /// A group inside a tile.
-pub const INSET: Color32 = Color32::from_rgb(40, 40, 40);
+pub const INSET: Color32 = Color32::from_rgb(13, 13, 14);
 /// Hover, selection, chips.
-pub const RAISED: Color32 = Color32::from_rgb(64, 64, 64);
+pub const RAISED: Color32 = Color32::from_rgb(34, 34, 37);
 /// Wells: things you type or drag in.
-pub const SUNK: Color32 = Color32::from_rgb(30, 30, 30);
-pub const LINE: Color32 = Color32::from_rgb(66, 66, 66);
-pub const TEXT: Color32 = Color32::from_rgb(242, 242, 242);
-pub const DIM: Color32 = Color32::from_rgb(158, 158, 158);
-pub const FAINT: Color32 = Color32::from_rgb(112, 112, 112);
-/// The only colour: live, recording, selected.
-pub const ACCENT: Color32 = Color32::from_rgb(237, 58, 12);
+pub const SUNK: Color32 = Color32::from_rgb(9, 9, 10);
+pub const LINE: Color32 = Color32::from_rgb(40, 40, 43);
+pub const TEXT: Color32 = Color32::from_rgb(242, 242, 243);
+pub const DIM: Color32 = Color32::from_rgb(146, 146, 150);
+pub const FAINT: Color32 = Color32::from_rgb(88, 88, 92);
+/// On, live, chosen: white.
+pub const LIT: Color32 = Color32::from_rgb(244, 244, 245);
+/// Dark text on a white fill.
+pub const INK: Color32 = Color32::from_rgb(12, 12, 13);
+/// The only colour: a recording in progress, and what went wrong.
+pub const ACCENT: Color32 = Color32::from_rgb(255, 59, 70);
 /// Space between tiles.
 pub const GAP: f32 = 3.0;
 /// Corner radius of a tile.
-pub const R: f32 = 5.0;
+pub const R: f32 = 8.0;
 
 /// Segoe MDL2 Assets glyphs: the icon font that ships with Windows 10 and later.
 pub mod ico {
@@ -39,7 +45,6 @@ pub mod ico {
     pub const VIDEO: &str = "\u{E714}";
     pub const FOLDER: &str = "\u{E838}";
     pub const HISTORY: &str = "\u{E81C}";
-    pub const REFRESH: &str = "\u{E72C}";
     pub const DOWN: &str = "\u{E70D}";
     pub const PAUSE: &str = "\u{E769}";
     pub const PLAY: &str = "\u{E768}";
@@ -63,17 +68,26 @@ pub fn sb(size: f32) -> FontId {
 pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+pub fn din(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("din".into()))
+}
 pub fn icon(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("icons".into()))
 }
 
-/// Windows system fonts for text and icons. A missing font falls back to egui's built-in one instead of failing.
+/// Windows system fonts for text, numbers and icons. A missing font falls back to egui's built-in one instead of failing.
 pub fn install(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     for (name, file, family) in [
         ("ui", "segoeui.ttf", FontFamily::Proportional),
         ("sb", "seguisb.ttf", FontFamily::Name("sb".into())),
+        ("bold", "segoeuib.ttf", FontFamily::Name("bold".into())),
+        // Bahnschrift, a DIN, read at any weight and width through its variation axes: the numbers.
+        ("din", "bahnschrift.ttf", FontFamily::Name("din".into())),
         ("mono", "CascadiaMono.ttf", FontFamily::Monospace),
         ("icons", "segmdl2.ttf", FontFamily::Name("icons".into())),
     ] {
@@ -173,7 +187,7 @@ pub fn tile(ui: &Ui, r: Rect, name: &str, note: &str, live: bool) -> Rect {
     card(ui, r, PANEL);
     let p = ui.painter();
     if live && ui.rect_contains_pointer(r) {
-        p.rect_stroke(r, R, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        p.rect_stroke(r, R, Stroke::new(1.0, Color32::from_rgb(70, 70, 74)), StrokeKind::Inside);
     }
     p.text(r.left_top() + vec2(12.0, 10.0), Align2::LEFT_TOP, name, sb(12.5), TEXT);
     p.text(r.right_top() + vec2(-12.0, 13.0), Align2::RIGHT_TOP, note, sb(10.0), FAINT);
@@ -245,9 +259,13 @@ pub fn toggle(ui: &Ui, r: Rect, salt: impl Salt, on: bool) -> bool {
     let t = ui.ctx().animate_bool(resp.id, on);
     let k = r.height() / 2.0;
     let p = ui.painter();
-    p.rect_filled(r, k, Color32::from_rgb(78, 78, 78).lerp_to_gamma(ACCENT, t));
+    // Off: a dark well with a grey knob. On: white, with a dark knob.
+    p.rect_filled(r, k, RAISED.lerp_to_gamma(LIT, t));
+    if t < 0.5 {
+        p.rect_stroke(r, k, Stroke::new(1.0, Color32::from_rgb(54, 54, 57)), StrokeKind::Inside);
+    }
     let x = egui::lerp(r.left() + k..=r.right() - k, t);
-    p.circle_filled(pos2(x, r.center().y), k - 4.0, Color32::WHITE);
+    p.circle_filled(pos2(x, r.center().y), k - 4.0, FAINT.lerp_to_gamma(INK, t));
     resp.clicked()
 }
 
@@ -281,128 +299,76 @@ pub fn segmented(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -
 pub fn dropdown(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Option<usize> {
     let id = ui.scope_id().with(salt);
     let resp = ui.interact(r, id, Sense::click());
-    card(ui, r, if resp.hovered() { Color32::from_rgb(36, 36, 36) } else { SUNK });
+    ui.painter().rect(r, R, if resp.hovered() { Color32::from_rgb(16, 16, 17) } else { SUNK }, Stroke::new(1.0, LINE), StrokeKind::Inside);
     let label = elide(ui, opts[sel], f(13.5), r.width() - 44.0);
     let p = ui.painter();
     p.text(pos2(r.left() + 14.0, r.center().y - 1.0), Align2::LEFT_CENTER, label, f(13.5), TEXT);
     p.text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, ico::DOWN, icon(10.0), DIM);
+    popup(ui, &resp, r, opts, sel)
+}
 
+/// The list a click on `resp` opens under `r` (above it when there is no room
+/// below), at least as wide as `r`. A pick closes it, and so does a click
+/// anywhere else or Esc. Returns the newly picked option, if any.
+pub fn popup(ui: &Ui, resp: &Response, r: Rect, opts: &[&str], sel: usize) -> Option<usize> {
+    let id = resp.id;
     let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false) ^ resp.clicked();
     let mut picked = None;
     if open {
-        // The list opens under the well, or above it when there is no room below.
+        let width = opts.iter().map(|option| text_w(ui, option, f(13.5)) + 30.0).fold(r.width() - 8.0, f32::max);
         let height = opts.len() as f32 * 30.0 + 8.0;
         let below = r.bottom() + 3.0 + height <= ui.ctx().content_rect().bottom();
         let at = if below { r.left_bottom() + vec2(0.0, 3.0) } else { r.left_top() - vec2(0.0, height + 3.0) };
         let list = Area::new(id.with("list")).order(Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
-            Frame::new().fill(SUNK).stroke(Stroke::new(1.0, LINE)).corner_radius(R).inner_margin(3.0).show(ui, |ui| {
+            Frame::new().fill(Color32::from_rgb(20, 20, 22)).stroke(Stroke::new(1.0, Color32::from_rgb(54, 54, 57))).corner_radius(R).inner_margin(3.0).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, option) in opts.iter().enumerate() {
-                    let (row, over) = ui.allocate_exact_size(vec2(r.width() - 8.0, 30.0), Sense::click());
+                    let (row, over) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
                     if over.hovered() || i == sel {
-                        ui.painter().rect_filled(row, R - 2.0, if over.hovered() { RAISED } else { PANEL });
+                        ui.painter().rect_filled(row, R - 2.0, if over.hovered() { RAISED } else { Color32::from_rgb(26, 26, 28) });
                     }
-                    ui.painter().text(row.left_center() + vec2(11.0, -1.0), Align2::LEFT_CENTER, *option, f(13.5), TEXT);
+                    if i == sel {
+                        ui.painter().circle_filled(row.left_center() + vec2(11.0, 0.0), 3.0, LIT);
+                    }
+                    ui.painter().text(row.left_center() + vec2(22.0, -1.0), Align2::LEFT_CENTER, *option, f(13.5), TEXT);
                     if over.clicked() {
                         picked = Some(i);
                     }
                 }
             });
         });
-        // A pick closes it, and so does a click anywhere else.
         let elsewhere = ui.input(|i| i.pointer.any_click()) && !resp.clicked() && !list.response.contains_pointer();
         open = picked.is_none() && !elsewhere && !ui.input(|i| i.key_pressed(Key::Escape));
     }
     ui.data_mut(|data| data.insert_temp(id, open));
     picked
 }
-pub fn tabs(ui: &Ui, r: Rect, salt: impl Salt, names: &[&str], sel: usize) -> Option<usize> {
-    // Each tab as wide as its name, the room left over shared out; with too
-    // many names for the row, the type gets smaller before any is cut.
-    let mut size = 14.0;
-    let widths = |size: f32| names.iter().map(|n| text_w(ui, n, f(size))).collect::<Vec<f32>>();
-    while size > 11.0 && widths(size).iter().sum::<f32>() + 16.0 * names.len() as f32 > r.width() {
-        size -= 0.5;
+/// A slider along `opts`, in order: a drag or a click anywhere on it picks the
+/// nearest; the arrow keys step while it is hovered. The chosen one's words are
+/// on the handle's left. Returns the newly picked option, if any.
+pub fn steps(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Option<usize> {
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click_and_drag());
+    let last = opts.len().saturating_sub(1).max(1);
+    let label_w = opts.iter().map(|o| text_w(ui, o, sb(13.0))).fold(0.0, f32::max) + 12.0;
+    let track = Rect::from_min_max(pos2(r.left() + label_w + 8.0, r.center().y - 2.0), pos2(r.right() - 8.0, r.center().y + 2.0));
+    let mut picked = sel;
+    if let Some(at) = resp.interact_pointer_pos() {
+        picked = (((at.x - track.left()) / track.width()).clamp(0.0, 1.0) * last as f32).round() as usize;
     }
-    let texts = widths(size);
-    let spare = ((r.width() - texts.iter().sum::<f32>()) / names.len() as f32).max(0.0);
-    let (mut x, mut hit) = (r.left(), None);
-    for (i, n) in names.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(x, r.top()), vec2(texts[i] + spare, r.height()));
-        x += texts[i] + spare;
-        let resp = ui.interact(cell, ui.scope_id().with((salt, i)), Sense::click());
-        if resp.clicked() {
-            hit = Some(i);
-        }
-        if i == sel {
-            ui.painter().rect_filled(cell.shrink2(vec2(1.5, 0.0)), R, RAISED);
-        }
-        let fg = if i == sel || resp.hovered() { TEXT } else { DIM };
-        ui.painter().text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, n, f(size), fg);
+    if resp.hovered() {
+        let step = ui.input(|i| i.key_pressed(Key::ArrowRight) as i32 - i.key_pressed(Key::ArrowLeft) as i32);
+        picked = (picked as i32 + step).clamp(0, last as i32) as usize;
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    hit
-}
-
-/// The reference's rotary knob: a ring of dots, a red tick at the value and a grey
-/// pointer on the cap. Drag up or right to turn it. Returns the new value (0 to 1)
-/// while it is being turned.
-pub fn knob(ui: &Ui, c: Pos2, radius: f32, salt: impl Salt, value: f32) -> Option<f32> {
-    let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(radius * 2.0 + 20.0)), ui.scope_id().with(salt), Sense::drag());
-    // Three quarters of a turn, from lower left round the top to lower right.
-    let dir = |v: f32| Vec2::angled((0.75 + 1.5 * v) * PI);
     let p = ui.painter();
-    for i in 0..=30 {
-        p.circle_filled(c + (radius + 7.0) * dir(i as f32 / 30.0), 0.6, FAINT);
-    }
-    let at = dir(value);
-    p.line_segment([c + (radius + 4.5) * at, c + (radius + 10.0) * at], Stroke::new(1.5, ACCENT));
-    p.circle_filled(c + vec2(0.0, 3.0), radius + 1.0, Color32::from_black_alpha(70));
-    p.circle_filled(c, radius, Color32::BLACK);
-    p.circle_filled(c, radius - 2.0, Color32::from_rgb(44, 44, 44));
-    p.line_segment([c + radius * 0.42 * at, c + radius * 0.7 * at], Stroke::new(3.0, Color32::from_gray(150)));
-    let turn = resp.drag_delta().x - resp.drag_delta().y;
-    resp.dragged().then(|| (value + turn / 160.0).clamp(0.0, 1.0))
-}
-
-/// The reference's line chart: a white line over a faint grid and fill, a dot on the
-/// newest value, the range at the right. `values` run oldest to newest.
-pub fn chart(ui: &Ui, r: Rect, values: &[f32]) {
-    let p = ui.painter();
-    let (lo, hi) = values.iter().fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    // Show at least a tenth of the top value, or a steady line looks like noise.
-    let lo = lo.min(hi - (hi.abs() * 0.1).max(1.0));
-    let plot = Rect::from_min_max(r.min, pos2(r.right() - 26.0, r.max.y));
-    for i in 0..=2 {
-        p.hline(r.x_range(), plot.top() + plot.height() * i as f32 / 2.0, Stroke::new(1.0, Color32::from_white_alpha(7)));
-    }
-    for i in 1..=3 {
-        p.vline(plot.left() + plot.width() * i as f32 / 4.0, plot.y_range(), Stroke::new(1.0, Color32::from_white_alpha(5)));
-    }
-    let span = (hi - lo).max(f32::EPSILON);
-    let inner = plot.shrink2(vec2(0.0, 5.0));
-    let line: Vec<Pos2> = values
-        .iter()
-        .enumerate()
-        .map(|(i, v)| pos2(plot.left() + plot.width() * i as f32 / (values.len() - 1).max(1) as f32, inner.bottom() - inner.height() * (v - lo) / span))
-        .collect();
-    let mut fill = Mesh::default();
-    for (i, &pt) in line.iter().enumerate() {
-        fill.colored_vertex(pt, Color32::from_white_alpha(22));
-        fill.colored_vertex(pos2(pt.x, plot.bottom()), Color32::TRANSPARENT);
-        if i > 0 {
-            let j = 2 * i as u32;
-            fill.add_triangle(j - 2, j - 1, j);
-            fill.add_triangle(j - 1, j, j + 1);
-        }
-    }
-    p.add(Shape::mesh(fill));
-    if let Some(&end) = line.last() {
-        p.line(line, Stroke::new(1.5, TEXT));
-        p.circle_filled(end, 6.0, Color32::from_white_alpha(28));
-        p.circle_filled(end, 2.5, TEXT);
-    }
-    p.text(r.right_top(), Align2::RIGHT_TOP, format!("{hi:.0}"), f(10.0), FAINT);
-    p.text(r.right_bottom(), Align2::RIGHT_BOTTOM, format!("{lo:.0}"), f(10.0), FAINT);
+    p.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, opts.get(picked).copied().unwrap_or_default(), sb(13.0), TEXT);
+    let x = lerp(track.left()..=track.right(), picked as f32 / last as f32);
+    p.rect_filled(track, 2.0, RAISED);
+    p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.max.y)), 2.0, LIT);
+    let hot = resp.hovered() || resp.dragged();
+    p.circle_filled(pos2(x, track.center().y), if hot { 8.0 } else { 7.0 }, LIT);
+    p.circle_filled(pos2(x, track.center().y), 2.5, INK);
+    (picked != sel).then_some(picked)
 }
 
 pub fn kv(ui: &Ui, r: Rect, k: &str, v: &str) {
@@ -427,17 +393,6 @@ pub fn picture(ui: &Ui, r: Rect, texture: &TextureHandle) -> Rect {
     let fitted = Rect::from_center_size(r.center(), size * (r.width() / size.x).min(r.height() / size.y));
     ui.painter().image(texture.id(), fitted, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     fitted
-}
-
-/// A level meter: a thin white bar, `level` from 0 to 1.
-pub fn meter(ui: &Ui, r: Rect, level: f32) {
-    let p = ui.painter();
-    p.rect_filled(r, r.height() / 2.0, SUNK);
-    // Loudness is heard in decibels: show -48 dB to 0 dB across the bar.
-    let shown = ((20.0 * level.max(1e-6).log10() + 48.0) / 48.0).clamp(0.0, 1.0);
-    if shown > 0.0 {
-        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * shown, r.height())), r.height() / 2.0, if level >= 0.99 { ACCENT } else { TEXT });
-    }
 }
 
 /// A button that looks like a well: for a value you click to change.
