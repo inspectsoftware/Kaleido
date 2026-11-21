@@ -151,6 +151,18 @@ impl App {
             self.state.set(key, 1 - now);
         }
         self.carry_out();
+        // A program muted for the stream in the switcher, or heard again.
+        let muted = std::mem::take(&mut self.shared.switches.lock().unwrap().muted);
+        for program in muted {
+            let mut list = self.state.programs("apps.stage.mute");
+            match list.iter().position(|was| program.starts_with(was.as_str())) {
+                Some(there) => drop(list.remove(there)),
+                None => list.push(program),
+            }
+            self.state.words.insert("apps.stage.mute", list.join(", "));
+            self.state.changed = true;
+            self.carry_out();
+        }
         // What was picked for the output window, by a hotkey, the overlay or the switcher.
         let picked = std::mem::take(&mut self.shared.switches.lock().unwrap().picked);
         for picked in picked {
@@ -199,13 +211,8 @@ impl App {
         self.carry_out();
         match picked.choice {
             switcher::Choice::Show(pick) => self.engine.send(Command::StageShow(pick)),
-            // The set becomes the programs it may show, and it follows the one in front.
-            switcher::Choice::Follow(programs) => {
-                self.state.words.insert("apps.stage", programs.join(", "));
-                self.state.changed = true;
-                self.carry_out();
-                self.engine.send(Command::StageShow(kaleido_engine::StagePick::Front));
-            }
+            // The set: whichever of its windows and screens the user is in.
+            switcher::Choice::Follow(set) => self.engine.send(Command::StageShow(kaleido_engine::StagePick::Follow(set))),
             switcher::Choice::Recorded => {}
         }
         let turned = match (was, wanted) {
@@ -234,6 +241,7 @@ impl App {
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
             self.shared.replay_length.store(state.replay_length().as_secs(), Relaxed);
             self.shared.stage_hidden.store(state.get("stage.hide") == 1, Relaxed);
+            *self.shared.stage_muted.lock().unwrap() = state.programs("apps.stage.mute");
             *self.shared.keys.lock().unwrap() = state.hotkeys();
             self.shared.auto.store(state.get("rec.auto"), Relaxed);
             *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");

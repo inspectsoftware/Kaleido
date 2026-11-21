@@ -140,6 +140,18 @@ pub(crate) fn program_of(handle: isize) -> Option<String> {
     Some(program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase())
 }
 
+/// The display a window is on, by where its middle is, counted as `Target::Display` counts them.
+pub(crate) fn display_of(handle: isize) -> Option<usize> {
+    let mut at = RECT::default();
+    unsafe {
+        if DwmGetWindowAttribute(HWND(handle as _), DWMWA_EXTENDED_FRAME_BOUNDS, &mut at as *mut _ as _, size_of::<RECT>() as u32).is_err() {
+            GetWindowRect(HWND(handle as _), &mut at).ok()?;
+        }
+    }
+    let (x, y) = ((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+    crate::capture::displays().ok()?.iter().position(|display| x >= display.area[0] && x < display.area[2] && y >= display.area[1] && y < display.area[3])
+}
+
 /// The programs with a window on the display at `area` (left, top, right,
 /// bottom): the window's middle is on it. Each once, in small letters.
 pub(crate) fn programs_on(area: [i32; 4]) -> Vec<String> {

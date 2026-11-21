@@ -120,6 +120,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("Sound for Discord", &[
             item("stage.sound", "Sound for Discord", "Discord takes the sound of the window it shares from Kaleido: Kaleido plays it the sound you choose here, on an output you do not listen to, so you do not hear it twice. Share Kaleido Output with sound", Ctl::Toggle, 1),
             item("stage.sound.shown", "The program on show", "The sound of the program the output window shows: a game, Discord, a browser. Nothing of a program on another screen", Ctl::Toggle, 1),
+            item("apps.stage.mute", "Muted for the stream", "Never heard, whatever is on show. Voice chat above all: played back into a stream, whoever is talking would hear themselves. The three dots on a window in the switcher mute or unmute it", Ctl::Words("discord, discordptb, discordcanary, vesktop"), 0),
             item("apps.stage.sound", "Also heard", "Programs heard whatever is on show, such as music over a game. Names as in Task Manager, without .exe, with commas between", Ctl::Words(""), 0),
         ]),
         ("Switching", &[

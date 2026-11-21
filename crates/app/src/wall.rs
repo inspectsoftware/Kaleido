@@ -1709,6 +1709,7 @@ fn t_stage_sound(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let (_, clicked) = chips(ui, pos2(b.left(), b.top() + 26.0), b.right(), &[
         ("", "The program on show".into(), if on(s, "stage.sound.shown") { Ch::On } else { Ch::Off }),
         ("Also", if also.is_empty() { "nothing".into() } else { also.join(", ") }, Ch::Val),
+        ("Muted", first(&list(s, "apps.stage.mute")), Ch::Val),
     ], "stage-sound");
     match clicked {
         Some(0) => s.set("stage.sound.shown", 1 - s.get("stage.sound.shown")),

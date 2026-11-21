@@ -114,6 +114,8 @@ pub struct Switches {
     /// switcher), for the window to carry out: it may first have to turn the
     /// output window on, or to listed programs.
     pub picked: Vec<crate::switcher::Picked>,
+    /// Programs muted or heard again for the stream, in the switcher.
+    pub muted: Vec<String>,
 }
 
 impl Switches {

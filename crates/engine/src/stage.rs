@@ -336,6 +336,10 @@ pub enum StagePick {
     One(StageSource),
     /// These two side by side, each in its half of the window.
     Two(StageSource, StageSource),
+    /// Whichever of these the user is in, one at a time: a program whose
+    /// window is in front, or else the display the window in front is on.
+    /// When the user is in none of them, what is on show stays.
+    Follow(Vec<StageSource>),
 }
 
 impl StagePick {
@@ -344,6 +348,7 @@ impl StagePick {
             StagePick::Front => Vec::new(),
             StagePick::One(one) => vec![one],
             StagePick::Two(one, two) => vec![one, two],
+            StagePick::Follow(_) => Vec::new(),
         }
     }
 }
@@ -397,6 +402,19 @@ fn find(source: &StageSource, skip: &[isize], displays: usize) -> Option<Found> 
         StageSource::Window(handle) => (desktop::is_window(*handle) && !skip.contains(handle)).then(|| Found::Window(*handle, desktop::program_of(*handle).unwrap_or_default())),
         StageSource::Display(at) => (*at < displays).then_some(Found::Display(*at)),
     }
+}
+
+/// What a set followed shows, given the window in front (its handle and
+/// program) and where a window is (`display_of`): the program's window if it
+/// is in the set, else the display the window is on if that is. `None`: the
+/// user is in none of them.
+fn followed(set: &[StageSource], front: Option<(isize, String)>, display_of: impl Fn(isize) -> Option<usize>) -> Option<Vec<Found>> {
+    let (window, program) = front?;
+    if set.iter().any(|source| matches!(source, StageSource::Program(name) if !name.is_empty() && program.starts_with(name.as_str()))) {
+        return Some(vec![Found::Window(window, program)]);
+    }
+    let display = display_of(window)?;
+    set.contains(&StageSource::Display(display)).then(|| vec![Found::Display(display)])
 }
 
 /// Whether a program is one the stage may show.
@@ -526,6 +544,10 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
             let list = programs.lock().unwrap().clone();
             let pick = pinned.lock().unwrap().clone();
             let want = match &pick {
+                StagePick::Follow(set) => {
+                    let now = shown.as_ref().map(Shown::found).unwrap_or_default();
+                    followed(set, desktop::front_window(), desktop::display_of).filter(|want| *want != now)
+                }
                 StagePick::Front => {
                     // A program the user has just taken off the list is not shown any more.
                     let unlisted = shown.as_ref().is_some_and(|now| now.found().iter().any(|found| matches!(found, Found::Window(_, program) if !listed(program, &list))));
@@ -579,6 +601,18 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Screen 1 and Discord followed: Discord's window when it is in front, and
+    /// screen 1 when the game on it is; a window on screen 2 changes nothing.
+    #[test]
+    fn a_set_followed_shows_the_window_or_the_screen_the_user_is_in() {
+        let set = vec![StageSource::Display(0), StageSource::Program("discord".into())];
+        let on = |window: isize| if window == 3 { Some(1) } else { Some(0) };
+        assert_eq!(followed(&set, Some((1, "discord".into())), on), Some(vec![Found::Window(1, "discord".into())]));
+        assert_eq!(followed(&set, Some((2, "dota2".into())), on), Some(vec![Found::Display(0)]));
+        assert_eq!(followed(&set, Some((3, "spotify".into())), on), None, "on screen 2: what is on show stays");
+        assert_eq!(followed(&set, None, on), None);
+    }
 
     #[test]
     fn a_listed_name_takes_in_longer_program_names_it_begins() {

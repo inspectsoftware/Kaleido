@@ -605,7 +605,7 @@ impl State {
             extra_sources: self.engine_extras(),
             main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
             record: self.record_profile(),
-            stage_sound: (self.get("stage.sound") == 1).then(|| kaleido_engine::StageSound { shown: self.get("stage.sound.shown") == 1, always: self.programs("apps.stage.sound"), output: self.stage_output.clone() }),
+            stage_sound: (self.get("stage.sound") == 1).then(|| kaleido_engine::StageSound { shown: self.get("stage.sound.shown") == 1, always: self.programs("apps.stage.sound"), never: self.programs("apps.stage.mute"), output: self.stage_output.clone() }),
         }
     }
 

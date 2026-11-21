@@ -40,6 +40,9 @@ pub struct StageSound {
     /// Programs always heard, whatever is on show: file names without ".exe",
     /// or the start of them, in any case.
     pub always: Vec<String>,
+    /// Programs never heard, whatever is on show: muted for the stream. Voice
+    /// chat above all, or whoever is talking hears themselves.
+    pub never: Vec<String>,
     /// The output it is played on, by its id ([`outputs`]). `None`: the first
     /// one that is plainly not for listening (a virtual cable, streaming speakers).
     pub output: Option<String>,
@@ -201,7 +204,8 @@ fn run(wanted: &Mutex<StageSound>, on_show: &Mutex<Vec<String>>, quit: &AtomicBo
             let shown = if now.shown { on_show.lock().unwrap().clone() } else { Vec::new() };
             let wants = |name: &str| {
                 let name = name.to_lowercase();
-                !name.is_empty() && shown.iter().chain(&now.always).any(|wanted| !wanted.is_empty() && name.starts_with(&wanted.to_lowercase()))
+                let is = |wanted: &String| !wanted.is_empty() && name.starts_with(&wanted.to_lowercase());
+                !name.is_empty() && shown.iter().chain(&now.always).any(is) && !now.never.iter().any(is)
             };
             let pids: Vec<u32> = playing(&devices).into_iter().filter(|pid| wants(names.entry(*pid).or_insert_with(|| program(*pid)))).collect();
             heard.retain(|pid, _| pids.contains(pid));
@@ -286,7 +290,7 @@ mod tests {
         }
         std::fs::write(&wav, bytes).unwrap();
         let mut player_process = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &format!("(New-Object Media.SoundPlayer '{}').PlaySync()", wav.display())]).spawn().unwrap();
-        let player = Player::start(StageSound { shown: false, always: vec!["powershell".into()], output: None }, |why| println!("said: {why}"));
+        let player = Player::start(StageSound { shown: false, always: vec!["powershell".into()], never: Vec::new(), output: None }, |why| println!("said: {why}"));
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }

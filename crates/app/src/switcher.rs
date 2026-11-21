@@ -19,7 +19,7 @@
 //! click on it: the game keeps the focus. After a pick it shows for a moment
 //! what the output window shows now ("Kaleido Output: Discord").
 use crate::{
-    kit::{bold, f, sb},
+    kit::{self, bold, f, sb},
     overlay::{Painted, Painter},
     wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, SOFT, TXT, al, caps, caps_w, edge, glow, glyph, grad, ico as w_ico, rrect, text, wid},
 };
@@ -52,9 +52,9 @@ pub enum Choice {
     Recorded,
     /// Listed programs, and this picked among them.
     Show(StagePick),
-    /// These programs, the one in front shown: the output window follows the
-    /// user from one to another of them, never two at once.
-    Follow(Vec<String>),
+    /// These windows' programs and displays, whichever the user is in shown:
+    /// the output window follows the user from one to another, never two at once.
+    Follow(Vec<StageSource>),
 }
 
 /// A pick, for the window to carry out: what to show, what to call it in the
@@ -198,6 +198,8 @@ pub enum Click {
     Choose(usize),
     /// Follow the windows in the set: the one in front is shown.
     Follow,
+    /// Mute a program for the stream, or hear it again (its ⋯).
+    Mute(usize),
 }
 
 /// The tiles and where the switcher is among them. Plain logic, tested.
@@ -223,6 +225,8 @@ pub struct Model {
     pub chosen: Vec<usize>,
     /// Ctrl is held: a click puts a window in the set instead of showing it.
     pub ctrl: bool,
+    /// The programs muted for the stream.
+    pub muted: Vec<String>,
 }
 
 impl Model {
@@ -235,7 +239,7 @@ impl Model {
                 _ => None,
             })
         });
-        Self { selected: current.unwrap_or(0), current, marked: None, first: 0, keys, mode: 0, all: entries.clone(), all_current: current, chosen: Vec::new(), ctrl: false, entries }
+        Self { selected: current.unwrap_or(0), current, marked: None, first: 0, keys, mode: 0, all: entries.clone(), all_current: current, chosen: Vec::new(), ctrl: false, muted: Vec::new(), entries }
     }
 
     /// Moves the selection, round from one end to the other.
@@ -267,25 +271,39 @@ impl Model {
         Some(Picked { choice: entry.choice.clone(), name: entry.name.clone(), pair, mode: self.mode })
     }
 
-    /// The program a card's window belongs to, when it can be in the set to follow.
-    pub fn followable(&self, at: usize) -> Option<&str> {
+    /// What a card stands for in a set to follow: a window's program, or a
+    /// display. Only in the output's mode.
+    pub fn followable(&self, at: usize) -> Option<StageSource> {
         match &self.entries.get(at)?.half {
-            Some(Half { keep: StageSource::Program(program), .. }) if self.mode == 0 && !program.is_empty() => Some(program),
+            Some(Half { keep: keep @ (StageSource::Program(_) | StageSource::Display(_)), .. }) if self.mode == 0 && *keep != StageSource::Program(String::new()) => Some(keep.clone()),
             _ => None,
         }
     }
 
-    /// Follow the set chosen: the programs of its windows, each once.
+    /// A window card's program, which can be muted for the stream.
+    pub fn program(&self, at: usize) -> Option<&str> {
+        match &self.entries.get(at)?.half {
+            Some(Half { keep: StageSource::Program(program), .. }) if !program.is_empty() => Some(program),
+            _ => None,
+        }
+    }
+
+    /// Whether a program is muted for the stream.
+    pub fn is_muted(&self, program: &str) -> bool {
+        self.muted.iter().any(|muted| !muted.is_empty() && program.starts_with(muted.as_str()))
+    }
+
+    /// Follow the set chosen: its windows' programs and its displays, each once.
     pub fn follow_chosen(&self) -> Option<Picked> {
-        let mut programs: Vec<String> = Vec::new();
+        let mut set: Vec<StageSource> = Vec::new();
         let mut names: Vec<&str> = Vec::new();
         for &at in &self.chosen {
-            if let Some(program) = self.followable(at).filter(|program| !programs.iter().any(|kept| kept == program)) {
-                programs.push(program.to_owned());
+            if let Some(source) = self.followable(at).filter(|source| !set.contains(source)) {
+                set.push(source);
                 names.push(&self.entries[at].name);
             }
         }
-        (!programs.is_empty()).then(|| Picked { choice: Choice::Follow(programs), name: format!("the one in front of {}", names.join(", ")), pair: None, mode: 0 })
+        (!set.is_empty()).then(|| Picked { choice: Choice::Follow(set), name: format!("whichever you are in of {}", names.join(", ")), pair: None, mode: 0 })
     }
 
     /// Two tiles side by side, the first on the left.
@@ -337,6 +355,16 @@ impl Model {
                 None
             }
             Click::Follow => self.follow_chosen(),
+            // The window carries a mute out; the switcher only shows it at once.
+            Click::Mute(at) => {
+                if let Some(program) = self.program(at).map(str::to_owned) {
+                    match self.muted.iter().position(|muted| program.starts_with(muted.as_str())) {
+                        Some(there) => drop(self.muted.remove(there)),
+                        None => self.muted.push(program),
+                    }
+                }
+                None
+            }
             Click::Scroll(by) => {
                 let most = self.entries.len().saturating_sub(visible.max(1)) as i32;
                 self.first = (self.first as i32 + by * visible as i32).clamp(0, most) as usize;
@@ -595,13 +623,28 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 9.0, INK);
     }
     let text_x = r.left() + 14.0;
-    let wide = r.width() - 28.0;
+    let program = if model.mode == 0 { model.program(at) } else { None };
+    let wide = r.width() - 28.0 - if program.is_some() { 34.0 } else { 0.0 };
     text(&p, pos2(text_x, pic.bottom() + 24.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &entry.name, bold(15.0), wide), bold(15.0), TXT);
     text(&p, pos2(text_x, pic.bottom() + 44.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &entry.note, f(12.0), wide), f(12.0), W_DIM);
 
     let chosen = model.chosen.contains(&at);
     let can_follow = model.followable(at).is_some();
     let mut asked = resp.clicked().then_some(if model.ctrl && can_follow { Click::Choose(at) } else { Click::Pick(at) });
+    // The ⋯ on a window: muted for the stream, or heard.
+    if let Some(program) = program {
+        let muted = model.is_muted(program);
+        let dots = Rect::from_center_size(pos2(r.right() - 24.0, pic.bottom() + 34.0), vec2(30.0, 30.0));
+        let button = ui.interact(dots, Id::NULL.with(("switcher-mute", at)), Sense::click());
+        if button.hovered() || muted {
+            p.circle_filled(dots.center(), 15.0, if button.hovered() { CHIP } else { al(CHIP, 0.6) });
+        }
+        glyph(&p, dots.center(), Align2::CENTER_CENTER, if muted { "\u{E74F}" } else { "\u{E712}" }, 14.0, if muted { kit::ACCENT } else if button.hovered() { TXT } else { W_DIM });
+        let tip = if muted { "Muted for the stream: click to hear it" } else { "Mute for the stream" };
+        if button.on_hover_text(tip).clicked() {
+            asked = Some(Click::Mute(at));
+        }
+    }
     if chosen {
         edge(&p, r, 14.0, LIT, 2.5);
         let tick = Rect::from_center_size(pos2(pic.left() + 20.0, pic.top() + 20.0), vec2(26.0, 26.0));
@@ -615,7 +658,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         p.circle_filled(plus.center(), 14.0, if chosen { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
         p.circle_stroke(plus.center(), 14.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)));
         text(&p, plus.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, if chosen { "−" } else { "+" }, sb(17.0), if chosen { INK } else { TXT });
-        if button.on_hover_text("Follow this with others: Discord sees the one you are in").clicked() {
+        if button.on_hover_text("Follow this with others: Discord sees the one you are in, a window or the screen it is on").clicked() {
             asked = Some(Click::Choose(at));
         }
     }
@@ -844,6 +887,8 @@ struct Place {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Done {
     Picked(Picked),
+    /// A program muted for the stream, or heard again: the switcher stays open.
+    Mute(String),
     /// Closed with nothing picked.
     Closed,
 }
@@ -899,6 +944,14 @@ impl Switcher {
 
     pub fn is_open(&self) -> bool {
         self.model.is_some()
+    }
+
+    /// The programs muted for the stream, for the ⋯ on each window.
+    pub fn set_muted(&mut self, muted: Vec<String>) {
+        if let Some(model) = &mut self.model {
+            model.muted = muted;
+            self.dirty = true;
+        }
     }
 
     /// Opened by its keys, so that letting go of the modifier picks.
@@ -1080,6 +1133,10 @@ impl Switcher {
         let frame: Painted<Click> = self.painter.paint_with(panel, events, place.scale, &mut |ui| draw(ui, &snapshot, visible, &hint, &lookup));
         (self.again, self.dirty) = (frame.again, false);
         let model = self.model.as_mut()?;
+        let muted = match frame.pick {
+            Some(Click::Mute(at)) => model.program(at).map(str::to_owned),
+            _ => None,
+        };
         let picked = frame.pick.and_then(|click| {
             let picked = model.click(click, visible);
             self.dirty = true;
@@ -1095,6 +1152,9 @@ impl Switcher {
                 }
                 self.shown = true;
             }
+        }
+        if let Some(program) = muted {
+            return Some(Done::Mute(program));
         }
         picked.map(|picked| {
             self.close(true);
@@ -1231,16 +1291,22 @@ mod tests {
     /// Ctrl + click (or a window's +) puts windows in a set, a display cannot
     /// be in it, again takes one out, and following the set follows their programs.
     #[test]
-    fn chosen_windows_are_followed_together() {
+    fn chosen_windows_and_screens_are_followed_together() {
         let mut model = Model::new(entries(&sample_desk(), &[]), None, false);
         assert_eq!(model.click(Click::Choose(2), 5), None);
         assert_eq!(model.click(Click::Choose(4), 5), None);
         assert_eq!(model.click(Click::Choose(6), 5), None);
-        assert_eq!(model.chosen, [2, 4], "a display cannot be followed");
+        assert_eq!(model.click(Click::Choose(0), 5), None);
+        assert_eq!(model.chosen, [2, 4, 6], "a screen can be in the set; Follow me cannot");
         let picked = model.click(Click::Follow, 5).expect("the set is followed");
-        assert_eq!(picked.choice, Choice::Follow(vec!["fortniteclient-win64-shipping".into(), "spotify".into()]));
+        assert_eq!(picked.choice, Choice::Follow(vec![StageSource::Program("fortniteclient-win64-shipping".into()), StageSource::Program("spotify".into()), StageSource::Display(0)]));
         model.click(Click::Choose(2), 5);
-        assert_eq!(model.chosen, [4], "again takes it out");
+        assert_eq!(model.chosen, [4, 6], "again takes it out");
+        // The ⋯ mutes a window's program for the stream, and again hears it.
+        model.click(Click::Mute(3), 5);
+        assert!(model.is_muted("discord"));
+        model.click(Click::Mute(3), 5);
+        assert!(!model.is_muted("discord"));
         model.click(Click::Mode(1), 5);
         assert!(model.chosen.is_empty() && model.followable(0).is_none(), "only the output's mode follows a set");
     }
