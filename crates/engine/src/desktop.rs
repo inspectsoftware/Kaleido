@@ -124,14 +124,54 @@ pub(crate) fn front_window() -> Option<(isize, String)> {
 }
 
 /// The open window of a program, by its file name or the start of it, in
-/// small letters: the one nearest the front, if it has several.
-pub(crate) fn window_of(name: &str) -> Option<(isize, String)> {
-    windows().into_iter().find_map(|(handle, ..)| {
-        let mut pid = 0;
-        unsafe { GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid)) };
-        let program = program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase();
+/// small letters: the one nearest the front, if it has several, leaving out
+/// the windows in `skip`.
+pub(crate) fn window_of(name: &str, skip: &[isize]) -> Option<(isize, String)> {
+    windows().into_iter().filter(|(handle, ..)| !skip.contains(handle)).find_map(|(handle, ..)| {
+        let program = program_of(handle)?;
         program.starts_with(name).then_some((handle, program))
     })
+}
+
+/// A window's program file name without ".exe", in small letters.
+pub(crate) fn program_of(handle: isize) -> Option<String> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid)) };
+    Some(program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase())
+}
+
+/// A window that can be shown, as the output window's switcher lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpenWindow {
+    pub handle: isize,
+    pub title: String,
+    /// Its program file's name without ".exe", in small letters: "discord".
+    pub program: String,
+    /// The program's own name: "Discord". Its file's name where it carries none.
+    pub name: String,
+    /// Where its program file is, for its icon.
+    pub path: Option<PathBuf>,
+}
+
+/// Program names already read from their files. Reading one opens the file,
+/// and the switcher lists every window each time it opens.
+static NAMES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, String>>> = std::sync::Mutex::new(None);
+
+/// The windows that can be shown, the one nearest the front first: on screen,
+/// not minimised, not Kaleido's own. Front to back is also most recently
+/// used first, as Alt + Tab lists them.
+pub fn open_windows() -> Vec<OpenWindow> {
+    windows()
+        .into_iter()
+        .filter_map(|(handle, title, ..)| {
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid)) };
+            let path = program_path(pid)?;
+            let stem = path.file_stem()?.to_string_lossy().into_owned();
+            let name = NAMES.lock().unwrap().get_or_insert_default().entry(path.clone()).or_insert_with(|| product_name(&path).unwrap_or(stem.clone())).clone();
+            Some(OpenWindow { handle, title, program: stem.to_lowercase(), name, path: Some(path) })
+        })
+        .collect()
 }
 
 /// Whether a window is still there.

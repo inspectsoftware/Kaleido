@@ -94,6 +94,12 @@ pub fn show(board: &Board, alert: Alert, fail: impl Fn(String) + Send + 'static)
     });
 }
 
+/// For tests: a picture on show at once, without a file to read.
+#[cfg(test)]
+pub(crate) fn on_show(picture: Picture, alert: Alert) -> Board {
+    Arc::new(Mutex::new(Some(Arc::new(Showing { id: NEXT.fetch_add(1, Relaxed), picture, alert, since: Instant::now() }))))
+}
+
 /// Which frame of an animation shows `elapsed` after it began, playing over and over.
 fn frame_at(delays: &[Duration], elapsed: Duration) -> usize {
     let whole: Duration = delays.iter().sum();
@@ -317,6 +323,12 @@ impl Drawer {
             device.CreateBlendState(&blend, Some(&mut over))?;
             Ok(Self { device: device.clone(), vertex: vertex.unwrap(), pixel: pixel.unwrap(), how: how.unwrap(), flat: flat.unwrap(), over: over.unwrap(), target: None, made: None })
         }
+    }
+
+    /// Lets go of the frame last drawn onto. A swap chain cannot change the
+    /// size of its buffers while anything still holds a view of one.
+    pub fn let_go(&mut self) {
+        self.target = None;
     }
 
     /// Draws the picture on show, if there is one and its time is not up, onto

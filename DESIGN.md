@@ -116,7 +116,7 @@ holds up capture.
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
 | Live stream | `rtmp.rs` | One more taker of the encoder's packets: RTMP to a streaming service, on a thread of its own. It skips to the next keyframe when the network falls two seconds behind and makes a lost connection again. H.264 and the first sound track only. |
-| Stage | `stage.rs` | The output window, "Kaleido Output", for Discord's screen share to pick up. The engine loop owns the window, so it outlives a pipeline and a share goes on when capture starts again; each pipeline draws into it with a flip-model swap chain on the capture device, through the video processor, letterboxed to the window's size. Or, with listed programs, a feed of its own (`StageFeed`, its own thread and device) captures the window of the listed program in front, looked for ten times a second; another program in front leaves the last listed one on show, so a browser is never shared by accident. Four hotkeys (`Command::StageShow`) pin a program of the user's choosing, listed or not, by its window nearest the front; the same key again, or a fifth, hands back to the program in front. A minimised window gives no pictures, so a pinned program that is minimised is not found. Present never waits: a picture the window is not ready for is left out. No minimise or close button, because a minimised window gives Discord nothing. Discord does not list windows of a process running as administrator. |
+| Stage | `stage.rs` | The output window, "Kaleido Output", for Discord's screen share to pick up. The engine loop owns the window, so it outlives a pipeline and a share goes on when capture starts again; each pipeline draws into it with a flip-model swap chain on the capture device, through the video processor, letterboxed to the window's size. Or, with listed programs, a feed of its own (`StageFeed`, its own thread and device) captures the window of the listed program in front, looked for ten times a second; another program in front leaves the last listed one on show, so a browser is never shared by accident. A pick (`Command::StageShow(StagePick)`) shows something else whatever is in front: a program (listed or not, by its window nearest the front), a window, a display, or two of them side by side; `StagePick::Front` hands back to the program in front. What is wanted is looked for at the same pace (`wanted`, unit tested): a part already on show stays, a program's window stays its while it is open, and two windows of one program can stand side by side. Two parts are captured on one device, on the graphics card of the first display among them (Desktop Duplication takes no other); a display that Duplication refuses (the main source already duplicates it, or it is on another card) is captured with Windows Graphics Capture instead. Each is converted into its own half of the back buffer (`places`, unit tested; `Converter::place_in` limits a converter to its half, so the second does not paint over the first) and fitted there with black bars; alerts are laid over the whole. What cannot be captured is said once and not tried again for five seconds. A minimised window gives no pictures, so a pinned program that is minimised is not found. Present never waits: a picture the window is not ready for is left out. No minimise or close button, because a minimised window gives Discord nothing. Discord does not list windows of a process running as administrator. |
 | Alerts | `alert.rs` | A picture at a hotkey (PNG, JPEG, BMP or GIF), laid over the frame on the GPU right after the pointer, so it is in recordings, instant replay and the output window but never on the user's screen. The file is read on a thread of its own (Windows' imaging component); a GIF's frames are put together as browsers do (disposal, delays under 20 ms shown at 100 ms), kept at most 1080 px on the long side and 400 frames, and turned into textures as each is first shown. The pipeline and the stage feed each draw it with a `Drawer` of their own device. |
 | Sounds | `sound.rs` | A sound at a hotkey (`Command::Sound`: WAV, MP3, M4A, whatever Windows decodes), mixed into what is recorded and never played: nothing in Kaleido opens an output device for it, so the user does not hear it and whoever watches the recording does. The file is decoded on a thread of its own by Media Foundation's source reader to 48 kHz stereo (Windows resamples; where it will not, `fit` does by straight lines), at most a minute of it, and left on a `Deck` that outlives pipelines. The sound thread takes it up and lays it on its own timeline at the moment it was asked for, or at the first frame not yet mixed when decoding took longer (`Player`, plain logic, unit tested). It goes into the mix, and with separate tracks also into the system sound track ("System sound", "Games and other programs"), where it would be had it been played out loud like any program's sound; it has no track of its own, so a file's tracks stay what the layout says, and with tracks per program it is in the mix only. One plays at a time: a new one cuts the one playing short, so hotkeys pressed in a hurry never stack loud sounds onto the mix. Asked for while nothing is encoded, it is refused with a message: there is nothing to play it into. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
@@ -158,7 +158,8 @@ no mark is shown, because it would be recorded).
 The overlay (`overlay.rs`, hotkey Alt + Z by default) is GeForce Experience's
 Alt + Z for Kaleido: a panel in the middle of the display in front, with
 recording and its time, pause, instant replay (save a clip, on and off), screenshot,
-bookmark, the microphone on and off, and the output window's five program picks.
+bookmark, the microphone on and off, and the output window: its four programs,
+the program in front, and "Choose…", which opens the switcher (below).
 Esc, the hotkey again or a click on another window puts it away. It is a window of
 the background thread's, so it works with the main window in the tray, and it is
 kept out of capture like the mark: never in a recording, the replay buffer or the
@@ -185,8 +186,46 @@ output window. It takes the keyboard while open and hands it back to the game.
   reports one (`SHQueryUserNotificationState`), the overlay does not open, since
   taking the keyboard would knock the game out of fullscreen, and says why.
   Borderless and windowed games are covered like any window.
-- The program the output window is showing is as last asked for by a hotkey or the
-  overlay: the engine does not report it.
+- The program the output window is showing is as last asked for by a hotkey, the
+  overlay or the switcher: the engine does not report it.
+
+The switcher (`switcher.rs`, `hook.rs`) is Alt + Tab for the output window: hold
+Win + Alt (the user's to change: Win + Alt, Win, Alt, Ctrl, Ctrl + Alt, Shift) and press O or P (any
+letter, digit or function key), and a row of tiles comes up over the display in
+front: the program in front, what is recorded, every window that can be shown
+(`kaleido_engine::open_windows`, front to back, which is most recently used
+first), every display, the pairs used last (four, kept in the settings file by
+their programs: a window's handle means nothing after it closes) and Screen 1 +
+Screen 2. O and P move the selection, round from end to end; letting go of the
+modifier shows the one selected; Esc closes. A click on a tile shows it at once;
+a click on the + of a tile and then on another tile shows the two side by side,
+the first on the left. The overlay's "Choose…" and the tray menu open it for the mouse; then
+it takes the keyboard and stays until a click, Esc, or a click elsewhere. After a
+pick it says for a moment, at the top of the display in front, what is on show
+("Kaleido Output: Discord"); the window's own message says so too.
+
+- The keys are read by a low-level keyboard hook on a thread of its own: a
+  registered hotkey cannot say when the modifier is let go of, nor keep a key
+  from the game. Windows waits for the hook on every key pressed on the PC and
+  drops one that is slow, so the hook only feeds `Machine` (plain logic, unit
+  tested) and posts what it says to the background thread. While the modifier is
+  held the two keys are swallowed, press and release. When Win or Alt is let go
+  of after the switcher had the keys, an unassigned key (0xE8) is pressed first,
+  as PowerToys does, so the Start menu or a menu bar does not open. The machine
+  asks Windows whether the modifiers are really down before it takes a key, and
+  the background thread asks while it is open: a release the hook never heard
+  (the sign-in screen came up) neither keeps the keys for good nor the switcher
+  open.
+- It is painted like the overlay (the same `Painter`, on the CPU), kept out of
+  capture, so it is never in a recording nor in the output window it switches,
+  and it never takes the keyboard when its keys opened it: a click on it does not
+  either (`WS_EX_NOACTIVATE`), so the game keeps the focus. Program icons are
+  read from the program files by the shell on a thread of their own.
+- A pick is carried out by the window, which owns the settings: the output
+  window is turned on, and to listed programs (or to what is recorded), if it was
+  not, before the pick goes to the engine, and a pair is remembered. The program
+  hotkeys go the same way, so Ctrl + Alt + 1 to 4 work whatever the output
+  window was set to; the same key again goes back to the program in front.
 
 Hotkeys are the user's: a click on one, then the new keys (`hotkey.rs` turns them
 into text and into what Windows registers). While one waits for its keys, none is
@@ -234,7 +273,9 @@ Not built: playing with sound inside the window.
 - **Window**: `cargo test -p kaleido` draws the real window from made-up engine
   state, off screen, to `target/shots/studio.png` and `library.png`, and the
   overlay to `overlay.png`, which the overlay's own CPU painting
-  (`overlay-cpu.png`) must match. The overlay's window is tested off every
+  (`overlay-cpu.png`) must match, and the switcher, painted on the CPU, to
+  `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,
+  `switcher-narrow.png`; the message after a pick, `switcher-toast.png`). The overlay's window is tested off every
   display and without taking the keyboard: clicks are posted to it. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
   `cargo test -p kaleido -- --ignored --test-threads=1`.
@@ -408,6 +449,17 @@ Not built: playing with sound inside the window.
   replay and a live stream. A sound longer than a minute is cut there. Of a file
   with several sound tracks, the one Windows lists first is played: for a
   Kaleido recording or clip that is its last track, not the mix.
+- The switcher's keys are not seen while a program running as administrator is in
+  front (Windows keeps a hook of an ordinary program out of it); the overlay and
+  the tray menu still open it. With Win alone held, O and P lose Windows' own
+  shortcuts (orientation lock, the Project menu): that is why Win + Alt is the
+  default. With Ctrl + Alt held, AltGr counts as both on keyboards that have
+  it. The hook and Win's Start menu have been tested as logic only, not with a
+  real keyboard.
+- A display shown in the output window while the main source duplicates it is
+  captured with Windows Graphics Capture, which draws a yellow border round it on
+  Windows 10. Two displays on different graphics cards are shown side by side the
+  same way; where even that fails, the output window shows the first and says why.
 - The overlay does not open over a game in exclusive fullscreen. If Windows does not
   let it take the keyboard (it is allowed to after its own hotkey), Esc and a click
   elsewhere do not close it; the hotkey always does.
@@ -446,7 +498,8 @@ accent `#ED3A0C`.
 ## Not designed yet
 
 - **Several sources in one picture** (OBS scenes): a compositing stage between capture
-  and encoder, inside the engine. Several sources as files of their own are built
+  and encoder, inside the engine. Only the output window shows two side by side;
+  what is recorded is one source a file. Several sources as files of their own are built
   (decision 15).
 - **Overlay drawn inside a game in exclusive fullscreen**: only by hooking the
   game's drawing, which the project rules forbid. Webcam.

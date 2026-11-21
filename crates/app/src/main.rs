@@ -12,6 +12,7 @@ use std::{
 
 mod auto;
 mod background;
+mod hook;
 mod hotkey;
 mod kit;
 mod library;
@@ -21,6 +22,7 @@ mod raster;
 mod settings;
 mod state;
 mod studio;
+mod switcher;
 mod win;
 
 use state::{Action, State};
@@ -99,6 +101,9 @@ impl App {
         *shared.alerts.lock().unwrap() = state.alerts();
         *shared.sounds.lock().unwrap() = state.sounds();
         shared.switches.lock().unwrap().follow(&state);
+        shared.switch.lock().unwrap().keys = state.switch_keys();
+        *shared.switch_keys.lock().unwrap() = state.switch_text();
+        *shared.stage_pairs.lock().unwrap() = state.pairs.clone();
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -131,6 +136,40 @@ impl App {
             self.state.set(key, 1 - now);
         }
         self.carry_out();
+        // What was picked for the output window, by a hotkey, the overlay or the switcher.
+        let picked = std::mem::take(&mut self.shared.switches.lock().unwrap().picked);
+        for picked in picked {
+            self.put_on_stage(picked);
+        }
+    }
+
+    /// Shows a pick in the output window. A pick is what the user wants
+    /// Discord to see now, so the output window is turned on, and to listed
+    /// programs (or to what is recorded), if it was not, and the message says so.
+    fn put_on_stage(&mut self, picked: switcher::Picked) {
+        let state = &mut self.state;
+        let was = (state.get("stage.on"), state.get("stage.show"));
+        let wanted = if picked.choice == switcher::Choice::Recorded { (1, 0) } else { (1, 1) };
+        if was != wanted {
+            state.set("stage.on", wanted.0);
+            state.set("stage.show", wanted.1);
+        }
+        if let Some(pair) = &picked.pair {
+            state.pairs = switcher::remember(&state.pairs, pair);
+            state.changed = true;
+        }
+        // The mode first: the engine takes a pick only while it shows listed programs.
+        self.carry_out();
+        if let switcher::Choice::Show(pick) = picked.choice {
+            self.engine.send(Command::StageShow(pick));
+        }
+        let turned = match (was, wanted) {
+            (now, wanted) if now == wanted => "",
+            ((0, _), _) => " · the output window is on now",
+            (_, (_, 1)) => " · it shows your picks now, not what is recorded",
+            _ => " · it shows what is recorded now",
+        };
+        self.state.say(format!("Kaleido Output: {}{turned}", picked.name), false);
     }
 
     /// Hands changed settings to the engine and the background thread, and saves them.
@@ -141,6 +180,9 @@ impl App {
             self.engine.send(Command::Stage(state.stage_mode()));
             *self.shared.stage_programs.lock().unwrap() = state.stage_programs();
             self.shared.switches.lock().unwrap().follow(state);
+            self.shared.switch.lock().unwrap().keys = state.switch_keys();
+            *self.shared.switch_keys.lock().unwrap() = state.switch_text();
+            *self.shared.stage_pairs.lock().unwrap() = state.pairs.clone();
             *self.shared.alerts.lock().unwrap() = state.alerts();
             *self.shared.sounds.lock().unwrap() = state.sounds();
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
@@ -653,7 +695,7 @@ mod shots {
         let cpu = image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied()));
         cpu.save(out.join("overlay-cpu.png")).unwrap();
         // And with nothing running, to `overlay-idle.png`.
-        let idle = overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, pinned: None, problem: Some("A protected screen is showing".into()), ..view.clone() };
+        let idle = overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, current: None, problem: Some("A protected screen is showing".into()), ..view.clone() };
         let painted_idle = overlay::Painter::new().paint(&idle, Vec::new(), 1.5);
         image::RgbaImage::from_fn(painted_idle.width as u32, painted_idle.height as u32, |x, y| image::Rgba(painted_idle.pixels[y as usize * painted_idle.width + x as usize].to_srgba_unmultiplied())).save(out.join("overlay-idle.png")).unwrap();
         assert_eq!(gpu.dimensions(), cpu.dimensions());
@@ -672,6 +714,112 @@ mod shots {
         let count = ((wide - 32) * (high - 32)) as u64;
         println!("CPU against GPU: {:.2} apart on average, {far} of {count} pixels far apart", total as f64 / count as f64);
         assert!(total as f64 / (count as f64) < 2.0 && far * 200 < count, "the CPU painting does not match the GPU's");
+    }
+
+    /// The output window's switcher, painted on the CPU as its window paints
+    /// it, to `target/shots/switcher.png`; with + on Discord, to
+    /// `switcher-pair.png`; scrolled, on a narrow display, to
+    /// `switcher-narrow.png`; and the message after a pick, to
+    /// `switcher-toast.png`. Explorer's own icon stands in for one program's, so
+    /// reading a real program's icon is tried too.
+    #[test]
+    fn render_switcher() {
+        use switcher::*;
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let save = |painted: &overlay::Painted<Click>, name: &str| {
+            image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied())).save(out.join(name)).unwrap();
+        };
+        let mut painter = overlay::Painter::new();
+        // Made-up icons: a plain colour each; Spotify's is left out, so it shows its letter.
+        let mut icons = std::collections::HashMap::new();
+        let real = win::program_icon(std::path::Path::new("C:\\Windows\\explorer.exe"), 64).expect("Explorer has an icon");
+        assert!(real.0 >= 32 && real.2.chunks_exact(4).any(|pixel| pixel[3] == 255) && real.2.chunks_exact(4).any(|pixel| pixel[3] == 0), "an icon with a see-through edge");
+        for (program, colour) in [("fortniteclient-win64-shipping", Color32::from_rgb(70, 110, 220)), ("discord", Color32::from_rgb(88, 101, 242)), ("chrome", Color32::from_rgb(230, 190, 40))] {
+            let picture = if program == "chrome" { ColorImage::from_rgba_premultiplied([real.0, real.1], &real.2) } else { ColorImage::new([48, 48], vec![colour; 48 * 48]) };
+            icons.insert(PathBuf::from(format!("C:\\Apps\\{program}.exe")), painter.ctx().load_texture(program, picture, TextureOptions::LINEAR));
+        }
+        let lookup = |path: &std::path::Path| icons.get(path).map(TextureHandle::id);
+        let pairs = vec!["discord + fortniteclient-win64-shipping".to_owned(), "spotify + discord".to_owned()];
+        let on_show = Choice::Show(kaleido_engine::StagePick::One(kaleido_engine::StageSource::Window(12)));
+        let mut model = Model::new(entries(&sample_desk(), &pairs), Some(&on_show), true);
+        model.step(2);
+        let hint = "Let go of Win to show it · O and P move · A click shows one at once; + then another, two · Esc closes";
+        let count = model.entries.len();
+        let visible = fits(2560.0 * 0.94, count);
+        let shot = painter.paint_with(size(visible, count), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        save(&shot, "switcher.png");
+        assert_eq!(shot.pixels[0].a(), 0, "the corners are rounded off");
+        // Discord marked with +, the pointer on Screen 1.
+        model.marked = Some(3);
+        let screen = pos2(12.0 + 6.0 * (150.0 + kit::GAP) + 75.0, 12.0 + 26.0 + 8.0 + 50.0);
+        painter.paint_with(size(visible, count), vec![eframe::egui::Event::PointerMoved(screen)], 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        let pair = painter.paint_with(size(visible, count), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        save(&pair, "switcher-pair.png");
+        // A display too narrow for every tile: arrows at the ends.
+        model.marked = None;
+        let narrow = fits(1280.0 * 0.94 / 1.5, count);
+        assert!(narrow < count);
+        model.selected = count - 1;
+        model.follow(narrow);
+        let scrolled = painter.paint_with(size(narrow, count), vec![eframe::egui::Event::PointerGone], 1.5, &mut |ui| draw(ui, &model, narrow, hint, &lookup));
+        save(&scrolled, "switcher-narrow.png");
+        let toast = painter.paint_with(TOAST, Vec::new(), 1.5, &mut |ui| {
+            draw_toast(ui, "Kaleido Output: Discord + Fortnite");
+            None::<Click>
+        });
+        save(&toast, "switcher-toast.png");
+    }
+
+    /// The Hotkeys page with the switcher's keys, to `target/shots/hotkeys.png`.
+    #[test]
+    fn render_hotkeys_page() {
+        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
+        state.binding = Some("key.switch.right");
+        let mut step = 0;
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(520.0, 1500.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            step += 1;
+            if step == 1 {
+                return kit::install(ui.ctx());
+            }
+            ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, kit::BG);
+            settings::page(ui, 3, &mut state);
+        });
+        harness.run_steps(4);
+        harness.render().unwrap().save(out.join("hotkeys.png")).unwrap();
+    }
+
+    /// The switcher's two keys are taken one at a time, on their own: not a
+    /// key that cannot be one, nor the key that moves the other way.
+    #[test]
+    fn the_switchers_keys_are_set_one_key_at_a_time() {
+        let state = std::rc::Rc::new(std::cell::RefCell::new(State::new(PathBuf::from("C:\\Clips"))));
+        let (shown, mut ready) = (state.clone(), false);
+        let mut harness = egui_kittest::Harness::builder().with_size(vec2(420.0, 1400.0)).build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                return kit::install(ui.ctx());
+            }
+            settings::page(ui, 3, &mut shown.borrow_mut());
+        });
+        harness.run_steps(2);
+        assert_eq!(state.borrow().switch_keys(), Some(hook::Keys { hold: hook::DEFAULT_HOLD, left: 0x4F, right: 0x50 }), "Win + Alt, O and P by default");
+        state.borrow_mut().binding = Some("key.switch.left");
+        harness.key_press(Key::P);
+        harness.run_steps(2);
+        assert_eq!(state.borrow().keys["key.switch.left"], "O", "P already moves right");
+        harness.key_press(Key::Enter);
+        harness.run_steps(2);
+        assert_eq!(state.borrow().keys["key.switch.left"], "O", "Enter is not a key it takes");
+        harness.key_press(Key::K);
+        harness.run_steps(2);
+        assert_eq!(state.borrow().keys["key.switch.left"], "K");
+        assert!(state.borrow().binding.is_none() && state.borrow().changed);
+        state.borrow_mut().set("switch.hold", 3);
+        assert_eq!(state.borrow().switch_keys(), Some(hook::Keys { hold: 3, left: 0x4B, right: 0x50 }));
+        assert_eq!(state.borrow().switch_text(), ["Ctrl + Alt", "K", "P"].map(String::from));
     }
 
     /// The library with real files, read by the real reader thread: the ones the

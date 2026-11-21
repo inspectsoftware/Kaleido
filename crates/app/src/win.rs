@@ -20,7 +20,7 @@ use windows::{
         UI::{
             Shell::{
                 FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Videos, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
-                SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_THUMBNAILONLY, ShellExecuteW,
+                SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW,
             },
             WindowsAndMessaging::{MB_OK, SW_SHOWNORMAL},
         },
@@ -193,6 +193,39 @@ pub fn thumbnail(path: &Path, width: i32, height: i32) -> Option<(usize, usize, 
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.swap(0, 2);
             pixel[3] = 255;
+        }
+        (w > 0 && rows == h).then_some((w as usize, h as usize, pixels))
+    }
+}
+
+/// A program's icon, from its program file, as premultiplied RGBA pixels about
+/// `size` large. `None` when Windows has none to give.
+pub fn program_icon(program: &Path, size: i32) -> Option<(usize, usize, Vec<u8>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(program.as_os_str()), None).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let mut shape = BITMAP::default();
+        GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut shape as *mut _ as _));
+        let (w, h) = (shape.bmWidth, shape.bmHeight);
+        let mut wanted = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut pixels = vec![0u8; (w.max(0) * h.max(0) * 4) as usize];
+        let dc = CreateCompatibleDC(None);
+        let rows = GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr() as _), &mut wanted, DIB_RGB_COLORS);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+        }
+        // An icon's see-through edges are usually premultiplied already; one
+        // whose colour is brighter than its alpha anywhere is not, and is made so.
+        if pixels.chunks_exact(4).any(|pixel| pixel[..3].iter().any(|&colour| colour > pixel[3])) {
+            for pixel in pixels.chunks_exact_mut(4) {
+                let alpha = pixel[3] as u32;
+                for colour in &mut pixel[..3] {
+                    *colour = (*colour as u32 * alpha / 255) as u8;
+                }
+            }
         }
         (w > 0 && rows == h).then_some((w as usize, h as usize, pixels))
     }

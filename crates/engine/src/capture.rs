@@ -21,7 +21,7 @@ use windows::{
             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
             Direct3D11::*,
             Dxgi::{Common::*, *},
-            Gdi::{CreatePen, DEVMODEW, DeleteObject, ENUM_CURRENT_SETTINGS, Ellipse, EnumDisplaySettingsW, GetStockObject, NULL_BRUSH, PS_SOLID, SelectObject},
+            Gdi::{CreatePen, DEVMODEW, DeleteObject, ENUM_CURRENT_SETTINGS, Ellipse, EnumDisplaySettingsW, GetStockObject, HMONITOR, NULL_BRUSH, PS_SOLID, SelectObject},
         },
         UI::WindowsAndMessaging::{CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo, GetWindowRect, HCURSOR, HICON, ICONINFO, IsWindow},
     },
@@ -36,6 +36,13 @@ pub struct Display {
     pub width: u32,
     pub height: u32,
     pub refresh: u32,
+}
+
+impl Display {
+    /// A new device on the graphics card that drives this display.
+    pub(crate) fn device(&self) -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+        unsafe { device_on(&self.adapter) }
+    }
 }
 
 /// Every display attached to the desktop, the primary one first.
@@ -96,9 +103,12 @@ pub fn lose_desktop(for_good: bool) {
     LOSE.store(if for_good { 2 } else { 1 }, Relaxed);
 }
 
-/// One window's pictures, from Windows Graphics Capture.
+/// One window's pictures, or a whole display's, from Windows Graphics Capture.
 struct WindowFeed {
-    handle: HWND,
+    /// The window captured; `None` for a display.
+    handle: Option<HWND>,
+    /// The display captured instead of a window.
+    monitor: Option<HMONITOR>,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     /// Whether Windows is drawing the pointer into the pictures.
@@ -184,12 +194,13 @@ impl Capture {
     /// one duplication of a display at a time.
     pub fn reopen(&mut self) -> Result<()> {
         let (device, context) = (self.device.clone(), self.context.clone());
-        let window = self.window.take().map(|feed| feed.handle.0 as isize);
+        let feed = self.window.take().map(|feed| (feed.handle, feed.monitor));
         self.duplication = None;
-        *self = match (window, self.output.clone()) {
-            (Some(handle), _) => Self::window_on(handle, device, context)?,
+        *self = match (feed, self.output.clone()) {
+            (Some((Some(handle), _)), _) => Self::window_with(handle.0 as isize, device, context)?,
+            (Some((None, Some(monitor))), _) => Self::graphics_on(None, Some(monitor), device, context)?,
             (None, Some(output)) => Self::display_on(&output, device, context)?,
-            (None, None) => return Err(E_HANDLE.into()),
+            _ => return Err(E_HANDLE.into()),
         };
         Ok(())
     }
@@ -226,16 +237,44 @@ impl Capture {
             return Err(E_HANDLE.into());
         }
         let (device, context) = unsafe { device_on(&display.adapter)? };
-        Self::window_on(handle, device, context)
+        Self::window_with(handle, device, context)
     }
 
-    fn window_on(handle: isize, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
-        unsafe {
-            let window = HWND(handle as _);
-            if !IsWindow(Some(window)).as_bool() {
-                return Err(E_HANDLE.into());
+    /// Captures one window on a device of the caller's, so that two captures
+    /// can share it (the output window's side by side pictures).
+    pub(crate) fn window_with(handle: isize, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
+        let window = HWND(handle as _);
+        if !unsafe { IsWindow(Some(window)) }.as_bool() {
+            return Err(E_HANDLE.into());
+        }
+        Self::graphics_on(Some(window), None, device, context)
+    }
+
+    /// Captures a display on a device of the caller's: with Desktop
+    /// Duplication where Windows allows it, else with Windows Graphics Capture.
+    /// Duplication takes only a device on the graphics card that drives the
+    /// display, and only one duplication of a display per process: the one the
+    /// main source may already have. Graphics Capture takes any device, and
+    /// draws a yellow border round the display on Windows 10.
+    pub(crate) fn display_with(display: &Display, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
+        match Self::display_on(&display.output, device.clone(), context.clone()) {
+            Ok(capture) => Ok(capture),
+            Err(_) => {
+                let monitor = unsafe { display.output.GetDesc()?.Monitor };
+                Self::graphics_on(None, Some(monitor), device, context)
             }
-            let item: GraphicsCaptureItem = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?.CreateForWindow(window)?;
+        }
+    }
+
+    /// Windows Graphics Capture of a window or of a display.
+    fn graphics_on(handle: Option<HWND>, monitor: Option<HMONITOR>, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
+        unsafe {
+            let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+            let item: GraphicsCaptureItem = match (handle, monitor) {
+                (Some(window), _) => interop.CreateForWindow(window)?,
+                (None, Some(monitor)) => interop.CreateForMonitor(monitor)?,
+                (None, None) => return Err(E_HANDLE.into()),
+            };
             let size = item.Size()?;
             let (width, height) = (size.Width.max(2) as u32, size.Height.max(2) as u32);
             let shared: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
@@ -244,10 +283,12 @@ impl Capture {
             let border = session.SetIsBorderRequired(false).is_err();
             session.StartCapture()?;
             let mut area = RECT::default();
-            let _ = GetWindowRect(window, &mut area);
+            if let Some(window) = handle {
+                let _ = GetWindowRect(window, &mut area);
+            }
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
-            let feed = WindowFeed { handle: window, pool, session, cursor: true, resized: None, border };
+            let feed = WindowFeed { handle, monitor, pool, session, cursor: true, resized: None, border };
             let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
@@ -259,7 +300,7 @@ impl Capture {
 
     /// A window is being captured, not a display.
     pub fn is_window(&self) -> bool {
-        self.window.is_some()
+        self.window.as_ref().is_some_and(|feed| feed.handle.is_some())
     }
 
     /// Windows is drawing a yellow border round the captured window.
@@ -298,7 +339,7 @@ impl Capture {
                 if feed.resized.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(1)) {
                     return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
                 }
-                if !IsWindow(Some(feed.handle)).as_bool() {
+                if feed.handle.is_some_and(|window| !IsWindow(Some(window)).as_bool()) {
                     return Err(E_HANDLE.into());
                 }
                 if Instant::now() >= until {

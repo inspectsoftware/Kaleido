@@ -187,6 +187,9 @@ pub struct State {
     pub keys: HashMap<&'static str, String>,
     /// The hotkey setting that is waiting for the user to press its new keys.
     pub binding: Option<&'static str>,
+    /// The pairs the output window showed side by side, the one used last
+    /// first, as `switcher::pair_text` writes them.
+    pub pairs: Vec<String>,
     pub tab: usize,
     pub side: usize,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
@@ -242,7 +245,8 @@ impl State {
                     _ => None,
                 })
                 .collect(),
-            keys: settings::items().filter_map(|item| if let settings::Ctl::Key(default) = item.ctl { Some((item.key, default.to_owned())) } else { None }).collect(),
+            keys: settings::items().filter_map(|item| if let settings::Ctl::Key(default) | settings::Ctl::Letter(default) = item.ctl { Some((item.key, default.to_owned())) } else { None }).collect(),
+            pairs: Vec::new(),
             binding: None,
             tab: 0,
             side: 0,
@@ -466,6 +470,20 @@ impl State {
     /// picks nothing.
     pub fn stage_programs(&self) -> Vec<String> {
         ["stage.p1", "stage.p2", "stage.p3", "stage.p4"].map(|key| programs(self.words.get(key).map_or("", String::as_str)).into_iter().next().unwrap_or_default()).to_vec()
+    }
+
+    /// The switcher's keys, as the hook takes them. `None` when the two keys
+    /// are the same, or one cannot be read.
+    pub fn switch_keys(&self) -> Option<crate::hook::Keys> {
+        let code = |key: &str| self.keys.get(key).and_then(|text| crate::hotkey::single(text));
+        let (left, right) = (code("key.switch.left")?, code("key.switch.right")?);
+        (left != right).then_some(crate::hook::Keys { hold: self.get("switch.hold"), left, right })
+    }
+
+    /// The same as the user reads them: the modifier, and the two keys.
+    pub fn switch_text(&self) -> [String; 3] {
+        let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
+        [crate::hook::HOLDS[self.get("switch.hold")].to_owned(), text("key.switch.left"), text("key.switch.right")]
     }
 
     /// What the output window for Discord shows, if it is on.
@@ -735,6 +753,8 @@ impl State {
         // After the numbers, so that these are the lines that count for their keys.
         lines.extend(self.words.iter().chain(&self.keys).map(|(key, text)| format!("{key}={text}")));
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
+        // In their order, the one used last first.
+        lines.extend(self.pairs.iter().map(|pair| format!("stage.pair={pair}")));
         // A path cannot hold a "|", so it parts the path from its tags.
         lines.extend(self.tags.iter().filter(|(_, tags)| !tags.trim().is_empty()).map(|(path, tags)| format!("tags={}|{}", path.display(), tags.trim())));
         if let Some(parent) = file.parent() {
@@ -769,6 +789,7 @@ impl State {
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
 
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
+                "stage.pair" if crate::switcher::pair_from(value).is_some() && self.pairs.len() < crate::switcher::PAIRS => self.pairs.push(value.to_owned()),
                 "tags" => {
                     if let Some((path, tags)) = value.split_once('|') {
                         self.tags.insert(PathBuf::from(path), tags.to_owned());
@@ -784,6 +805,11 @@ impl State {
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
                         (Some((key, settings::Ctl::Key(_))), _) => {
                             if crate::hotkey::parse(value).is_some() {
+                                self.keys.insert(key, value.to_owned());
+                            }
+                        }
+                        (Some((key, settings::Ctl::Letter(_))), _) => {
+                            if crate::hotkey::single(value).is_some() {
                                 self.keys.insert(key, value.to_owned());
                             }
                         }
@@ -887,12 +913,17 @@ mod tests {
         state.favor(Path::new("C:\\Clips\\Best = ever.mp4"));
         state.tags.insert(PathBuf::from("C:\\Clips\\Best = ever.mp4"), "ace, final round".into());
         state.tags.insert(PathBuf::from("C:\\Clips\\Untagged.mp4"), "  ".into());
+        state.pairs = vec!["spotify + discord".into(), "screen:1 + screen:2".into(), "discord + fortnite".into()];
+        state.set("switch.hold", 1);
+        state.keys.insert("key.switch.left", "F7".into());
         state.save(&file);
 
         let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
         loaded.load(&file);
         let _ = std::fs::remove_file(&file);
         assert_eq!(loaded.settings(), state.settings());
+        assert_eq!(loaded.pairs, state.pairs, "the pairs in their order, the one used last first");
+        assert_eq!(loaded.switch_keys(), Some(crate::hook::Keys { hold: 1, left: 0x76, right: 0x50 }));
         assert_eq!(loaded.settings().fps, 30);
         assert_eq!(loaded.settings().replay, None);
         // The microphone is left alone but for the limiter, and the bit rate is automatic, until set.

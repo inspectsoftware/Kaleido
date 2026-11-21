@@ -209,7 +209,8 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                                 }
                             }
                             if let (StageMode::Programs(list), Some(window)) = (&mode, &stage) {
-                                feed = Some(StageFeed::start(window.handle, list.clone(), alerts.clone()));
+                                let told = shared.clone();
+                                feed = Some(StageFeed::start(window.handle, list.clone(), alerts.clone(), move |why| told.fail(why)));
                             }
                         }
                     }
@@ -226,9 +227,9 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                     }
                     _ => shared.fail("Nothing is being recorded to play the sound into: turn on instant replay, or record"),
                 },
-                Ok(Message::Command(Command::StageShow(program))) => match &feed {
-                    Some(running) => running.pin(program),
-                    None => shared.fail("To pick a program for the output window, set it to show listed programs"),
+                Ok(Message::Command(Command::StageShow(pick))) => match &feed {
+                    Some(running) => running.pin(pick),
+                    None => shared.fail("To pick what the output window shows, set it to show listed programs"),
                 },
                 // Every source records, each to a file of its own under one time stamp.
                 Ok(Message::Command(Command::Record(true))) => {

@@ -41,6 +41,19 @@ pub fn parse(text: &str) -> Option<(u32, u32)> {
     ((alone || modifiers != 0) && !taken).then_some((modifiers, code))
 }
 
+/// One key on its own, as the switcher's two keys are: a letter, a digit or
+/// a function key, by its text ("O", "7", "F8"). Windows' code for it, or
+/// `None` for any other key.
+pub fn single(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let function = text.strip_prefix('F').and_then(|number| number.parse::<u32>().ok()).filter(|number| (1..=24).contains(number));
+    match (function, text.as_bytes()) {
+        (Some(number), _) => Some(0x6F + number),
+        (None, [one]) if one.is_ascii_uppercase() || one.is_ascii_digit() => Some(*one as u32),
+        _ => None,
+    }
+}
+
 /// The text of the keys just pressed, if they make a hotkey Kaleido offers.
 pub fn text(modifiers: Modifiers, key: Key) -> Option<String> {
     let held = [(modifiers.ctrl, "Ctrl + "), (modifiers.alt, "Alt + "), (modifiers.shift, "Shift + ")];
@@ -68,6 +81,18 @@ mod tests {
         assert_eq!(parse("Win + F9"), None);
         assert_eq!(parse("0"), None, "what an older settings file holds for a hotkey");
         assert_eq!(parse(""), None);
+    }
+
+    #[test]
+    fn a_single_key_is_a_letter_a_digit_or_a_function_key() {
+        assert_eq!(single("O"), Some(0x4F));
+        assert_eq!(single("7"), Some(0x37));
+        assert_eq!(single("F8"), Some(0x77));
+        assert_eq!(single(Key::P.name()), Some(0x50), "as egui names the key");
+        assert_eq!(single("Space"), None);
+        assert_eq!(single("F25"), None);
+        assert_eq!(single("o"), None);
+        assert_eq!(single(""), None);
     }
 
     #[test]

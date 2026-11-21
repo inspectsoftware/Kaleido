@@ -115,6 +115,18 @@ wait until the engine is competitive.
       the output window's programs. Never recorded; works from the tray. Over
       borderless and windowed games only: exclusive fullscreen would need hooking
       the game. Tested off screen; not yet seen on a real screen over a real game
+- [~] What Discord sees, picked as Alt + Tab picks a window: hold Win + Alt and press O
+      or P (all three the user's to change) and a row comes up over the game with the
+      program in front, what is recorded, every window with its program's icon,
+      every screen, and pairs side by side (the four used last, and Screen 1 +
+      Screen 2); letting go of Win puts the one picked in the output window, and a
+      short message says what it shows now. A click picks too; + on one tile, then
+      another, shows the two side by side. The overlay and the tray menu open it for
+      the mouse. A pick, and the program hotkeys Ctrl + Alt + 1 to 4 and 0, turn the
+      output window on, to listed programs, if it was not. Never recorded, never in
+      the output window itself. Tested as logic and off screen; the real keyboard
+      hook (and Win's Start menu kept shut), and a real Discord share of two side by
+      side, are not yet tried
 - [x] Background recording: closing the window keeps Kaleido in the tray with replay
       and hotkeys running; it can start with Windows, straight to the tray
 - [~] Automatic recovery after application crashes: Windows is asked to start

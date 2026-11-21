@@ -76,6 +76,14 @@ impl Converter {
         }
     }
 
+    /// Draw only inside `area` of the output: the picture into `rect`, the rest
+    /// of `area` black, and everything outside `area` left as it is. That is
+    /// how two converters share one output, each in its own half.
+    pub fn place_in(&self, area: RECT, rect: RECT) {
+        self.place(rect);
+        unsafe { self.video_context.VideoProcessorSetOutputTargetRect(&self.processor, true, Some(&area)) };
+    }
+
     pub fn convert(&self, target: &ID3D11VideoProcessorOutputView) -> Result<()> {
         // The stream struct borrows the input view: a copy of the pointer that is
         // never released, so the reference count stays right.
