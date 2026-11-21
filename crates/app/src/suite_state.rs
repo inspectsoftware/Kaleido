@@ -288,6 +288,8 @@ pub struct SuiteState {
     pub export: ExportUiState,
     /// Active background export progress (0.0..=1.0) if running.
     pub export_progress: Option<f32>,
+    /// Last export error message, shown right inside the Export modal.
+    pub export_error: Option<String>,
     /// Current rendered preview frame texture + generation counter to trigger re-render.
     pub preview: Option<TextureHandle>,
     pub preview_dirty: bool,
@@ -317,6 +319,7 @@ impl SuiteState {
             export_open: false,
             export: ExportUiState::new(export_folder),
             export_progress: None,
+            export_error: None,
             preview: None,
             preview_dirty: true,
             preview_exact: true,

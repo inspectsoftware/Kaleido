@@ -305,17 +305,19 @@ pub fn export_timeline(
         Vec::new()
     };
 
-    // 2. Spin up offscreen D3D11 device + Converter + Hardware Encoder.
-    let (device, context, manager) = create_d3d11_device().map_err(|e| format!("GPU init failed: {}", e.message()))?;
-    let bgra_tex = create_texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE.0 as u32)
+    // 2. Spin up offscreen D3D11 device + Converter + Hardware Encoder (trying all GPU adapters).
+    let (device, context, mut encoder) = create_encoder_on_any_gpu(config.codec, (width, height), fps, bitrate_bps, config.rate_control)?;
+    let bgra_tex = create_texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET.0 as u32)
         .map_err(|e| format!("Texture creation failed: {}", e.message()))?;
-    let nv12_tex = create_texture(&device, width, height, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET.0 as u32)
-        .map_err(|e| format!("NV12 texture creation failed: {}", e.message()))?;
     let converter = Converter::new(&device, &context, &bgra_tex, (width, height), None, (width, height), fps, true)
         .map_err(|e| format!("Video converter init failed: {}", e.message()))?;
-    let target_view = converter.target(&nv12_tex).map_err(|e| format!("Converter target failed: {}", e.message()))?;
-    let mut encoder = Encoder::new_with_mode(&manager, config.codec, (width, height), fps, bitrate_bps, config.rate_control)
-        .map_err(|e| format!("Hardware encoder unavailable for {:?}: {}", config.codec, e.message()))?;
+    let mut ring = Vec::with_capacity(4);
+    for _ in 0..4 {
+        let tex = create_texture(&device, width, height, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET.0 as u32)
+            .map_err(|e| format!("NV12 texture creation failed: {}", e.message()))?;
+        let view = converter.target(&tex).map_err(|e| format!("Converter target failed: {}", e.message()))?;
+        ring.push((tex, view));
+    }
 
     let mut viewers = HashMap::new();
     let mut photos = HashMap::new();
@@ -339,9 +341,10 @@ pub fn export_timeline(
         unsafe {
             context.UpdateSubresource(&bgra_tex, 0, None, bgra_buf.as_ptr() as _, width * 4, 0);
         }
-        converter.convert(&target_view).map_err(|e| format!("Frame convert failed: {}", e.message()))?;
+        let (nv12_tex, target_view) = &ring[(frame_idx as usize) % ring.len()];
+        converter.convert(target_view).map_err(|e| format!("Frame convert failed: {}", e.message()))?;
         let pts = frame_idx as i64 * frame_dur;
-        encoder.push_sync(&nv12_tex, pts, frame_dur).map_err(|e| format!("Encode failed: {}", e.message()))?;
+        encoder.push_sync(nv12_tex, pts, frame_dur).map_err(|e| format!("Encode failed: {}", e.message()))?;
         encoder.poll(&mut video_packets).map_err(|e| format!("Encode poll failed: {}", e.message()))?;
         progress(((frame_idx + 1) as f32 / total_frames as f32) * 0.92);
     }
@@ -377,6 +380,59 @@ pub fn export_timeline(
     writer.finish().map_err(|e| format!("Finalize error: {e}"))?;
     progress(1.0);
     Ok(config.output_path.clone())
+}
+
+fn create_encoder_on_any_gpu(
+    codec: Codec,
+    size: (u32, u32),
+    fps: u32,
+    bitrate_bps: u32,
+    rate_control: RateControl,
+) -> std::result::Result<(ID3D11Device, ID3D11DeviceContext, Encoder), String> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut last_err = String::from("No GPU with a hardware encoder was found.");
+    unsafe {
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut idx = 0u32;
+            while let Ok(adapter) = factory.EnumAdapters1(idx) {
+                idx += 1;
+                let mut device = None;
+                let mut context = None;
+                let res = D3D11CreateDevice(
+                    &adapter,
+                    windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&[D3D_FEATURE_LEVEL_11_0]),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                );
+                let (Ok(()), Some(device), Some(context)) = (res, device, context) else { continue };
+                if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+                    let _ = mt.SetMultithreadProtected(true);
+                }
+                let mut token = 0;
+                let mut manager = None;
+                if MFCreateDXGIDeviceManager(&mut token, &mut manager).is_err() {
+                    continue;
+                }
+                let Some(manager) = manager else { continue };
+                if manager.ResetDevice(&device, token).is_err() {
+                    continue;
+                }
+                match Encoder::new_with_mode(&manager, codec, size, fps, bitrate_bps, rate_control) {
+                    Ok(enc) => return Ok((device, context, enc)),
+                    Err(e) => last_err = format!("Hardware encoder unavailable for {:?}: {}", codec, e.message()),
+                }
+            }
+        }
+    }
+    // Fallback to default adapter.
+    let (device, context, manager) = create_d3d11_device().map_err(|e| format!("GPU init failed: {}", e.message()))?;
+    let enc = Encoder::new_with_mode(&manager, codec, size, fps, bitrate_bps, rate_control).map_err(|e| format!("{last_err} ({})", e.message()))?;
+    Ok((device, context, enc))
 }
 
 fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDeviceManager)> {
@@ -513,4 +569,38 @@ fn write_wav(path: &Path, samples: &[[f32; 2]]) -> std::io::Result<()> {
         f.write_all(&r.to_le_bytes())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::suite_fx::TextOverlay;
+
+    #[test]
+    fn export_synthetic_mp4_succeeds() {
+        let dir = std::env::temp_dir().join(format!("kaleido-suite-export-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let out = dir.join("test_export.mp4");
+        let timeline = TimelineSpec {
+            video_clips: Vec::new(),
+            audio_clips: Vec::new(),
+            text_clips: vec![TextClipSpec { timeline_start: 0.0, duration: 1.0, overlay: TextOverlay::default() }],
+        };
+        let cfg = ExportConfig {
+            output_path: out.clone(),
+            include_video: true,
+            width: 640,
+            height: 360,
+            bitrate_kbps: 4000,
+            rate_control: RateControl::Vbr,
+            codec: Codec::H264,
+            format: ExportFormat::Mp4,
+            fps: 30,
+        };
+        let res = export_timeline(&timeline, &cfg, 0.0, |_| {}, Arc::new(AtomicBool::new(false)));
+        assert!(res.is_ok(), "export failed: {:?}", res.err());
+        let meta = std::fs::metadata(&out).expect("output file missing");
+        assert!(meta.len() > 1000, "output file too small: {} bytes", meta.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

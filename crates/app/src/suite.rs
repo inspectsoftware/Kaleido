@@ -202,10 +202,12 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
                 match res {
                     Ok(path) => {
                         s.suite.export_open = false;
+                        s.suite.export_error = None;
                         s.say(format!("Exported {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
                         win::reveal(&path);
                     }
                     Err(why) => {
+                        s.suite.export_error = Some(why.clone());
                         s.say(why, true);
                     }
                 }
@@ -1092,7 +1094,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             s.suite.export_open = false;
         }
 
-        let body = Rect::from_min_max(pos2(inner.left(), head.bottom() + 10.0), pos2(inner.right(), inner.bottom() - 48.0));
+        let body = Rect::from_min_max(pos2(inner.left(), head.bottom() + 10.0), pos2(inner.right(), inner.bottom() - if s.suite.export_error.is_some() { 70.0 } else { 48.0 }));
         let mut child = ui.new_child(UiBuilder::new().max_rect(body));
         child.spacing_mut().item_spacing.y = 8.0;
 
@@ -1245,7 +1247,11 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             }
         });
 
-        // Footer: progress bar or estimated size + Cancel / Export buttons.
+        // Footer: optional error message, progress bar or estimated size + Cancel / Export buttons.
+        if let Some(err) = &s.suite.export_error {
+            let err_r = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 64.0), pos2(inner.right(), inner.bottom() - 42.0));
+            ui.painter().text(err_r.left_center(), Align2::LEFT_CENTER, elide(ui, err, f(12.0), err_r.width()), f(12.0), ACCENT);
+        }
         let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 36.0), inner.max);
         ui.painter().hline(inner.x_range(), foot.top() - 6.0, Stroke::new(1.0, LINE));
         if let Some(prog) = s.suite.export_progress {
@@ -1274,6 +1280,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
                 s.suite.export_open = false;
             }
             if button(ui, exp_r, "exp-go", ico::SAVE, "Export", false, Kind::Plain).clicked() {
+                s.suite.export_error = None;
                 s.actions.push(Action::StartSuiteExport);
             }
         }
