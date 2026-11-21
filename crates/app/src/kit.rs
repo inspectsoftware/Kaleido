@@ -44,16 +44,13 @@ pub mod ico {
     pub const CAMERA: &str = "\u{E722}";
     pub const VIDEO: &str = "\u{E714}";
     pub const FOLDER: &str = "\u{E838}";
-    pub const HISTORY: &str = "\u{E81C}";
     pub const DOWN: &str = "\u{E70D}";
-    pub const PAUSE: &str = "\u{E769}";
     pub const PLAY: &str = "\u{E768}";
     pub const SEARCH: &str = "\u{E721}";
     pub const STAR: &str = "\u{E734}";
     pub const STAR_FILL: &str = "\u{E735}";
     pub const DELETE: &str = "\u{E74D}";
     pub const CUT: &str = "\u{E8C6}";
-    pub const FLAG: &str = "\u{E7C1}";
     pub const CHECK: &str = "\u{E73E}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
@@ -178,20 +175,6 @@ impl Row {
 
 pub fn card(ui: &Ui, r: Rect, fill: Color32) {
     ui.painter().rect_filled(r, R, fill);
-}
-
-/// A tile with the reference's header: its name on the left, a small grey note on the
-/// right. Returns the rect under the header. A `live` tile is one you can operate:
-/// it shows the red outline while the pointer is on it.
-pub fn tile(ui: &Ui, r: Rect, name: &str, note: &str, live: bool) -> Rect {
-    card(ui, r, PANEL);
-    let p = ui.painter();
-    if live && ui.rect_contains_pointer(r) {
-        p.rect_stroke(r, R, Stroke::new(1.0, Color32::from_rgb(70, 70, 74)), StrokeKind::Inside);
-    }
-    p.text(r.left_top() + vec2(12.0, 10.0), Align2::LEFT_TOP, name, sb(12.5), TEXT);
-    p.text(r.right_top() + vec2(-12.0, 13.0), Align2::RIGHT_TOP, note, sb(10.0), FAINT);
-    Rect::from_min_max(r.left_top() + vec2(12.0, 36.0), r.max - vec2(12.0, 12.0))
 }
 
 #[derive(Clone, Copy, PartialEq)]

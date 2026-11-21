@@ -27,25 +27,25 @@ use std::{hash::Hash, sync::Arc, time::SystemTime};
 // ---------------------------------------------------------------- the look
 
 const BG: Color32 = kit::BG;
-const BG_TOP: Color32 = Color32::from_rgb(12, 12, 13);
-const TILE_T: Color32 = Color32::from_rgb(20, 20, 21);
-const TILE_B: Color32 = Color32::from_rgb(15, 15, 16);
-const EDGE: Color32 = Color32::from_rgb(34, 34, 36);
-const EDGE_HI: Color32 = Color32::from_rgb(54, 54, 57);
-const WELL: Color32 = Color32::from_rgb(9, 9, 10);
-const CHIP: Color32 = Color32::from_rgb(28, 28, 30);
-const CAP: Color32 = Color32::from_rgb(40, 40, 43);
-const TXT: Color32 = kit::TEXT;
-const DIM: Color32 = kit::DIM;
-const FNT: Color32 = kit::FAINT;
+pub(crate) const BG_TOP: Color32 = Color32::from_rgb(12, 12, 13);
+pub(crate) const TILE_T: Color32 = Color32::from_rgb(20, 20, 21);
+pub(crate) const TILE_B: Color32 = Color32::from_rgb(15, 15, 16);
+pub(crate) const EDGE: Color32 = Color32::from_rgb(34, 34, 36);
+pub(crate) const EDGE_HI: Color32 = Color32::from_rgb(54, 54, 57);
+pub(crate) const WELL: Color32 = Color32::from_rgb(9, 9, 10);
+pub(crate) const CHIP: Color32 = Color32::from_rgb(28, 28, 30);
+pub(crate) const CAP: Color32 = Color32::from_rgb(40, 40, 43);
+pub(crate) const TXT: Color32 = kit::TEXT;
+pub(crate) const DIM: Color32 = kit::DIM;
+pub(crate) const FNT: Color32 = kit::FAINT;
 /// On, live, chosen: white.
-const LIT: Color32 = kit::LIT;
+pub(crate) const LIT: Color32 = kit::LIT;
 /// A quieter mark: a light grey.
-const SOFT: Color32 = Color32::from_rgb(178, 178, 182);
+pub(crate) const SOFT: Color32 = Color32::from_rgb(178, 178, 182);
 /// A recording in progress, and nothing else.
-const RED: Color32 = kit::ACCENT;
+pub(crate) const RED: Color32 = kit::ACCENT;
 /// Dark text on a white fill.
-const INK: Color32 = kit::INK;
+pub(crate) const INK: Color32 = kit::INK;
 
 const R_TILE: f32 = 12.0;
 /// The header's height, above the wall.
@@ -55,7 +55,11 @@ const M: f32 = 20.0;
 const GAP: f32 = 12.0;
 const ROW: f32 = 172.0;
 
-mod ico {
+pub(crate) mod ico {
+    pub const PHOTO: &str = "\u{EB9F}";
+    pub const SETTINGS: &str = "\u{E713}";
+    pub const POWER: &str = "\u{E7E8}";
+    pub const STOP: &str = "\u{E71A}";
     pub const VIDEO: &str = "\u{E714}";
     pub const CAMERA: &str = "\u{E722}";
     pub const MIC: &str = "\u{E720}";
@@ -83,67 +87,67 @@ mod ico {
     pub const TILES: &str = "\u{ECA5}";
 }
 
-fn al(c: Color32, a: f32) -> Color32 {
+pub(crate) fn al(c: Color32, a: f32) -> Color32 {
     c.gamma_multiply(a)
 }
 
-fn mixc(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(crate) fn mixc(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color32::from_rgba_premultiplied(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()), l(a.a(), b.a()))
 }
 
-fn f(size: f32) -> FontId {
+pub(crate) fn f(size: f32) -> FontId {
     kit::f(size)
 }
-fn sb(size: f32) -> FontId {
+pub(crate) fn sb(size: f32) -> FontId {
     kit::sb(size)
 }
-fn bold(size: f32) -> FontId {
+pub(crate) fn bold(size: f32) -> FontId {
     kit::bold(size)
 }
 
-fn galley(p: &Painter, s: &str, font: FontId, c: Color32, spacing: f32, coords: VariationCoords) -> Arc<Galley> {
+pub(crate) fn galley(p: &Painter, s: &str, font: FontId, c: Color32, spacing: f32, coords: VariationCoords) -> Arc<Galley> {
     let mut job = LayoutJob::default();
     job.append(s, 0.0, TextFormat { font_id: font, color: c, extra_letter_spacing: spacing, coords, ..Default::default() });
     p.layout_job(job)
 }
 
-fn put(p: &Painter, at: Pos2, anchor: Align2, g: Arc<Galley>) -> Rect {
+pub(crate) fn put(p: &Painter, at: Pos2, anchor: Align2, g: Arc<Galley>) -> Rect {
     let r = anchor.anchor_size(at, g.size());
     p.galley(r.min, g, TXT);
     r
 }
 
-fn text(p: &Painter, at: Pos2, anchor: Align2, s: &str, font: FontId, c: Color32) -> Rect {
+pub(crate) fn text(p: &Painter, at: Pos2, anchor: Align2, s: &str, font: FontId, c: Color32) -> Rect {
     p.text(at, anchor, s, font, c)
 }
 
 /// A small label in spaced capitals.
-fn caps(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: Color32) -> Rect {
+pub(crate) fn caps(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: Color32) -> Rect {
     put(p, at, anchor, galley(p, &s.to_uppercase(), sb(size), c, size * 0.14, VariationCoords::default()))
 }
 
-fn caps_w(p: &Painter, s: &str, size: f32) -> f32 {
+pub(crate) fn caps_w(p: &Painter, s: &str, size: f32) -> f32 {
     galley(p, &s.to_uppercase(), sb(size), TXT, size * 0.14, VariationCoords::default()).size().x
 }
 
 /// A number in Bahnschrift at this weight (300 to 700), narrowed a little.
-fn num(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: Color32, weight: f32) -> Rect {
+pub(crate) fn num(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: Color32, weight: f32) -> Rect {
     let coords = VariationCoords::new([(b"wght", weight), (b"wdth", 85.0)]);
     put(p, at, anchor, galley(p, s, kit::din(size), c, 0.0, coords))
 }
 
-fn num_w(p: &Painter, s: &str, size: f32, weight: f32) -> f32 {
+pub(crate) fn num_w(p: &Painter, s: &str, size: f32, weight: f32) -> f32 {
     let coords = VariationCoords::new([(b"wght", weight), (b"wdth", 85.0)]);
     galley(p, s, kit::din(size), TXT, 0.0, coords).size().x
 }
 
-fn wid(p: &Painter, s: &str, font: FontId) -> f32 {
+pub(crate) fn wid(p: &Painter, s: &str, font: FontId) -> f32 {
     p.layout_no_wrap(s.to_owned(), font, TXT).size().x
 }
 
 /// `s` cut short with an ellipsis to fit `max_w`.
-fn elide(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {
+pub(crate) fn elide(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {
     if wid(p, s, font.clone()) <= max_w {
         return s.to_owned();
     }
@@ -155,7 +159,7 @@ fn elide(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {
 // ---------------------------------------------------------------- shapes
 
 /// A rounded rectangle's outline, clockwise.
-fn rr(r: Rect, rad: f32) -> Vec<Pos2> {
+pub(crate) fn rr(r: Rect, rad: f32) -> Vec<Pos2> {
     let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0);
     let mut out = Vec::new();
     let corners = [(r.right_top() + vec2(-rad, rad), -0.25), (r.right_bottom() + vec2(-rad, -rad), 0.0), (r.left_bottom() + vec2(rad, -rad), 0.25), (r.left_top() + vec2(rad, rad), 0.5)];
@@ -169,7 +173,7 @@ fn rr(r: Rect, rad: f32) -> Vec<Pos2> {
 }
 
 /// A rounded rectangle filled top to bottom from one colour to another.
-fn grad(p: &Painter, r: Rect, rad: f32, top: Color32, bottom: Color32) {
+pub(crate) fn grad(p: &Painter, r: Rect, rad: f32, top: Color32, bottom: Color32) {
     let pts = rr(r, rad);
     let mut mesh = Mesh::default();
     let at = |y: f32| mixc(top, bottom, ((y - r.top()) / r.height()).clamp(0.0, 1.0));
@@ -185,7 +189,7 @@ fn grad(p: &Painter, r: Rect, rad: f32, top: Color32, bottom: Color32) {
 }
 
 /// A plain rectangle with a colour at each corner: top left, top right, bottom right, bottom left.
-fn quad(p: &Painter, r: Rect, c: [Color32; 4]) {
+pub(crate) fn quad(p: &Painter, r: Rect, c: [Color32; 4]) {
     let mut mesh = Mesh::default();
     for (q, c) in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].into_iter().zip(c) {
         mesh.colored_vertex(q, c);
@@ -195,28 +199,28 @@ fn quad(p: &Painter, r: Rect, c: [Color32; 4]) {
     p.add(Shape::mesh(mesh));
 }
 
-fn vquad(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
+pub(crate) fn vquad(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
     quad(p, r, [top, top, bottom, bottom]);
 }
 
-fn glow(p: &Painter, r: Rect, rad: f32, c: Color32, blur: u8) {
+pub(crate) fn glow(p: &Painter, r: Rect, rad: f32, c: Color32, blur: u8) {
     p.add(Shadow { offset: [0, 0], blur, spread: 0, color: c }.as_shape(r, rad));
 }
 
-fn edge(p: &Painter, r: Rect, rad: f32, c: Color32, w: f32) {
+pub(crate) fn edge(p: &Painter, r: Rect, rad: f32, c: Color32, w: f32) {
     p.rect_stroke(r, rad, Stroke::new(w, c), StrokeKind::Inside);
 }
 
-fn rrect(p: &Painter, r: Rect, rad: f32, c: Color32) {
+pub(crate) fn rrect(p: &Painter, r: Rect, rad: f32, c: Color32) {
     p.rect_filled(r, rad, c);
 }
 
-fn image(p: &Painter, r: Rect, rad: f32, tex: TextureId, uv: Rect) {
+pub(crate) fn image(p: &Painter, r: Rect, rad: f32, tex: TextureId, uv: Rect) {
     p.add(epaint::RectShape::filled(r, rad, Color32::WHITE).with_texture(tex, uv));
 }
 
 /// The part of a picture this wide for its height (`aspect`) that covers `r`.
-fn cover_uv(r: Rect, aspect: f32) -> Rect {
+pub(crate) fn cover_uv(r: Rect, aspect: f32) -> Rect {
     let want = r.width() / r.height();
     if want > aspect {
         let h = aspect / want;
@@ -228,15 +232,15 @@ fn cover_uv(r: Rect, aspect: f32) -> Rect {
 }
 
 /// The largest rect of this shape that fits in `r`, in its middle.
-fn fit(r: Rect, size: Vec2) -> Rect {
+pub(crate) fn fit(r: Rect, size: Vec2) -> Rect {
     Rect::from_center_size(r.center(), size * (r.width() / size.x).min(r.height() / size.y))
 }
 
-fn dot(p: &Painter, c: Pos2, r: f32, col: Color32) {
+pub(crate) fn dot(p: &Painter, c: Pos2, r: f32, col: Color32) {
     p.circle_filled(c, r, col);
 }
 
-fn glyph(p: &Painter, at: Pos2, anchor: Align2, g: &str, size: f32, c: Color32) -> Rect {
+pub(crate) fn glyph(p: &Painter, at: Pos2, anchor: Align2, g: &str, size: f32, c: Color32) -> Rect {
     p.text(at, anchor, g, kit::icon(size), c)
 }
 
@@ -252,13 +256,13 @@ fn hit(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug) -> Response {
 }
 
 /// A key combination as caps: "Alt + R" is two caps with a faint plus between.
-fn keys_w(p: &Painter, combo: &str, size: f32) -> f32 {
+pub(crate) fn keys_w(p: &Painter, combo: &str, size: f32) -> f32 {
     let parts: Vec<&str> = combo.split(" + ").collect();
     let caps: f32 = parts.iter().map(|k| (wid(p, k, sb(size)) + size * 0.9).max(size * 1.9)).sum();
     caps + (parts.len() as f32 - 1.0) * size * 0.75
 }
 
-fn keys(p: &Painter, at: Pos2, anchor: Align2, combo: &str, size: f32, lit: bool) -> Rect {
+pub(crate) fn keys(p: &Painter, at: Pos2, anchor: Align2, combo: &str, size: f32, lit: bool) -> Rect {
     let w = keys_w(p, combo, size);
     let h = size * 1.9;
     let r = anchor.anchor_size(at, vec2(w, h));
@@ -478,7 +482,7 @@ fn vslider(ui: &Ui, r: Rect, key: &'static str, s: &mut State) {
 
 /// A program, a display or a channel as a small square picture: a letter on
 /// grey for a program, the glyph for the rest.
-fn avatar(p: &Painter, r: Rect, name: &str) {
+pub(crate) fn avatar(p: &Painter, r: Rect, name: &str) {
     let s = r.width();
     let c = r.center();
     let lower = name.to_lowercase();
@@ -514,7 +518,7 @@ fn avatar(p: &Painter, r: Rect, name: &str) {
 
 /// Kaleido's own icon, `side` points square: the lens and its rainbow, the one
 /// place with every colour.
-fn logo(ui: &Ui, c: Pos2, side: f32) {
+pub(crate) fn logo(ui: &Ui, c: Pos2, side: f32) {
     let id = Id::NULL.with("wall-logo");
     let texture = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
         let texture = ui.ctx().load_texture("wall-logo", icon_image(64), TextureOptions::LINEAR);
@@ -633,10 +637,12 @@ pub enum T {
     Library,
 }
 
-/// The tiles in order: what is used every day first, the clips right under the
-/// controls. Where files go and how Kaleido itself behaves are settings, under
-/// Every option, not tiles (the owner, 2026-11-21).
-const ORDER: [T; 13] = [T::Preview, T::Replay, T::Record, T::Shot, T::Library, T::Audio, T::Mic, T::Video, T::Health, T::Sources, T::Discord, T::Keys, T::Alerts];
+/// The tiles in order: the picture first and largest, the controls beside it,
+/// the clips right under them. Where files go and how Kaleido itself behaves
+/// are settings, under Every option, not tiles (the owner, 2026-11-21). In six
+/// columns they fill the wall with no hole: the picture 4 by 3, then 2 + 1 + 1
+/// + 2 beside it, then 4 + 2, then 2 by 2, 2, 2, 1, 1, 2.
+const ORDER: [T; 13] = [T::Preview, T::Replay, T::Record, T::Shot, T::Mic, T::Library, T::Discord, T::Audio, T::Video, T::Keys, T::Health, T::Sources, T::Alerts];
 
 /// How many columns the wall has at this width.
 fn columns(width: f32) -> usize {
@@ -652,7 +658,10 @@ fn span(t: T, open: Option<T>, cols: usize) -> (usize, usize) {
         }
     } else {
         match t {
-            T::Preview | T::Audio => (2, 2),
+            // The picture is the largest thing on the wall: about 16:9 in either width.
+            T::Preview if cols >= 6 => (4, 3),
+            T::Preview => (3, 3),
+            T::Audio => (2, 2),
             T::Replay | T::Mic | T::Video | T::Discord | T::Keys | T::Alerts => (2, 1),
             T::Library => (4, 1),
             _ => (1, 1),
@@ -747,7 +756,8 @@ pub fn show(ui: &mut Ui, s: &mut State) {
 pub fn preview_rect(full: Rect) -> Rect {
     let cols = columns(full.width());
     let cw = (full.width() - 2.0 * M - (cols as f32 - 1.0) * GAP) / cols as f32;
-    Rect::from_min_size(pos2(full.left() + M, full.top() + HEAD), vec2(2.0 * cw + GAP, 2.0 * ROW + GAP))
+    let (w, h) = span(T::Preview, None, cols);
+    Rect::from_min_size(pos2(full.left() + M, full.top() + HEAD), vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP))
 }
 
 fn header(ui: &Ui, r: Rect, s: &mut State) {
@@ -1056,9 +1066,19 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
         }
     }
 
-    // Top right: what is captured, picked here.
+    // Top right: what is captured, picked here, and a part of a display marked on the display itself.
     let src = Rect::from_min_size(pos2(r.right() - 14.0 - (r.width() * 0.48).min(250.0), r.top() + 12.0), vec2((r.width() * 0.48).min(250.0), 32.0));
     studio::source_picker(ui, src, s);
+    let display = match s.target {
+        Target::Display(display) | Target::Region(display, _) => Some(display),
+        Target::Window(_) => None,
+    };
+    if let Some(display) = display {
+        let words = if matches!(s.target, Target::Region(..)) { "Change the part" } else { "Record a part of the screen" };
+        if chip(ui, pos2(src.right(), src.bottom() + 8.0), Align2::RIGHT_TOP, "", words, Ch::Val, "mark-part").clicked() {
+            s.actions.push(Action::MarkPart(display));
+        }
+    }
     if let Some(shown) = shown {
         studio::mark_part(ui, shown, s);
     }

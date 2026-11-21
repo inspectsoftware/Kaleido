@@ -100,6 +100,12 @@ pub fn sources() -> Vec<Source> {
     displays.chain(windows).collect()
 }
 
+/// Where each display is on the desktop, in pixels (left, top, right, bottom),
+/// in the order `Target::Display` counts them: the primary one first.
+pub fn display_areas() -> Vec<[i32; 4]> {
+    capture::displays().unwrap_or_default().iter().map(|display| display.area).collect()
+}
+
 /// What happens when the captured picture changes size while it is being
 /// recorded: a game switching from 2560×1440 to a stretched 1280×960, a window
 /// dragged to another size.

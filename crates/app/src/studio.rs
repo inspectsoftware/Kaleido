@@ -2,7 +2,7 @@
 //! can be captured, the marking of a part of a display, and the encoder's name.
 use crate::{
     kit::*,
-    state::{Pick, State},
+    state::{Action, State},
 };
 use eframe::egui::*;
 use kaleido_engine::Target;
@@ -45,14 +45,14 @@ pub fn source_picker(ui: &Ui, r: Rect, s: &mut State) {
         Some(at) => {
             if let Some(pick) = dropdown(ui, r, "source", &names, at) {
                 let (_, target, part) = choices[pick];
-                // Marking a part starts from the whole display, so that all of it shows.
-                let display = match target {
-                    Target::Display(display) | Target::Region(display, _) => display,
-                    Target::Window(_) => 0,
-                };
-                s.pick = part.then_some(Pick { display, from: None, part: None });
-                s.target = if part { Target::Display(display) } else { target };
-                s.changed = true;
+                // A part is marked on the display itself; what is captured stays until it is taken.
+                match (part, target) {
+                    (true, Target::Display(display) | Target::Region(display, _)) => s.actions.push(Action::MarkPart(display)),
+                    _ => {
+                        s.target = target;
+                        s.changed = true;
+                    }
+                }
             }
         }
         None => drop(button(ui, r, "source", ico::MONITOR, "No display", false, Kind::Plain)),

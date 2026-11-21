@@ -53,6 +53,11 @@ pub struct Shared {
     pub clip: Arc<AtomicU64>,
     /// The user asked for the window, from the tray or by starting Kaleido again.
     pub show: Arc<AtomicBool>,
+    /// The view the window should open on when it shows, as `State::side` + 1;
+    /// 0 leaves it as it was. Set by the overlay's Gallery and Settings.
+    pub show_view: Arc<AtomicUsize>,
+    /// How long instant replay keeps, in seconds, for the overlay.
+    pub replay_length: Arc<AtomicU64>,
     /// The user chose Quit in the tray menu, or Windows is closing us.
     pub quit: Arc<AtomicBool>,
     /// Set by the window to end the thread.
@@ -307,7 +312,12 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                         shared.switches.lock().unwrap().flipped.push(key);
                         wake();
                     }
-                    None => {}
+                    Some(crate::overlay::Pick::Open(view)) => {
+                        shared.show_view.store(view + 1, Relaxed);
+                        shared.show.store(true, Relaxed);
+                        wake();
+                    }
+                    Some(crate::overlay::Pick::Close) | None => {}
                 }
             }
             // The switcher, opened for the mouse; open with its keys; or after a pick, saying what is on show.

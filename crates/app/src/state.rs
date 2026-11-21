@@ -37,6 +37,8 @@ pub enum Action {
     Bookmark,
     /// Go live, or end the stream.
     Stream,
+    /// Mark a part of this display to record, on the display itself.
+    MarkPart(usize),
     /// Work for the thread that reads saved files.
     Ask(Ask),
 }

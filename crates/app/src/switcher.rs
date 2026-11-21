@@ -1,8 +1,10 @@
-//! The switcher: Alt + Tab for the output window Discord shares. A row of
-//! tiles: the program in front (the listed one, as the output window follows
-//! it), what is recorded, every window that can be shown, most recently used
-//! first, every display, and pairs of them side by side, the ones used last
-//! and "Screen 1 + Screen 2". What is on show is outlined in the accent colour.
+//! The switcher: Alt + Tab for the output window Discord shares, laid out as
+//! concept 07 lays it: a panel of cards, each with a still of what it shows.
+//! "Follow me" (the output window shows the listed program you are in, and
+//! follows you to the next), "Same as recording" (it shows what Kaleido
+//! records), every window that can be shown, most recently used first, every
+//! display, and pairs of them side by side, the ones used last and "Screen 1 +
+//! Screen 2". What is on show is marked On air.
 //!
 //! It opens two ways. With its keys (`hook.rs`): hold the modifier, press one
 //! of the two keys, and the selection moves; letting go of the modifier puts
@@ -17,8 +19,9 @@
 //! click on it: the game keeps the focus. After a pick it shows for a moment
 //! what the output window shows now ("Kaleido Output: Discord").
 use crate::{
-    kit::*,
+    kit::{bold, f, sb},
     overlay::{Painted, Painter},
+    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, SOFT, TXT, al, caps, caps_w, edge, glow, glyph, grad, ico as w_ico, rrect, text, wid},
 };
 use eframe::egui::{self, *};
 use kaleido_engine::{OpenWindow, StagePick, StageSource, Target};
@@ -32,7 +35,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
+        Graphics::Gdi::*,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
             Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE},
@@ -156,8 +159,9 @@ pub fn named(program: &str) -> String {
 /// "Screen 1 + Screen 2" when there are two displays.
 pub fn entries(desk: &Desk, pairs: &[String]) -> Vec<Entry> {
     let mut all = vec![
-        Entry { choice: Choice::Show(StagePick::Front), name: "Program in front".into(), note: "The listed one you are in".into(), looks: vec![Look::Front], half: None },
-        Entry { choice: Choice::Recorded, name: "What is recorded".into(), note: "As in the recording".into(), looks: vec![Look::Recorded], half: None },
+        // The two that are not one window: what they do, in the words the owner asked for (2026-11-21).
+        Entry { choice: Choice::Show(StagePick::Front), name: "Follow me".into(), note: "The listed program you are in".into(), looks: vec![Look::Front], half: None },
+        Entry { choice: Choice::Recorded, name: "Same as recording".into(), note: "Whatever Kaleido records".into(), looks: vec![Look::Recorded], half: None },
     ];
     for window in &desk.windows {
         let note = if window.title == window.name { String::new() } else { window.title.clone() };
@@ -304,131 +308,222 @@ impl Model {
     }
 }
 
-/// A tile's size in points.
-const TILE: Vec2 = vec2(150.0, 112.0);
-/// The room an arrow takes at each end of the row, when not every tile fits.
-const ARROW: f32 = 24.0;
-/// The panel's height in points.
-const HIGH: f32 = 12.0 + 26.0 + 8.0 + TILE.y + 8.0 + 18.0 + 12.0;
+/// A card's size in points: a 16:9 picture, the name and a note under it.
+const CELL: Vec2 = vec2(244.0, 196.0);
+/// The picture's height on a card.
+const PICTURE: f32 = 128.0;
+/// Room round the cards, and between them.
+const PAD: f32 = 24.0;
+const SPACE: f32 = 14.0;
+/// The header above the cards and the line of hints under them.
+const HEAD: f32 = 82.0;
+const FOOT: f32 = 58.0;
+/// At most this many cards across, and rows of them.
+const MOST_ACROSS: usize = 6;
+const MOST_ROWS: usize = 3;
 /// The message after a pick, in points.
-pub const TOAST: Vec2 = vec2(440.0, 44.0);
+pub const TOAST: Vec2 = vec2(480.0, 48.0);
 
-/// How many tiles fit in this many points across.
+/// How many cards go across a panel at most `width` points wide.
+pub fn columns(width: f32) -> usize {
+    (((width - 2.0 * PAD + SPACE) / (CELL.x + SPACE)).floor() as usize).clamp(1, MOST_ACROSS)
+}
+
+/// How many cards fit at once in a panel at most `width` points wide, out of `count`.
 pub fn fits(width: f32, count: usize) -> usize {
-    let each = TILE.x + GAP;
-    let all = ((width - 24.0 + GAP) / each).floor().max(1.0) as usize;
-    if all >= count { count.max(1) } else { ((width - 24.0 - 2.0 * (ARROW + GAP) + GAP) / each).floor().max(1.0) as usize }
+    (columns(width) * MOST_ROWS).min(count.max(1))
 }
 
-/// The panel's size for this many tiles in view out of `count`.
-pub fn size(visible: usize, count: usize) -> Vec2 {
-    let arrows = if visible < count { 2.0 * (ARROW + GAP) } else { 0.0 };
-    vec2(24.0 + visible as f32 * (TILE.x + GAP) - GAP + arrows, HIGH)
+/// The panel's size for `visible` cards in view, at most `width` points wide.
+pub fn size(width: f32, visible: usize) -> Vec2 {
+    let across = columns(width).min(visible.max(1));
+    let rows = visible.max(1).div_ceil(across);
+    vec2(2.0 * PAD + across as f32 * (CELL.x + SPACE) - SPACE, HEAD + rows as f32 * (CELL.y + SPACE) - SPACE + FOOT)
 }
 
-/// The whole panel for one pass, and what was clicked in it. `icons` gives
-/// the picture of a program's icon that has been read.
+/// Where the `k`th card in view is, in a panel with `across` cards to a row.
+pub fn cell(across: usize, k: usize) -> Rect {
+    Rect::from_min_size(pos2(PAD + (k % across) as f32 * (CELL.x + SPACE), HEAD + (k / across) as f32 * (CELL.y + SPACE)), CELL)
+}
+
+/// What a still is asked for by, through `icons`: a made-up path, as icons are
+/// kept by their program file. A window's by its handle, a display's by its place.
+pub fn picture_key(handle: isize) -> PathBuf {
+    PathBuf::from(format!("kaleido-window:{handle}"))
+}
+
+pub fn screen_key(at: usize) -> PathBuf {
+    PathBuf::from(format!("kaleido-screen:{at}"))
+}
+
+/// The still that stands for one half of what a card shows, if any can.
+fn still_key(model: &Model, source: &StageSource) -> Option<PathBuf> {
+    match source {
+        StageSource::Window(handle) => Some(picture_key(*handle)),
+        StageSource::Display(at) => Some(screen_key(*at)),
+        // A program in a remembered pair: its window nearest the front.
+        StageSource::Program(program) => model.entries.iter().find_map(|entry| match (&entry.half, &entry.choice) {
+            (Some(Half { keep: StageSource::Program(of), .. }), Choice::Show(StagePick::One(StageSource::Window(handle)))) if of.starts_with(program.as_str()) => Some(picture_key(*handle)),
+            _ => None,
+        }),
+    }
+}
+
+/// The whole panel for one pass, and what was clicked in it. `icons` gives a
+/// program's icon, or a window's or display's still, once read.
 pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dyn Fn(&Path) -> Option<TextureId>) -> Option<Click> {
     let full = root.ctx().content_rect();
     let ui = &mut root.new_child(UiBuilder::new().max_rect(full));
     ui.set_clip_rect(full);
-    ui.painter().rect_filled(full, 10.0, BG);
-    let inner = full.shrink(12.0);
+    let p = ui.painter().clone();
     let mut click = None;
+    // The panel: dark glass.
+    rrect(&p, full, 18.0, Color32::from_rgba_unmultiplied(13, 13, 14, 248));
+    edge(&p, full, 18.0, al(Color32::WHITE, 0.12), 1.0);
+    p.line_segment([full.left_top() + vec2(18.0, 1.0), full.right_top() + vec2(-18.0, 1.0)], Stroke::new(1.0, al(Color32::WHITE, 0.08)));
 
-    let head = Rect::from_min_size(inner.min, vec2(inner.width(), 26.0));
-    let p = ui.painter();
-    p.text(head.left_center() + vec2(2.0, -1.0), Align2::LEFT_CENTER, "Kaleido Output", sb(14.0), TEXT);
-    p.text(head.right_center() - vec2(2.0, 1.0), Align2::RIGHT_CENTER, "WHAT DISCORD SEES", sb(10.0), FAINT);
-
-    let mut row = Rect::from_min_size(pos2(inner.left(), head.bottom() + 8.0), vec2(inner.width(), TILE.y));
+    // What Discord sees now.
+    let now = model.current.and_then(|at| model.entries.get(at)).map_or("Nothing picked yet", |entry| entry.name.as_str());
+    glyph(&p, pos2(PAD + 10.0, 41.0), Align2::CENTER_CENTER, w_ico::SHARE, 17.0, LIT);
+    caps(&p, pos2(PAD + 32.0, 30.0), Align2::LEFT_CENTER, "Discord sees", 10.5, W_DIM);
+    text(&p, pos2(PAD + 32.0, 52.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, now, bold(19.0), full.width() * 0.5), bold(19.0), TXT);
+    // More cards than fit: pages, at the right.
     let count = model.entries.len();
     if visible < count {
-        let mut ends = Row(row);
-        let (before, after) = (ends.left(ARROW), ends.right(ARROW));
-        row = ends.0;
-        if model.first > 0 && icon_button(ui, before, "earlier", "\u{E76B}").clicked() {
-            click = Some(Click::Scroll(-1));
+        let right = full.right() - PAD;
+        let later = Rect::from_center_size(pos2(right - 16.0, 41.0), vec2(32.0, 32.0));
+        let earlier = later.translate(vec2(-40.0, 0.0));
+        for (r, g, by, can) in [(earlier, "\u{E76B}", -1, model.first > 0), (later, "\u{E76C}", 1, model.first + visible < count)] {
+            let resp = ui.interact(r, Id::NULL.with(("switcher-page", by)), Sense::click());
+            rrect(&p, r, 16.0, if resp.hovered() && can { CHIP } else { al(CHIP, 0.5) });
+            glyph(&p, r.center(), Align2::CENTER_CENTER, g, 11.0, if can { TXT } else { FNT });
+            if resp.clicked() && can {
+                click = Some(Click::Scroll(by));
+            }
         }
-        if model.first + visible < count && icon_button(ui, after, "later", "\u{E76C}").clicked() {
-            click = Some(Click::Scroll(1));
-        }
+        let shown = format!("{}–{} of {count}", model.first + 1, (model.first + visible).min(count));
+        text(&p, pos2(earlier.left() - 12.0, 41.0), Align2::RIGHT_CENTER, &shown, f(12.5), W_DIM);
     }
-    let mut tiles = Row(row);
-    for at in model.first..(model.first + visible).min(count) {
-        let r = tiles.left(TILE.x);
-        if let Some(asked) = tile(ui, r, model, at, icons) {
+
+    let across = (((full.width() - 2.0 * PAD + SPACE) / (CELL.x + SPACE)).round() as usize).max(1);
+    for (k, at) in (model.first..(model.first + visible).min(count)).enumerate() {
+        if let Some(asked) = card(ui, cell(across, k).translate(full.min.to_vec2()), model, at, icons) {
             click = Some(asked);
         }
     }
 
-    let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 18.0), inner.max);
+    // The hints along the bottom, and what is on air.
+    let foot = Rect::from_min_max(pos2(full.left() + PAD, full.bottom() - FOOT), pos2(full.right() - PAD, full.bottom()));
+    p.hline(foot.x_range(), foot.top() + 4.0, Stroke::new(1.0, al(Color32::WHITE, 0.08)));
     let words = match model.marked.and_then(|at| model.entries.get(at)) {
         Some(first) => format!("Now click what to show beside {} · Esc closes", first.name),
         None => hint.to_owned(),
     };
-    let words = elide(ui, &words, f(12.0), foot.width());
-    ui.painter().text(foot.left_center(), Align2::LEFT_CENTER, words, f(12.0), DIM);
+    let air_w = caps_w(&p, "On air", 9.0) + 20.0 + wid(&p, now, sb(13.0)) + 12.0;
+    text(&p, pos2(foot.left(), foot.center().y + 2.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &words, f(12.5), foot.width() - air_w - 24.0), f(12.5), W_DIM);
+    if model.current.is_some() {
+        let name = text(&p, pos2(foot.right(), foot.center().y + 2.0), Align2::RIGHT_CENTER, now, sb(13.0), TXT);
+        let air = Rect::from_center_size(pos2(name.left() - 12.0 - (caps_w(&p, "On air", 9.0) + 20.0) / 2.0, foot.center().y + 2.0), vec2(caps_w(&p, "On air", 9.0) + 20.0, 20.0));
+        rrect(&p, air, 10.0, LIT);
+        caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 9.0, INK);
+    }
     click
 }
 
-/// One tile: its picture, name and note; lit while the pointer is on it,
-/// raised and outlined white while selected, outlined in the accent colour
-/// while on show. A + in its corner starts a pair.
-fn tile(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Option<TextureId>) -> Option<Click> {
+/// One card: its picture (a still of the window or display, two for a pair),
+/// its icon, name and note. Lit while pointed at, outlined white while selected,
+/// marked "On air" while on show. A + on a window or display starts a pair.
+fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Option<TextureId>) -> Option<Click> {
     let entry = &model.entries[at];
-    let resp = ui.interact(r, ui.scope_id().with(("tile", at)), Sense::click());
+    let resp = ui.interact(r, Id::NULL.with(("switcher-card", at)), Sense::click());
     let (selected, current, marked) = (model.selected == at, model.current == Some(at), model.marked == Some(at));
-    let p = ui.painter();
-    p.rect_filled(r, R, if selected || resp.hovered() { RAISED } else { PANEL });
-    if current {
-        p.rect_stroke(r, R, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
-    } else if selected {
-        p.rect_stroke(r, R, Stroke::new(1.5, TEXT), StrokeKind::Inside);
+    let hot = resp.hovered();
+    let p = ui.painter().clone();
+    if selected {
+        glow(&p, r, 14.0, al(LIT, 0.18), 18);
     }
-    // The + for a pair takes the top right corner where the pointer is, or on
-    // the tile marked; the dot that says "on show" then stands beside it.
-    let plus_shown = entry.half.is_some() && (resp.hovered() || marked || ui.rect_contains_pointer(r));
-    if current {
-        p.circle_filled(pos2(r.right() - if plus_shown { 48.0 } else { 16.0 }, r.top() + 22.0), 4.0, ACCENT);
-    }
-    // The pictures: one, or two with a + between.
-    let mut x = r.left() + 12.0;
-    let picture = |x: f32, look: &Look| {
-        let at = Rect::from_min_size(pos2(x, r.top() + 12.0), vec2(36.0, 36.0));
-        match look {
-            Look::Front => drop(p.text(at.center(), Align2::CENTER_CENTER, "\u{E7C4}", icon(26.0), DIM)),
-            Look::Recorded => drop(p.text(at.center(), Align2::CENTER_CENTER, ico::VIDEO, icon(26.0), DIM)),
-            Look::Screen => drop(p.text(at.center(), Align2::CENTER_CENTER, ico::MONITOR, icon(26.0), DIM)),
-            Look::Icon(path) => match path.as_deref().and_then(icons) {
-                Some(texture) => drop(p.image(texture, at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE)),
-                None => {
-                    p.rect_filled(at.shrink(2.0), R, SUNK);
-                    let letter: String = entry.name.chars().next().map(|first| first.to_uppercase().collect()).unwrap_or_default();
-                    p.text(at.center(), Align2::CENTER_CENTER, letter, sb(17.0), DIM);
-                }
-            },
-        }
+    grad(&p, r, 14.0, if hot || selected { Color32::from_rgb(34, 34, 37) } else { Color32::from_rgb(24, 24, 26) }, Color32::from_rgb(16, 16, 17));
+    edge(&p, r, 14.0, if selected { LIT } else if hot { al(LIT, 0.4) } else { al(Color32::WHITE, 0.08) }, if selected { 2.0 } else { 1.0 });
+    let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(r.width() - 16.0, PICTURE));
+    let source = |n: usize| match &entry.choice {
+        Choice::Show(StagePick::One(source)) => (n == 0).then_some(source),
+        Choice::Show(StagePick::Two(one, two)) => Some(if n == 0 { one } else { two }),
+        _ => None,
     };
-    for (n, look) in entry.looks.iter().enumerate() {
-        if n > 0 {
-            p.text(pos2(x + 2.0, r.top() + 30.0), Align2::LEFT_CENTER, "+", sb(16.0), FAINT);
-            x += 16.0;
+    let parts = entry.looks.len().max(1);
+    let part_w = (pic.width() - (parts as f32 - 1.0) * 4.0) / parts as f32;
+    for n in 0..parts {
+        let part = Rect::from_min_size(pic.min + vec2(n as f32 * (part_w + 4.0), 0.0), vec2(part_w, pic.height()));
+        let still = source(n).and_then(|source| still_key(model, source)).and_then(|key| icons(&key));
+        match still {
+            Some(texture) => crate::wall::image(&p, part, 9.0, texture, crate::wall::cover_uv(part, 16.0 / 9.0)),
+            None => {
+                rrect(&p, part, 9.0, Color32::from_rgb(10, 10, 11));
+                let big = match entry.looks.get(n) {
+                    Some(Look::Front) => Some(w_ico::GAME),
+                    Some(Look::Recorded) => Some(w_ico::VIDEO),
+                    Some(Look::Screen) => Some(w_ico::MONITOR),
+                    _ => None,
+                };
+                match big {
+                    Some(g) => {
+                        p.circle_filled(part.center(), 30.0, al(Color32::WHITE, 0.05));
+                        p.circle_stroke(part.center(), 30.0, Stroke::new(1.0, al(Color32::WHITE, 0.14)));
+                        glyph(&p, part.center(), Align2::CENTER_CENTER, g, 24.0, SOFT);
+                    }
+                    None => drop(glyph(&p, part.center(), Align2::CENTER_CENTER, w_ico::WINDOW, 26.0, FNT)),
+                }
+            }
         }
-        picture(x, look);
-        x += 40.0;
+        edge(&p, part, 9.0, al(Color32::WHITE, 0.06), 1.0);
     }
-    let wide = r.width() - 24.0;
-    p.text(pos2(r.left() + 12.0, r.top() + 66.0), Align2::LEFT_CENTER, elide(ui, &entry.name, sb(13.5), wide), sb(13.5), TEXT);
-    p.text(pos2(r.left() + 12.0, r.top() + 86.0), Align2::LEFT_CENTER, elide(ui, &entry.note, f(11.5), wide), f(11.5), DIM);
+    if parts == 2 {
+        let link = pos2(pic.center().x, pic.center().y);
+        p.circle_filled(link, 12.0, Color32::from_rgb(22, 22, 24));
+        p.circle_stroke(link, 12.0, Stroke::new(1.0, al(Color32::WHITE, 0.2)));
+        text(&p, link, Align2::CENTER_CENTER, "+", sb(14.0), TXT);
+    }
+    // The icons, overlapping the picture's bottom left.
+    for (n, look) in entry.looks.iter().enumerate() {
+        let badge = Rect::from_min_size(pos2(pic.left() + 8.0 + n as f32 * 38.0, pic.bottom() - 26.0), vec2(34.0, 34.0));
+        match look {
+            Look::Icon(path) => match path.as_deref().and_then(icons) {
+                Some(texture) => {
+                    rrect(&p, badge.expand(2.0), 9.0, Color32::from_rgb(20, 20, 22));
+                    p.image(texture, badge.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                None => crate::wall::avatar(&p, badge, &entry.name),
+            },
+            Look::Screen => {
+                let number = match source(n) {
+                    Some(StageSource::Display(at)) => (at + 1).to_string(),
+                    _ => String::new(),
+                };
+                rrect(&p, badge.expand(2.0), 9.0, Color32::from_rgb(20, 20, 22));
+                rrect(&p, badge, 8.0, Color32::from_rgb(236, 236, 238));
+                text(&p, badge.center(), Align2::CENTER_CENTER, &number, bold(17.0), INK);
+            }
+            Look::Front | Look::Recorded => {}
+        }
+    }
+    if current {
+        let air = Rect::from_min_size(pic.min + vec2(8.0, 8.0), vec2(caps_w(&p, "On air", 9.0) + 20.0, 20.0));
+        rrect(&p, air, 10.0, LIT);
+        caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 9.0, INK);
+    }
+    let text_x = r.left() + 14.0;
+    let wide = r.width() - 28.0;
+    text(&p, pos2(text_x, pic.bottom() + 24.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &entry.name, bold(15.0), wide), bold(15.0), TXT);
+    text(&p, pos2(text_x, pic.bottom() + 44.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &entry.note, f(12.0), wide), f(12.0), W_DIM);
 
     let mut asked = resp.clicked().then_some(Click::Pick(at));
-    if plus_shown {
-        let plus = Rect::from_min_size(pos2(r.right() - 34.0, r.top() + 10.0), vec2(26.0, 24.0));
-        let button = ui.interact(plus, ui.scope_id().with(("pair", at)), Sense::click());
-        let fill = if marked { ACCENT } else if button.hovered() { LINE } else { SUNK };
-        ui.painter().rect_filled(plus, 4.0, fill);
-        ui.painter().text(plus.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, "+", sb(15.0), TEXT);
+    // The + for a pair, where the pointer is, or on the card marked.
+    if entry.half.is_some() && (hot || marked || ui.rect_contains_pointer(r)) {
+        let plus = Rect::from_center_size(pos2(pic.right() - 20.0, pic.top() + 20.0), vec2(28.0, 28.0));
+        let button = ui.interact(plus, Id::NULL.with(("switcher-pair", at)), Sense::click());
+        p.circle_filled(plus.center(), 14.0, if marked { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
+        p.circle_stroke(plus.center(), 14.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)));
+        text(&p, plus.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, "+", sb(17.0), if marked { INK } else { TXT });
         if button.on_hover_text("Show beside another: click this, then the other").clicked() {
             asked = Some(Click::Mark(at));
         }
@@ -437,13 +532,160 @@ fn tile(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
 }
 
 /// The message after a pick: what the output window shows now.
-pub fn draw_toast(root: &mut Ui, text: &str) {
+pub fn draw_toast(root: &mut Ui, text_: &str) {
     let full = root.ctx().content_rect();
     let ui = &mut root.new_child(UiBuilder::new().max_rect(full));
-    ui.painter().rect_filled(full, full.height() / 2.0, RAISED);
-    ui.painter().circle_filled(full.left_center() + vec2(20.0, 0.0), 4.0, ACCENT);
-    let words = elide(ui, text, sb(13.5), full.width() - 52.0);
-    ui.painter().text(full.left_center() + vec2(34.0, -1.0), Align2::LEFT_CENTER, words, sb(13.5), TEXT);
+    let p = ui.painter().clone();
+    rrect(&p, full, full.height() / 2.0, Color32::from_rgba_unmultiplied(18, 18, 20, 245));
+    edge(&p, full, full.height() / 2.0, al(Color32::WHITE, 0.14), 1.0);
+    let air_w = caps_w(&p, "On air", 9.0) + 20.0;
+    let air = Rect::from_min_size(pos2(full.left() + 14.0, full.center().y - 10.0), vec2(air_w, 20.0));
+    rrect(&p, air, 10.0, LIT);
+    caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 9.0, INK);
+    let words = crate::wall::elide(&p, text_, sb(13.5), full.width() - air_w - 44.0);
+    text(&p, pos2(air.right() + 12.0, full.center().y), Align2::LEFT_CENTER, &words, sb(13.5), TXT);
+}
+
+/// Takes a still of every window and display among `entries`, a thread each
+/// (a still takes up to a tenth of a second, mostly waiting on Windows), and
+/// hands each over as it is taken, under its key.
+fn read_stills(entries: &[Entry]) -> std::sync::mpsc::Receiver<(PathBuf, Option<ColorImage>)> {
+    let wanted: Vec<StageSource> = entries
+        .iter()
+        .filter_map(|entry| match &entry.choice {
+            Choice::Show(StagePick::One(source @ (StageSource::Window(_) | StageSource::Display(_)))) => Some(source.clone()),
+            _ => None,
+        })
+        .collect();
+    let (give, take) = std::sync::mpsc::channel();
+    for source in wanted {
+        let give = give.clone();
+        let _ = std::thread::Builder::new().name("kaleido-still".into()).spawn(move || {
+            let (key, picture) = match source {
+                StageSource::Window(handle) => (picture_key(handle), window_picture(handle, STILL)),
+                StageSource::Display(at) => (screen_key(at), screen_picture(at, STILL)),
+                StageSource::Program(_) => return,
+            };
+            let image = picture.map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba));
+            let _ = give.send((key, image));
+        });
+    }
+    take
+}
+
+/// A still's width in pixels: a card's picture is 228 points across, at 150 %.
+const STILL: u32 = 360;
+
+/// A still of a window's inside, at most `most` pixels across, RGBA: what the
+/// window has drawn, wherever it is and whatever covers it, as Windows composes
+/// it (`PrintWindow` with `PW_RENDERFULLCONTENT`). Nothing is shown, moved or
+/// focused. `None` for a window gone, or one with nothing to show: a game in
+/// exclusive full screen gives black.
+pub fn window_picture(handle: isize, most: u32) -> Option<(usize, usize, Vec<u8>)> {
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::GetClientRect};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PrintWindow(window: HWND, dc: HDC, flags: u32) -> i32;
+    }
+    /// The inside only (no frame, no see-through resize edge), composed as on screen.
+    const PW_CLIENTONLY: u32 = 1;
+    const PW_RENDERFULLCONTENT: u32 = 2;
+    unsafe {
+        let window = HWND(handle as _);
+        let mut inside = RECT::default();
+        GetClientRect(window, &mut inside).ok()?;
+        let (w, h) = (inside.right - inside.left, inside.bottom - inside.top);
+        if w < 16 || h < 16 {
+            return None;
+        }
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let full = CreateCompatibleBitmap(screen, w, h);
+        ReleaseDC(None, screen);
+        let old = SelectObject(dc, full.into());
+        let printed = PrintWindow(window, dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0;
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        let picture = printed.then(|| shrink(full, w, h, most)).flatten();
+        let _ = DeleteObject(full.into());
+        picture.filter(lit)
+    }
+}
+
+/// A still of a display, counted from 0 with the primary one first: what is on
+/// it now, read from the desktop as a screenshot reads it. Kaleido's own
+/// windows are kept out of capture, so they are not in it.
+pub fn screen_picture(at: usize, most: u32) -> Option<(usize, usize, Vec<u8>)> {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::core::BOOL;
+    unsafe extern "system" fn collect(display: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        unsafe { (*(list.0 as *mut Vec<HMONITOR>)).push(display) };
+        true.into()
+    }
+    unsafe {
+        let mut all: Vec<HMONITOR> = Vec::new();
+        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut all as *mut _ as isize));
+        let mut areas: Vec<RECT> = all
+            .iter()
+            .filter_map(|display| {
+                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                GetMonitorInfoW(*display, &mut info).as_bool().then_some(info.rcMonitor)
+            })
+            .collect();
+        areas.sort_by_key(|area| area.left != 0 || area.top != 0);
+        let area = *areas.get(at)?;
+        let (w, h) = (area.right - area.left, area.bottom - area.top);
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let full = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(dc, full.into());
+        let copied = BitBlt(dc, 0, 0, w, h, Some(screen), area.left, area.top, SRCCOPY).is_ok();
+        SelectObject(dc, old);
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        let picture = copied.then(|| shrink(full, w, h, most)).flatten();
+        let _ = DeleteObject(full.into());
+        picture.filter(lit)
+    }
+}
+
+/// A bitmap `w` × `h`, not selected into any DC, made at most `most` across, as RGBA.
+unsafe fn shrink(full: HBITMAP, w: i32, h: i32, most: u32) -> Option<(usize, usize, Vec<u8>)> {
+    unsafe {
+        let scale = (most as f32 / w as f32).min(1.0);
+        let (tw, th) = (((w as f32 * scale).round() as i32).max(1), ((h as f32 * scale).round() as i32).max(1));
+        let screen = GetDC(None);
+        let (from, to) = (CreateCompatibleDC(Some(screen)), CreateCompatibleDC(Some(screen)));
+        let small = CreateCompatibleBitmap(screen, tw, th);
+        ReleaseDC(None, screen);
+        let (old_from, old_to) = (SelectObject(from, full.into()), SelectObject(to, small.into()));
+        SetStretchBltMode(to, HALFTONE);
+        let _ = SetBrushOrgEx(to, 0, 0, None);
+        let shrunk = StretchBlt(to, 0, 0, tw, th, Some(from), 0, 0, w, h, SRCCOPY).as_bool();
+        SelectObject(from, old_from);
+        SelectObject(to, old_to);
+        let mut wanted = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: tw, biHeight: -th, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut pixels = vec![0u8; (tw * th * 4) as usize];
+        let rows = GetDIBits(to, small, 0, th as u32, Some(pixels.as_mut_ptr() as _), &mut wanted, DIB_RGB_COLORS);
+        let _ = DeleteObject(small.into());
+        let _ = DeleteDC(from);
+        let _ = DeleteDC(to);
+        if !shrunk || rows != th {
+            return None;
+        }
+        // GDI leaves alpha at nothing: BGR to RGB, opaque.
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        Some((tw as usize, th as usize, pixels))
+    }
+}
+
+/// Not all black: a black still tells nothing, its icon says more.
+fn lit(picture: &(usize, usize, Vec<u8>)) -> bool {
+    let lit = picture.2.chunks_exact(4).filter(|pixel| pixel[..3].iter().any(|&colour| colour > 24)).count();
+    lit * 50 > picture.0 * picture.1
 }
 
 thread_local! {
@@ -515,6 +757,8 @@ pub struct Switcher {
     icons: HashMap<PathBuf, Option<TextureHandle>>,
     /// Icons being read on a thread of their own.
     reading: Option<Receiver<(PathBuf, Option<ColorImage>)>>,
+    /// Stills of the windows and displays, being taken, kept with the icons under keys of their own.
+    stills: Option<Receiver<(PathBuf, Option<ColorImage>)>>,
     model: Option<Model>,
     place: Option<Place>,
     hint: String,
@@ -546,7 +790,7 @@ impl Switcher {
                 let _ = DestroyWindow(window);
                 return None;
             }
-            Some(Self { window, painter: Painter::new(), icons: HashMap::new(), reading: None, model: None, place: None, hint: String::new(), before: HWND::default(), dirty: false, again: false, shown: false, toast: None })
+            Some(Self { window, painter: Painter::new(), icons: HashMap::new(), reading: None, stills: None, model: None, place: None, hint: String::new(), before: HWND::default(), dirty: false, again: false, shown: false, toast: None })
         }
     }
 
@@ -586,6 +830,7 @@ impl Switcher {
         let mut model = Model::new(entries, current, keys.is_some());
         model.step(keys.unwrap_or(0));
         self.read_icons(&model.entries);
+        self.stills = Some(read_stills(&model.entries));
         INPUT.with_borrow_mut(Vec::clear);
         self.model = Some(model);
         self.place = Some(Place { area, scale, focus });
@@ -683,7 +928,7 @@ impl Switcher {
             }
             self.shown = false;
         }
-        if let Some(reading) = &self.reading {
+        for reading in [&self.reading, &self.stills].into_iter().flatten() {
             for (path, image) in reading.try_iter() {
                 let texture = image.map(|image| self.painter.ctx().load_texture(path.display().to_string(), image, TextureOptions::LINEAR));
                 self.icons.insert(path, texture);
@@ -722,7 +967,7 @@ impl Switcher {
         if self.shown && events.is_empty() && !self.dirty && !self.again {
             return None;
         }
-        let panel = size(visible, model.entries.len());
+        let panel = size(width, visible);
         let icons = &self.icons;
         let lookup = |path: &Path| icons.get(path).and_then(|texture| texture.as_ref().map(TextureHandle::id));
         let hint = self.hint.clone();
@@ -829,7 +1074,7 @@ mod tests {
         let pairs = vec!["discord + fortnite".to_owned(), "spotify + discord".to_owned(), "steam + discord".to_owned()];
         let tiles = entries(&sample_desk(), &pairs);
         let names: Vec<&str> = tiles.iter().map(|entry| entry.name.as_str()).collect();
-        assert_eq!(names, ["Program in front", "What is recorded", "Fortnite", "Discord", "Spotify", "Google Chrome", "Screen 1", "Screen 2", "Discord + Fortnite", "Spotify + Discord", "Steam + Discord", "Screen 1 + Screen 2"]);
+        assert_eq!(names, ["Follow me", "Same as recording", "Fortnite", "Discord", "Spotify", "Google Chrome", "Screen 1", "Screen 2", "Discord + Fortnite", "Spotify + Discord", "Steam + Discord", "Screen 1 + Screen 2"]);
         assert_eq!(tiles[3].note, "#general | Friends - Discord");
         assert_eq!(tiles[3].choice, Choice::Show(StagePick::One(StageSource::Window(12))), "a window tile shows that very window");
         assert_eq!(tiles[8].choice, Choice::Show(StagePick::Two(program("discord"), program("fortnite"))));
@@ -905,9 +1150,9 @@ mod tests {
         assert_eq!(model.first, 1);
         model.click(Click::Scroll(-1), 4);
         assert_eq!(model.first, 0, "not before the first");
-        assert_eq!(fits(10_000.0, count), count, "all fit: no arrows");
+        assert_eq!(fits(10_000.0, count), count, "all fit: no pages");
         assert!(fits(700.0, count) < count);
-        assert!(size(fits(700.0, count), count).x <= 700.0);
+        assert!(size(700.0, fits(700.0, count)).x <= 700.0);
     }
 
     /// The window itself, off every display and without taking the keyboard:
@@ -930,8 +1175,9 @@ mod tests {
                 assert!(style & needed.0 != 0);
             }
             assert_ne!(GetForegroundWindow(), switcher.window, "the test must not take the keyboard");
-            // The third tile, Fortnite's window, in the window's own pixels.
-            let (x, y) = (12.0 + 2.0 * (TILE.x + GAP) + TILE.x / 2.0, 12.0 + 26.0 + 8.0 + 30.0);
+            // The third card, Fortnite's window, in the window's own pixels.
+            let at = cell(columns(1920.0 * 0.94), 2).center();
+            let (x, y) = (at.x, at.y + 30.0);
             let at = (x as isize) | ((y as isize) << 16);
             for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
                 PostMessageW(Some(switcher.window), message, WPARAM(0), LPARAM(at)).unwrap();

@@ -19,6 +19,7 @@ mod library;
 mod mark;
 mod overlay;
 mod raster;
+mod region;
 mod settings;
 mod state;
 mod studio;
@@ -61,6 +62,8 @@ struct App {
     shown: u64,
     /// When the display list and the output folder were last looked at.
     looked: f64,
+    /// A part of a display being marked on the display itself.
+    marking: Option<region::Marking>,
     /// The user chose Quit: the next close request is real, not "hide to the tray".
     quitting: bool,
     /// Started by Windows at sign-in: how many more painted frames must hide the
@@ -92,7 +95,7 @@ impl App {
 
         let engine = Arc::new(Engine::start(state.settings()));
         engine.send(Command::Stage(state.stage_mode()));
-        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), ..Default::default() };
+        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), replay_length: Arc::new(state.replay_length().as_secs().into()), ..Default::default() };
         *shared.keys.lock().unwrap() = state.hotkeys();
         shared.auto.store(state.get("rec.auto"), Relaxed);
         *shared.auto_list.lock().unwrap() = state.programs("apps.record");
@@ -108,7 +111,7 @@ impl App {
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, marking: None, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -125,6 +128,10 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if self.shared.show.swap(false, Relaxed) {
+            match self.shared.show_view.swap(0, Relaxed) {
+                0 => {}
+                view => self.state.side = view - 1,
+            }
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -188,6 +195,7 @@ impl App {
             *self.shared.sounds.lock().unwrap() = state.sounds();
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
+            self.shared.replay_length.store(state.replay_length().as_secs(), Relaxed);
             *self.shared.keys.lock().unwrap() = state.hotkeys();
             self.shared.auto.store(state.get("rec.auto"), Relaxed);
             *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
@@ -242,6 +250,16 @@ impl App {
             match state.clean_up() {
                 0 => state.scan(),
                 gone => state.say(format!("Over the storage limit: deleted the {gone} oldest files"), false),
+            }
+        }
+        // A part marked on the display: taken, or given up.
+        if let Some(done) = self.marking.as_ref().and_then(|marking| marking.done().map(|part| (marking.display, part))) {
+            self.marking = None;
+            if let (display, Some(part)) = done {
+                state.target = Target::Region(display, part);
+                state.pick = None;
+                state.changed = true;
+                state.say(format!("Recording a part of display {}: {}×{}", display + 1, part[2], part[3]), false);
             }
         }
         if state.countdown.is_some_and(|at| state.t >= at) {
@@ -322,6 +340,18 @@ impl App {
                     }
                 }
                 Action::Bookmark => self.engine.send(Command::Bookmark),
+                Action::MarkPart(display) => {
+                    if self.marking.is_none() {
+                        let now = match state.target {
+                            Target::Region(of, part) if of == display => Some(part),
+                            _ => None,
+                        };
+                        self.marking = region::start(display, now);
+                        if self.marking.is_none() {
+                            state.say("That display is not there any more", true);
+                        }
+                    }
+                }
                 Action::Stream => self.engine.send(Command::Stream(if state.snap.streaming.is_some() { None } else { state.stream_to() })),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
             }
@@ -696,17 +726,21 @@ mod shots {
         harness.render().unwrap().save(out.join("library.png")).unwrap();
     }
 
-    /// The overlay, off screen, to `target/shots/overlay.png`. The same panel is
-    /// also painted on the CPU, as the overlay's window paints it, to
-    /// `overlay-cpu.png`: the two must look the same.
+    /// The overlay over a 1920 × 1080 display, off screen. What egui draws is
+    /// painted on the CPU, as the overlay's window paints it, and on the GPU: the
+    /// two must look the same. The CPU's, with the dim under it, goes to
+    /// `target/shots/overlay.png`; with the replay tile's menu open to
+    /// `overlay-menu.png`; with nothing running to `overlay-idle.png`.
     #[test]
     fn render_overlay() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
         let view = overlay::sample();
+        let size = vec2(1920.0, 1080.0);
+        let picture = |painted: &overlay::Painted| image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied()));
         let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(overlay::SIZE).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+        let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.0).wgpu().build_ui(|ui| {
             step += 1;
             if step == 1 {
                 return kit::install(ui.ctx());
@@ -715,32 +749,31 @@ mod shots {
         });
         harness.run_steps(4);
         let gpu = harness.render().unwrap();
-        gpu.save(out.join("overlay.png")).unwrap();
         drop(harness);
-
-        let painted = overlay::Painter::new().paint(&view, Vec::new(), 1.5);
-        let cpu = image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied()));
-        cpu.save(out.join("overlay-cpu.png")).unwrap();
-        // And with nothing running, to `overlay-idle.png`.
+        let cpu = picture(&overlay::Painter::new().paint_panel(&view, size, Vec::new(), 1.0));
+        picture(&overlay::Painter::new().paint(&view, size, Vec::new(), 1.0)).save(out.join("overlay.png")).unwrap();
+        let replay = overlay::layout(Rect::from_min_size(Pos2::ZERO, size)).tiles[0].center();
+        let mut menu = overlay::Painter::new();
+        menu.paint(&view, size, vec![eframe::egui::Event::PointerMoved(replay)], 1.0);
+        menu.paint(&view, size, vec![eframe::egui::Event::PointerButton { pos: replay, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 1.0);
+        menu.paint(&view, size, vec![eframe::egui::Event::PointerButton { pos: replay, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 1.0);
+        picture(&menu.paint(&view, size, vec![eframe::egui::Event::PointerGone], 1.0)).save(out.join("overlay-menu.png")).unwrap();
         let idle = overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, current: None, problem: Some("A protected screen is showing".into()), ..view.clone() };
-        let painted_idle = overlay::Painter::new().paint(&idle, Vec::new(), 1.5);
-        image::RgbaImage::from_fn(painted_idle.width as u32, painted_idle.height as u32, |x, y| image::Rgba(painted_idle.pixels[y as usize * painted_idle.width + x as usize].to_srgba_unmultiplied())).save(out.join("overlay-idle.png")).unwrap();
+        picture(&overlay::Painter::new().paint(&idle, size, Vec::new(), 1.0)).save(out.join("overlay-idle.png")).unwrap();
         assert_eq!(gpu.dimensions(), cpu.dimensions());
-        // Inside the rounded corners, colour by colour: the two may part only
-        // where edges are smoothed.
-        let (wide, high) = cpu.dimensions();
-        let (mut total, mut far) = (0u64, 0u64);
-        for y in 16..high - 16 {
-            for x in 16..wide - 16 {
-                let (a, b) = (gpu.get_pixel(x, y), cpu.get_pixel(x, y));
-                let off = (0..3).map(|i| a[i].abs_diff(b[i]) as u64).max().unwrap();
-                total += off;
-                far += (off > 48) as u64;
+        // Where both painted something solid, colour by colour: the two may part only where edges are smoothed.
+        let (mut total, mut far, mut count) = (0u64, 0u64, 0u64);
+        for (a, b) in gpu.pixels().zip(cpu.pixels()) {
+            if a[3] < 250 || b[3] < 250 {
+                continue;
             }
+            let off = (0..3).map(|i| a[i].abs_diff(b[i]) as u64).max().unwrap();
+            total += off;
+            far += (off > 48) as u64;
+            count += 1;
         }
-        let count = ((wide - 32) * (high - 32)) as u64;
         println!("CPU against GPU: {:.2} apart on average, {far} of {count} pixels far apart", total as f64 / count as f64);
-        assert!(total as f64 / (count as f64) < 2.0 && far * 200 < count, "the CPU painting does not match the GPU's");
+        assert!(count > 10_000 && total as f64 / (count as f64) < 2.0 && far * 200 < count, "the CPU painting does not match the GPU's");
     }
 
     /// The output window's switcher, painted on the CPU as its window paints
@@ -773,23 +806,25 @@ mod shots {
         model.step(2);
         let hint = "Let go of Win to show it · O and P move · A click shows one at once; + then another, two · Esc closes";
         let count = model.entries.len();
-        let visible = fits(2560.0 * 0.94, count);
-        let shot = painter.paint_with(size(visible, count), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        let wide = 2560.0 * 0.94;
+        let visible = fits(wide, count);
+        let shot = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&shot, "switcher.png");
         assert_eq!(shot.pixels[0].a(), 0, "the corners are rounded off");
         // Discord marked with +, the pointer on Screen 1.
         model.marked = Some(3);
-        let screen = pos2(12.0 + 6.0 * (150.0 + kit::GAP) + 75.0, 12.0 + 26.0 + 8.0 + 50.0);
-        painter.paint_with(size(visible, count), vec![eframe::egui::Event::PointerMoved(screen)], 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
-        let pair = painter.paint_with(size(visible, count), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        let screen = cell(columns(wide), 6).center();
+        painter.paint_with(size(wide, visible), vec![eframe::egui::Event::PointerMoved(screen)], 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        let pair = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&pair, "switcher-pair.png");
-        // A display too narrow for every tile: arrows at the ends.
+        // A display too small for every card: pages.
         model.marked = None;
-        let narrow = fits(1280.0 * 0.94 / 1.5, count);
+        let narrow_wide = 1280.0 * 0.94 / 1.5;
+        let narrow = fits(narrow_wide, count);
         assert!(narrow < count);
         model.selected = count - 1;
         model.follow(narrow);
-        let scrolled = painter.paint_with(size(narrow, count), vec![eframe::egui::Event::PointerGone], 1.5, &mut |ui| draw(ui, &model, narrow, hint, &lookup));
+        let scrolled = painter.paint_with(size(narrow_wide, narrow), vec![eframe::egui::Event::PointerGone], 1.5, &mut |ui| draw(ui, &model, narrow, hint, &lookup));
         save(&scrolled, "switcher-narrow.png");
         let toast = painter.paint_with(TOAST, Vec::new(), 1.5, &mut |ui| {
             draw_toast(ui, "Kaleido Output: Discord + Fortnite");
