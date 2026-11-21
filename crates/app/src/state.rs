@@ -34,6 +34,7 @@ pub enum Action {
     DeleteMany(Vec<PathBuf>),
     CopyOut(Vec<PathBuf>),
     /// Mark this moment in the recording and in instant replay.
+    #[allow(dead_code)]
     Bookmark,
     /// Go live, or end the stream. Nothing asks for it while the Stream page is hidden.
     #[allow(dead_code)]
