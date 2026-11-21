@@ -148,8 +148,8 @@ pub fn pick_media_files(start: Option<&Path>) -> Vec<PathBuf> {
         }
         let kinds = [
             windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
-                pszName: w!("Videos and Photos"),
-                pszSpec: w!("*.mp4;*.mov;*.mkv;*.avi;*.wmv;*.png;*.jpg;*.jpeg;*.bmp;*.gif"),
+                pszName: w!("Media (Video, Photo, Audio)"),
+                pszSpec: w!("*.mp4;*.mov;*.mkv;*.avi;*.wmv;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.wma"),
             },
             windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
                 pszName: w!("Videos"),
@@ -157,7 +157,11 @@ pub fn pick_media_files(start: Option<&Path>) -> Vec<PathBuf> {
             },
             windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
                 pszName: w!("Photos"),
-                pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif"),
+                pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp"),
+            },
+            windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC {
+                pszName: w!("Audio"),
+                pszSpec: w!("*.wav;*.mp3;*.m4a;*.aac;*.flac;*.ogg;*.wma"),
             },
         ];
         let _ = dialog.SetFileTypes(&kinds);

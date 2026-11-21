@@ -126,13 +126,22 @@ impl TimelineSpec {
 
 /// Mixes all audible clips in `timeline` into a 48 kHz stereo `f32` buffer.
 pub fn mix_timeline_audio(timeline: &TimelineSpec) -> Vec<[f32; 2]> {
+    let mut cache: HashMap<PathBuf, Vec<[f32; 2]>> = HashMap::new();
+    mix_timeline_audio_cached(timeline, &mut cache)
+}
+
+/// Mixes all audible clips in `timeline` into a 48 kHz stereo `f32` buffer,
+/// reusing previously decoded audio tracks in `cache` so repeated playback starts instantly.
+pub fn mix_timeline_audio_cached(
+    timeline: &TimelineSpec,
+    cache: &mut HashMap<PathBuf, Vec<[f32; 2]>>,
+) -> Vec<[f32; 2]> {
     let total_secs = timeline.duration();
     if total_secs <= 0.0 {
         return Vec::new();
     }
     let total_frames = ((total_secs as f64) * RATE as f64).ceil() as usize;
     let mut mix = vec![[0.0f32; 2]; total_frames];
-    let mut cache: HashMap<PathBuf, Vec<[f32; 2]>> = HashMap::new();
 
     let mut add_clip = |path: &Path, tl_start: f32, src_start: f32, dur: f32, vol: f32, fade_in: f32, fade_out: f32| {
         if vol <= 1e-4 || dur <= 0.0 {
@@ -207,8 +216,8 @@ pub fn render_frame_ex(
     }
     let mut undecodable = false;
 
-    // Active video/photo clip at timestamp `t`.
-    if let Some(clip) = timeline.video_clips.iter().find(|c| t >= c.timeline_start && t < c.timeline_start + c.duration) {
+    // Active video/photo clip at timestamp `t` (topmost/last clip wins if overlapping during drag).
+    if let Some(clip) = timeline.video_clips.iter().rfind(|c| t >= c.timeline_start && t < c.timeline_start + c.duration) {
         let local_t = (t - clip.timeline_start).max(0.0);
         let raw = if clip.is_photo {
             photos

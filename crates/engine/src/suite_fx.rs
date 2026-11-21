@@ -8,9 +8,10 @@ use windows::{
         Graphics::{
             Gdi::{
                 BITMAPINFO, BITMAPINFOHEADER, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC,
-                CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER, DT_LEFT,
-                DT_NOPREFIX, DT_RIGHT, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW, FF_DONTCARE, FW_BOLD,
-                FW_NORMAL, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+                CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DT_CENTER,
+                DT_EDITCONTROL, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_WORDBREAK, DeleteDC, DeleteObject, DrawTextW,
+                FF_DONTCARE, FW_BOLD, FW_NORMAL, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor,
+                TRANSPARENT,
             },
             Imaging::*,
         },
@@ -370,8 +371,8 @@ pub fn composite_text(rgba: &mut [u8], w: usize, h: usize, overlay: &TextOverlay
     }
     let scale = (h as f32 / 1080.0).max(0.2);
     let px_height = (overlay.font_size * scale).round().clamp(10.0, 400.0) as i32;
-    let box_w = ((w as f32 * 0.85) as i32).max(32);
-    let box_h = ((h as f32 * 0.6) as i32).max(px_height * 2);
+    let box_w = ((w as f32 * 0.72) as i32).max(32);
+    let box_h = ((h as f32 * 0.7) as i32).max(px_height * 2);
 
     let wide: Vec<u16> = overlay.text.encode_utf16().collect();
     let align = match overlay.align {
@@ -424,7 +425,7 @@ pub fn composite_text(rgba: &mut [u8], w: usize, h: usize, overlay: &TextOverlay
         SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
         let mut rect = RECT { left: 0, top: 0, right: box_w, bottom: box_h };
         let mut text_buf = wide;
-        let _ = DrawTextW(dc, &mut text_buf, &mut rect, align | DT_WORDBREAK | DT_NOPREFIX);
+        let _ = DrawTextW(dc, &mut text_buf, &mut rect, align | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
 
         let pixels = std::slice::from_raw_parts(bits as *const u8, (box_w * box_h * 4) as usize);
         // Find tight bounding box of non-black glyph pixels.

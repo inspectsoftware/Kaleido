@@ -359,18 +359,18 @@ impl App {
                     }
                 }
                 Action::PickExportFolder => {
-                    if let Some(folder) = win::pick_folder(&state.suite.export.folder) {
-                        state.suite.export.folder = folder;
+                    if let Some(folder) = win::pick_folder(&state.suite.project().export.folder) {
+                        state.suite.project_mut().export.folder = folder;
                     }
                 }
                 Action::StartSuiteExport => {
                     let src_size = state.suite.source_size();
-                    let config = state.suite.export.to_config(&state.codecs, src_size);
+                    let config = state.suite.project().export.to_config(&state.codecs, src_size);
                     let timeline = state.suite.to_timeline_spec();
                     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
                     self.suite.export_cancel = Some(cancel.clone());
                     state.suite.export_progress = Some(0.0);
-                    let _ = self.suite.tx.send(suite::SuiteAsk::Export { timeline, config, at_secs: state.suite.playhead, cancel });
+                    let _ = self.suite.tx.send(suite::SuiteAsk::Export { timeline, config, at_secs: state.suite.project().playhead, cancel });
                 }
                 Action::CancelSuiteExport => {
                     if let Some(flag) = &self.suite.export_cancel {
@@ -379,16 +379,16 @@ impl App {
                 }
                 Action::SuiteExportFrame => {
                     let src_size = state.suite.source_size();
-                    let (w, h) = state.suite.export.resolved_size(src_size);
-                    let stem = state.suite.export.name.trim();
-                    let stem = if stem.is_empty() { "Frame" } else { stem };
-                    let out = state.suite.export.folder.join(format!("{stem}_frame.png"));
+                    let (w, h) = state.suite.project().export.resolved_size(src_size);
+                    let stem = state.suite.project().export.name.trim().to_owned();
+                    let stem = if stem.is_empty() { "Frame".to_owned() } else { stem };
+                    let out = state.suite.project().export.folder.join(format!("{stem}_frame.png"));
                     let timeline = state.suite.to_timeline_spec();
-                    let _ = self.suite.tx.send(suite::SuiteAsk::ExportFrame { timeline, at_secs: state.suite.playhead, width: w, height: h, output: out, jpeg: false });
+                    let _ = self.suite.tx.send(suite::SuiteAsk::ExportFrame { timeline, at_secs: state.suite.project().playhead, width: w, height: h, output: out, jpeg: false });
                 }
                 Action::SuitePlayAudio => {
                     let timeline = state.suite.to_timeline_spec();
-                    let _ = self.suite.tx.send(suite::SuiteAsk::PlayAudio { timeline, start_secs: state.suite.playhead });
+                    let _ = self.suite.tx.send(suite::SuiteAsk::PlayAudio { timeline, start_secs: state.suite.project().playhead });
                 }
                 Action::SuiteStopAudio => {
                     let _ = self.suite.tx.send(suite::SuiteAsk::StopAudio);
@@ -1024,11 +1024,12 @@ mod shots {
         let a2 = state.suite.add_media(PathBuf::from("D:\\Videos\\Kaleido\\Cover.png"), Some(5.0), (1920, 1080), 0.0, false);
         state.suite.add_asset_to_timeline(a1, Some(0.0));
         state.suite.add_asset_to_timeline(a2, Some(12.0));
-        state.suite.playhead = 4.0;
+        state.suite.project_mut().playhead = 4.0;
         state.suite.add_text_clip();
-        state.suite.selected = Some(suite_state::Selection::Video(state.suite.video_clips[0].id));
+        let first_vid = state.suite.project().video_clips[0].id;
+        state.suite.project_mut().selected = Some(suite_state::Selection::Video(first_vid));
         state.suite.detach_audio();
-        state.suite.selected = Some(suite_state::Selection::Video(state.suite.video_clips[0].id));
+        state.suite.project_mut().selected = Some(suite_state::Selection::Video(first_vid));
 
         let mut step = 0;
         let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
