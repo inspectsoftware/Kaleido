@@ -197,8 +197,16 @@ impl App {
         }
         // The mode first: the engine takes a pick only while it shows listed programs.
         self.carry_out();
-        if let switcher::Choice::Show(pick) = picked.choice {
-            self.engine.send(Command::StageShow(pick));
+        match picked.choice {
+            switcher::Choice::Show(pick) => self.engine.send(Command::StageShow(pick)),
+            // The set becomes the programs it may show, and it follows the one in front.
+            switcher::Choice::Follow(programs) => {
+                self.state.words.insert("apps.stage", programs.join(", "));
+                self.state.changed = true;
+                self.carry_out();
+                self.engine.send(Command::StageShow(kaleido_engine::StagePick::Front));
+            }
+            switcher::Choice::Recorded => {}
         }
         let turned = match (was, wanted) {
             (now, wanted) if now == wanted => "",
@@ -913,6 +921,12 @@ mod shots {
         painter.paint_with(size(wide, visible), vec![eframe::egui::Event::PointerMoved(screen)], 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         let pair = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&pair, "switcher-pair.png");
+        // Two windows chosen to follow.
+        model.marked = None;
+        model.chosen = vec![2, 4];
+        let follow = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        save(&follow, "switcher-follow.png");
+        model.chosen.clear();
         // A display too small for every card: pages.
         model.marked = None;
         let narrow_wide = 1280.0 * 0.94 / 1.5;

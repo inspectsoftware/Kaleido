@@ -426,6 +426,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
                     Some(Choice::Show(StagePick::Front)) => "Follow me".to_owned(),
                     Some(Choice::Show(StagePick::One(StageSource::Program(name)))) => crate::switcher::named(name),
                     Some(Choice::Show(_)) => "Your pick".to_owned(),
+                    Some(Choice::Follow(_)) => "Following your windows".to_owned(),
                 };
                 label(*r, "Discord output", &shows);
             }
