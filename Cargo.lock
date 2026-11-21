@@ -1677,7 +1677,7 @@ dependencies = [
 
 [[package]]
 name = "kaleido"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "kaleido-engine"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "windows",
  "windows-core",

@@ -108,6 +108,7 @@ impl App {
         shared.switch.lock().unwrap().keys = state.switch_keys();
         *shared.switch_keys.lock().unwrap() = state.switch_text();
         *shared.stage_pairs.lock().unwrap() = state.pairs.clone();
+        *shared.folder.lock().unwrap() = state.folder.clone();
         let (wake, woken, wake_suite) = (ctx.clone(), ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -129,6 +130,9 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if self.shared.show.swap(false, Relaxed) {
+            if let Some(tab) = self.shared.open_tab.lock().unwrap().take() {
+                self.state.side = tab;
+            }
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -188,6 +192,7 @@ impl App {
             self.shared.switch.lock().unwrap().keys = state.switch_keys();
             *self.shared.switch_keys.lock().unwrap() = state.switch_text();
             *self.shared.stage_pairs.lock().unwrap() = state.pairs.clone();
+            *self.shared.folder.lock().unwrap() = state.folder.clone();
             *self.shared.alerts.lock().unwrap() = state.alerts();
             *self.shared.sounds.lock().unwrap() = state.sounds();
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
