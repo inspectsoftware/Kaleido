@@ -214,12 +214,14 @@ impl App {
         }
         let state = &mut self.state;
         state.follow(self.engine.snapshot());
-        if let Some(preview) = self.engine.preview().filter(|p| p.serial != self.shown) {
-            self.shown = preview.serial;
-            let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
-            match &mut state.preview {
-                Some(texture) => texture.set(image, TextureOptions::LINEAR),
-                None => state.preview = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+        if state.side == 0 {
+            if let Some(preview) = self.engine.preview().filter(|p| p.serial != self.shown) {
+                self.shown = preview.serial;
+                let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
+                match &mut state.preview {
+                    Some(texture) => texture.set(image, TextureOptions::LINEAR),
+                    None => state.preview = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
+                }
             }
         }
         // Displays get plugged in and files get deleted behind our back.
@@ -398,8 +400,16 @@ impl App {
         // While a new hotkey is being pressed, the old ones must not fire.
         self.shared.keys_paused.store(self.state.binding.is_some(), Relaxed);
 
-        // The preview changes 30 times a second.
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        // Match the configured capture frame rate on Studio; 60 Hz on Suite playback; 30 Hz elsewhere.
+        let wait = if self.state.side == 0 {
+            let fps = self.state.snap.fps.clamp(30, 240) as u64;
+            Duration::from_micros(1_000_000 / fps)
+        } else if self.state.side == 1 && self.state.suite.playing {
+            Duration::from_millis(16)
+        } else {
+            Duration::from_millis(33)
+        };
+        ui.ctx().request_repaint_after(wait);
     }
 
     /// Ends the background thread, so that ours is the last hold on the engine:

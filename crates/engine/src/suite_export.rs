@@ -187,10 +187,25 @@ pub fn render_frame(
     viewers: &mut HashMap<PathBuf, Option<Viewer>>,
     photos: &mut HashMap<PathBuf, Option<(usize, usize, Vec<u8>)>>,
 ) -> Vec<u8> {
+    render_frame_ex(timeline, t, width, height, true, viewers, photos).0
+}
+
+/// Same as `render_frame`, with `exact` scrub mode and a flag reporting whether
+/// the active video clip could not be decoded by Windows (e.g. missing HEVC/AV1 codec).
+pub fn render_frame_ex(
+    timeline: &TimelineSpec,
+    t: f32,
+    width: usize,
+    height: usize,
+    exact: bool,
+    viewers: &mut HashMap<PathBuf, Option<Viewer>>,
+    photos: &mut HashMap<PathBuf, Option<(usize, usize, Vec<u8>)>>,
+) -> (Vec<u8>, bool) {
     let mut canvas = vec![0u8; width * height * 4];
     for p in canvas.chunks_exact_mut(4) {
         p[3] = 255;
     }
+    let mut undecodable = false;
 
     // Active video/photo clip at timestamp `t`.
     if let Some(clip) = timeline.video_clips.iter().find(|c| t >= c.timeline_start && t < c.timeline_start + c.duration) {
@@ -203,9 +218,12 @@ pub fn render_frame(
                 .map(|(pw, ph, data)| fit_rgba(data, *pw, *ph, width, height))
         } else {
             let viewer = viewers.entry(clip.path.clone()).or_insert_with(|| Viewer::open_within(&clip.path, (width as u32, height as u32)));
+            if viewer.is_none() {
+                undecodable = true;
+            }
             viewer
                 .as_mut()
-                .and_then(|v| v.frame(Duration::from_secs_f32((clip.source_start + local_t).max(0.0))))
+                .and_then(|v| v.frame_mode(Duration::from_secs_f32((clip.source_start + local_t).max(0.0)), exact))
                 .map(|(vw, vh, data)| fit_rgba(&data, vw, vh, width, height))
         };
         if let Some(mut frame) = raw {
@@ -220,7 +238,7 @@ pub fn render_frame(
             composite_text(&mut canvas, width, height, &tc.overlay);
         }
     }
-    canvas
+    (canvas, undecodable)
 }
 
 /// Exports a single composited frame at `at_secs` to PNG or JPG.

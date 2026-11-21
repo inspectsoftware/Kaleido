@@ -12,7 +12,7 @@ use crate::{
 use eframe::egui::*;
 use kaleido_engine::{
     Codec, RateControl,
-    suite_export::{ExportConfig, TimelineSpec, export_still_frame, export_timeline, mix_timeline_audio, render_frame},
+    suite_export::{ExportConfig, TimelineSpec, export_still_frame, export_timeline, mix_timeline_audio, render_frame_ex},
     suite_fx::{ColorGrade, Effects, TextAlign, load_photo},
     suite_play::AudioPlayer,
 };
@@ -30,7 +30,7 @@ type Picture = (usize, usize, Vec<u8>);
 
 pub enum SuiteAsk {
     LoadAsset(PathBuf),
-    RenderPreview { t: f32, timeline: TimelineSpec },
+    RenderPreview { t: f32, exact: bool, timeline: TimelineSpec },
     PlayAudio { timeline: TimelineSpec, start_secs: f32 },
     StopAudio,
     Export { timeline: TimelineSpec, config: ExportConfig, at_secs: f32, cancel: Arc<AtomicBool> },
@@ -39,7 +39,7 @@ pub enum SuiteAsk {
 
 pub enum SuiteFound {
     AssetLoaded { path: PathBuf, duration: Option<f32>, size: (u32, u32), fps: f32, has_audio: bool, thumb: Option<Picture> },
-    Preview { picture: Picture },
+    Preview { picture: Picture, undecodable: bool },
     ExportProgress(f32),
     ExportDone(Result<PathBuf, String>),
 }
@@ -106,10 +106,10 @@ pub fn worker(wake: impl Fn() + Send + Sync + 'static) -> SuiteWorker {
                         let _ = tx_out.send(SuiteFound::AssetLoaded { path, duration, size, fps, has_audio, thumb });
                         wake();
                     }
-                    SuiteAsk::RenderPreview { t, timeline } => {
-                        let (pw, ph) = (854, 480);
-                        let rgba = render_frame(&timeline, t, pw, ph, &mut viewers, &mut photos);
-                        let _ = tx_out.send(SuiteFound::Preview { picture: (pw, ph, rgba) });
+                    SuiteAsk::RenderPreview { t, exact, timeline } => {
+                        let (pw, ph) = if exact { (854, 480) } else { (640, 360) };
+                        let (rgba, undecodable) = render_frame_ex(&timeline, t, pw, ph, exact, &mut viewers, &mut photos);
+                        let _ = tx_out.send(SuiteFound::Preview { picture: (pw, ph, rgba), undecodable });
                         wake();
                     }
                     SuiteAsk::PlayAudio { timeline, start_secs } => {
@@ -185,7 +185,8 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
                     }
                 }
             }
-            SuiteFound::Preview { picture } => {
+            SuiteFound::Preview { picture, undecodable } => {
+                s.suite.preview_undecodable = undecodable;
                 let image = ColorImage::from_rgba_unmultiplied([picture.0, picture.1], &picture.2);
                 match &mut s.suite.preview {
                     Some(tex) => tex.set(image, TextureOptions::LINEAR),
@@ -238,6 +239,7 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
         s.suite.preview_dirty = false;
         let _ = worker.tx.send(SuiteAsk::RenderPreview {
             t: s.suite.playhead,
+            exact: s.suite.preview_exact,
             timeline: s.suite.to_timeline_spec(),
         });
     }
@@ -265,6 +267,12 @@ pub fn show(ui: &mut Ui, area: Rect, s: &mut State) {
         if ui.input(|i| i.key_pressed(Key::ArrowRight)) {
             s.suite.playhead = (s.suite.playhead + 1.0 / 30.0).min(s.suite.duration().max(0.0));
             s.suite.mark_dirty();
+        }
+        if ui.input(|i| i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+            s.suite.zoom = (s.suite.zoom * 1.2).clamp(20.0, 240.0);
+        }
+        if ui.input(|i| i.key_pressed(Key::Minus)) {
+            s.suite.zoom = (s.suite.zoom / 1.2).clamp(20.0, 240.0);
         }
     }
 
@@ -419,6 +427,10 @@ fn preview_panel(ui: &mut Ui, r: Rect, s: &mut State) {
 
     if s.suite.video_clips.is_empty() && s.suite.text_clips.is_empty() {
         p.text(view.center(), Align2::CENTER_CENTER, "Drag media onto the timeline to begin editing", f(13.5), FAINT);
+    } else if s.suite.preview_undecodable {
+        let why = "Windows has no decoder for this video's codec (e.g. HEVC/AV1 without Windows Video Extensions), so preview is unavailable. You can still trim, cut, and arrange clips.";
+        let text = p.layout(why.to_owned(), f(13.0), DIM, (view.width() * 0.7).min(460.0));
+        p.galley(view.center() - text.size() / 2.0, text, DIM);
     } else if let Some(tex) = &s.suite.preview {
         let shown = picture(ui, view.shrink(2.0), tex);
         // Allow dragging selected text overlay directly inside the preview.
@@ -520,7 +532,7 @@ fn video_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
         s.suite.inspector_tab = if pick == 1 { InspectorTab::Effects } else { InspectorTab::Color };
     }
 
-    let body = Rect::from_min_max(pos2(inner.left(), tab_r.bottom() + 8.0), inner.max);
+    let body = Rect::from_min_max(pos2(inner.left(), tab_r.bottom() + 8.0), pos2(inner.right() - 6.0, inner.bottom()));
     let mut dirty = false;
     let mut want_detach = false;
 
@@ -528,6 +540,7 @@ fn video_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
     let mut child = ui.new_child(UiBuilder::new().max_rect(body));
     child.spacing_mut().item_spacing.y = 4.0;
     ScrollArea::vertical().id_salt("suite-insp-scroll").auto_shrink(false).show(&mut child, |ui| {
+        ui.set_max_width((body.width() - 12.0).max(120.0));
         if s.suite.inspector_tab == InspectorTab::Effects {
             dirty |= toggle_row(ui, "fx-gray", "Grayscale (B&W)", &mut clip.effects.grayscale);
             dirty |= toggle_row(ui, "fx-sepia", "Sepia", &mut clip.effects.sepia);
@@ -709,11 +722,19 @@ fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
         s.suite.delete_selected();
     }
 
-    // Zoom slider on right.
+    // Zoom slider on right (+ Ctrl+Scroll / +/- keyboard zoom).
     let zoom_r = row.right(120.0);
     ui.painter().text(row.right(38.0).right_center(), Align2::RIGHT_CENTER, "Zoom", f(12.0), DIM);
-    if let Some(z) = slider(ui, zoom_r, "tl-zoom", s.suite.zoom, 20.0, 180.0) {
+    if let Some(z) = slider(ui, zoom_r, "tl-zoom", s.suite.zoom, 20.0, 240.0) {
         s.suite.zoom = z;
+    }
+
+    // Ctrl + Scroll wheel over the timeline zooms smoothly.
+    if ui.rect_contains_pointer(r) {
+        let zoom_delta = ui.input(|i| i.zoom_delta());
+        if (zoom_delta - 1.0).abs() > 1e-3 {
+            s.suite.zoom = (s.suite.zoom * zoom_delta).clamp(20.0, 240.0);
+        }
     }
 
     // Track headers (left column) + scrollable timeline canvas.
@@ -747,17 +768,6 @@ fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
         let ruler = Rect::from_min_size(canvas.min, vec2(canvas.width(), ruler_h));
         p.rect_filled(ruler, 0.0, INSET);
         let ruler_resp = ui.interact(ruler, ui.scope_id().with("tl-ruler"), Sense::click_and_drag());
-        if let Some(pos) = ruler_resp.interact_pointer_pos() {
-            let nt = ((pos.x - canvas.left()) / zoom).max(0.0);
-            if (nt - s.suite.playhead).abs() > 1e-3 {
-                s.suite.playhead = nt;
-                if s.suite.playing {
-                    s.suite.playing = false;
-                    s.actions.push(Action::SuiteStopAudio);
-                }
-                s.suite.mark_dirty();
-            }
-        }
         let step_secs = if zoom >= 100.0 { 1.0 } else if zoom >= 45.0 { 2.0 } else { 5.0 };
         let mut sec = 0.0f32;
         while sec <= total_secs {
@@ -781,10 +791,39 @@ fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
         // Draw A1 Detached Audio clips.
         draw_audio_track(ui, canvas.left(), lane_y(2), track_h, zoom, &mut s.suite);
 
-        // Playhead line.
+        // Playhead line + directly draggable red pill handle (registered after tracks so it's easy to grab).
+        let px = canvas.left() + s.suite.playhead * zoom;
+        let head_hit = Rect::from_min_max(pos2(px - 8.0, ruler.top()), pos2(px + 8.0, canvas.bottom()));
+        let head_resp = ui.interact(head_hit, ui.scope_id().with("tl-playhead"), Sense::click_and_drag());
+        if head_resp.hovered() || head_resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        let scrubbing_now = ruler_resp.dragged() || head_resp.dragged();
+        let clicked_now = ruler_resp.clicked() || head_resp.clicked();
+        if let Some(pos) = ruler_resp.interact_pointer_pos().or_else(|| head_resp.interact_pointer_pos()) {
+            let nt = ((pos.x - canvas.left()) / zoom).max(0.0);
+            if (nt - s.suite.playhead).abs() > 1e-3 {
+                s.suite.playhead = nt;
+                if s.suite.playing {
+                    s.suite.playing = false;
+                    s.actions.push(Action::SuiteStopAudio);
+                }
+                if scrubbing_now {
+                    s.suite.mark_scrub_dirty();
+                } else if clicked_now {
+                    s.suite.mark_dirty();
+                }
+            }
+        }
+        // When the user finishes dragging the playhead, snap to an exact full-res frame.
+        if s.suite.scrubbing && !scrubbing_now {
+            s.suite.mark_dirty();
+        }
+        s.suite.scrubbing = scrubbing_now;
+
         let px = canvas.left() + s.suite.playhead * zoom;
         p.vline(px, canvas.top()..=canvas.bottom(), Stroke::new(1.5, ACCENT));
-        p.circle_filled(pos2(px, ruler.bottom() - 2.0), 4.5, ACCENT);
+        p.rect_filled(Rect::from_center_size(pos2(px, ruler.bottom() - 3.0), vec2(10.0, 12.0)), 3.0, ACCENT);
         canvas
     });
 
@@ -818,14 +857,25 @@ fn draw_video_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &m
         ui.painter().rect_filled(rect, 4.0, fill);
         ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
 
-        // Edge trim handles + body drag.
-        let left_h = Rect::from_min_size(rect.min, vec2(8.0, rect.height()));
-        let right_h = Rect::from_min_size(pos2(rect.right() - 8.0, rect.top()), vec2(8.0, rect.height()));
-        let rl = ui.interact(left_h, ui.scope_id().with(("v-l", clip.id)), Sense::drag());
-        let rr = ui.interact(right_h, ui.scope_id().with(("v-r", clip.id)), Sense::drag());
-        let rb = ui.interact(rect, ui.scope_id().with(("v-b", clip.id)), Sense::click_and_drag());
+        // Non-overlapping body + left/right edge trim handles (handles registered last so they win edge drags).
+        let hw = (rect.width() * 0.25).min(10.0).max(4.0);
+        let body_r = Rect::from_min_max(pos2(rect.left() + hw, rect.top()), pos2(rect.right() - hw, rect.bottom()));
+        let left_h = Rect::from_min_size(rect.min, vec2(hw, rect.height()));
+        let right_h = Rect::from_min_size(pos2(rect.right() - hw, rect.top()), vec2(hw, rect.height()));
+        let rb = ui.interact(body_r, ui.scope_id().with(("v-b", clip.id)), Sense::click_and_drag());
+        let rl = ui.interact(left_h, ui.scope_id().with(("v-l", clip.id)), Sense::click_and_drag());
+        let rr = ui.interact(right_h, ui.scope_id().with(("v-r", clip.id)), Sense::click_and_drag());
 
-        if rb.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
+        if rl.hovered() || rl.dragged() || rr.hovered() || rr.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if selected || rb.hovered() || rl.hovered() || rr.hovered() {
+            let grip = Stroke::new(2.0, if selected { ACCENT } else { DIM });
+            ui.painter().vline(rect.left() + 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
+            ui.painter().vline(rect.right() - 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
+        }
+
+        if rb.clicked() || rl.clicked() || rr.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
             suite.selected = Some(Selection::Video(clip.id));
         }
         if rl.dragged() {
@@ -869,13 +919,24 @@ fn draw_audio_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &m
         ui.painter().rect_filled(rect, 4.0, fill);
         ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
 
-        let left_h = Rect::from_min_size(rect.min, vec2(8.0, rect.height()));
-        let right_h = Rect::from_min_size(pos2(rect.right() - 8.0, rect.top()), vec2(8.0, rect.height()));
-        let rl = ui.interact(left_h, ui.scope_id().with(("a-l", clip.id)), Sense::drag());
-        let rr = ui.interact(right_h, ui.scope_id().with(("a-r", clip.id)), Sense::drag());
-        let rb = ui.interact(rect, ui.scope_id().with(("a-b", clip.id)), Sense::click_and_drag());
+        let hw = (rect.width() * 0.25).min(10.0).max(4.0);
+        let body_r = Rect::from_min_max(pos2(rect.left() + hw, rect.top()), pos2(rect.right() - hw, rect.bottom()));
+        let left_h = Rect::from_min_size(rect.min, vec2(hw, rect.height()));
+        let right_h = Rect::from_min_size(pos2(rect.right() - hw, rect.top()), vec2(hw, rect.height()));
+        let rb = ui.interact(body_r, ui.scope_id().with(("a-b", clip.id)), Sense::click_and_drag());
+        let rl = ui.interact(left_h, ui.scope_id().with(("a-l", clip.id)), Sense::click_and_drag());
+        let rr = ui.interact(right_h, ui.scope_id().with(("a-r", clip.id)), Sense::click_and_drag());
 
-        if rb.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
+        if rl.hovered() || rl.dragged() || rr.hovered() || rr.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if selected || rb.hovered() || rl.hovered() || rr.hovered() {
+            let grip = Stroke::new(2.0, if selected { ACCENT } else { DIM });
+            ui.painter().vline(rect.left() + 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
+            ui.painter().vline(rect.right() - 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
+        }
+
+        if rb.clicked() || rl.clicked() || rr.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
             suite.selected = Some(Selection::Audio(clip.id));
         }
         if rl.dragged() {
@@ -912,13 +973,24 @@ fn draw_text_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &mu
         ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(88, 56, 46));
         ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
 
-        let left_h = Rect::from_min_size(rect.min, vec2(8.0, rect.height()));
-        let right_h = Rect::from_min_size(pos2(rect.right() - 8.0, rect.top()), vec2(8.0, rect.height()));
-        let rl = ui.interact(left_h, ui.scope_id().with(("t-l", clip.id)), Sense::drag());
-        let rr = ui.interact(right_h, ui.scope_id().with(("t-r", clip.id)), Sense::drag());
-        let rb = ui.interact(rect, ui.scope_id().with(("t-b", clip.id)), Sense::click_and_drag());
+        let hw = (rect.width() * 0.25).min(10.0).max(4.0);
+        let body_r = Rect::from_min_max(pos2(rect.left() + hw, rect.top()), pos2(rect.right() - hw, rect.bottom()));
+        let left_h = Rect::from_min_size(rect.min, vec2(hw, rect.height()));
+        let right_h = Rect::from_min_size(pos2(rect.right() - hw, rect.top()), vec2(hw, rect.height()));
+        let rb = ui.interact(body_r, ui.scope_id().with(("t-b", clip.id)), Sense::click_and_drag());
+        let rl = ui.interact(left_h, ui.scope_id().with(("t-l", clip.id)), Sense::click_and_drag());
+        let rr = ui.interact(right_h, ui.scope_id().with(("t-r", clip.id)), Sense::click_and_drag());
 
-        if rb.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
+        if rl.hovered() || rl.dragged() || rr.hovered() || rr.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+        if selected || rb.hovered() || rl.hovered() || rr.hovered() {
+            let grip = Stroke::new(2.0, if selected { ACCENT } else { DIM });
+            ui.painter().vline(rect.left() + 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
+            ui.painter().vline(rect.right() - 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
+        }
+
+        if rb.clicked() || rl.clicked() || rr.clicked() || rl.drag_started() || rr.drag_started() || rb.drag_started() {
             suite.selected = Some(Selection::Text(clip.id));
         }
         if rl.dragged() {

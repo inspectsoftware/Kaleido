@@ -97,13 +97,21 @@ impl Viewer {
     /// back, or far ahead, costs a jump to a keyframe and decoding on from there,
     /// which is up to two seconds of pictures.
     pub fn frame(&mut self, at: Duration) -> Option<(usize, usize, Vec<u8>)> {
+        self.frame_mode(at, true)
+    }
+
+    /// Fast scrub variant: when `exact` is false and a seek is required, returns
+    /// the first decoded frame right after the keyframe seek instead of decoding
+    /// up to 2 seconds of intermediate frames on the CPU.
+    pub fn frame_mode(&mut self, at: Duration, exact: bool) -> Option<(usize, usize, Vec<u8>)> {
         let (target, video) = (ticks(at), MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32);
         unsafe {
-            let near = self.last.as_ref().is_some_and(|(_, from, to)| target >= *from && target < to + 2 * SECOND);
+            let near = self.last.as_ref().is_some_and(|(_, from, to)| target >= *from && target < to + if exact { 2 * SECOND } else { SECOND / 2 });
             // A moment at or past the end has no picture of its own: the second
             // try starts two seconds earlier, and the last picture stands.
             for back in [0, 2 * SECOND] {
-                if !near || back > 0 {
+                let did_seek = !near || back > 0;
+                if did_seek {
                     seek(&self.reader, (target - back).max(0)).ok()?;
                     self.last = None;
                 }
@@ -116,6 +124,10 @@ impl Viewer {
                     if let Some(sample) = sample {
                         let length = sample.GetSampleDuration().unwrap_or(0).max(1);
                         self.last = Some((sample, time, time + length));
+                        // During live scrubbing, return the first frame after a seek immediately.
+                        if !exact && did_seek {
+                            break;
+                        }
                     } else if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                         break;
                     }

@@ -291,6 +291,9 @@ pub struct SuiteState {
     /// Current rendered preview frame texture + generation counter to trigger re-render.
     pub preview: Option<TextureHandle>,
     pub preview_dirty: bool,
+    pub preview_exact: bool,
+    pub preview_undecodable: bool,
+    pub scrubbing: bool,
     pub preview_revision: u64,
 }
 
@@ -316,6 +319,9 @@ impl SuiteState {
             export_progress: None,
             preview: None,
             preview_dirty: true,
+            preview_exact: true,
+            preview_undecodable: false,
+            scrubbing: false,
             preview_revision: 0,
         }
     }
@@ -328,6 +334,13 @@ impl SuiteState {
 
     pub fn mark_dirty(&mut self) {
         self.preview_dirty = true;
+        self.preview_exact = true;
+        self.preview_revision = self.preview_revision.wrapping_add(1);
+    }
+
+    pub fn mark_scrub_dirty(&mut self) {
+        self.preview_dirty = true;
+        self.preview_exact = false;
         self.preview_revision = self.preview_revision.wrapping_add(1);
     }
 
