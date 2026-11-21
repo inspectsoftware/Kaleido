@@ -13,7 +13,7 @@
 use crate::{
     kit, library,
     settings::{self, Ctl},
-    state::{Action, EXTRAS, FileKind, PROGRAM_TRACKS, State},
+    state::{Action, EXTRAS, Extra, FileKind, PROGRAM_TRACKS, RECORD, REPLAY, State},
     studio,
 };
 use eframe::egui::{
@@ -21,7 +21,7 @@ use eframe::egui::{
     text::LayoutJob,
     *,
 };
-use kaleido_engine::{Heard, MICROPHONE, SYSTEM, Target};
+use kaleido_engine::{Heard, MICROPHONE, SYSTEM, Source, Target};
 use std::{hash::Hash, sync::Arc, time::SystemTime};
 
 // ---------------------------------------------------------------- the look
@@ -63,6 +63,8 @@ pub(crate) mod ico {
     pub const SETTINGS: &str = "\u{E713}";
     pub const POWER: &str = "\u{E7E8}";
     pub const STOP: &str = "\u{E71A}";
+    pub const LEFT: &str = "\u{E76B}";
+    pub const RIGHT: &str = "\u{E76C}";
     pub const VIDEO: &str = "\u{E714}";
     pub const CAMERA: &str = "\u{E722}";
     pub const MIC: &str = "\u{E720}";
@@ -498,6 +500,10 @@ pub(crate) fn avatar(p: &Painter, r: Rect, name: &str) {
             p.circle_filled(c, s * 0.48, al(LIT, 0.12));
             glyph(p, c, Align2::CENTER_CENTER, ico::MIC, s * 0.5, LIT);
         }
+        "what discord sees" => {
+            p.circle_filled(c, s * 0.48, al(LIT, 0.12));
+            glyph(p, c, Align2::CENTER_CENTER, ico::SHARE, s * 0.48, LIT);
+        }
         "free" => {
             p.circle_stroke(c, s * 0.46, Stroke::new(1.0, FNT));
             glyph(p, c, Align2::CENTER_CENTER, ico::ADD, s * 0.38, FNT);
@@ -640,12 +646,30 @@ pub enum T {
     Library,
 }
 
-/// The tiles in order: the picture first and largest, the controls beside it,
-/// the clips right under them. Where files go and how Kaleido itself behaves
-/// are settings, under Every option, not tiles (the owner, 2026-11-21). In six
-/// columns they fill the wall with no hole: the picture 4 by 3, then 2 + 1 + 1
-/// + 2 beside it, then 4 + 2, then 2 by 2, 2, 2, 1, 1, 2.
-const ORDER: [T; 13] = [T::Preview, T::Replay, T::Record, T::Shot, T::Mic, T::Library, T::Discord, T::Audio, T::Video, T::Keys, T::Health, T::Sources, T::Alerts];
+thread_local! {
+    /// The mode the wall is drawing: 0 instant replay, 1 recording, 2 the output for Discord.
+    static MODE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn mode() -> usize {
+    MODE.get()
+}
+
+/// A setting's key in the mode on show: instant replay's, or recording's own.
+fn k(replay: &'static str, record: &'static str) -> &'static str {
+    if mode() == 1 { record } else { replay }
+}
+
+/// The tiles of each mode's wall, in order, with their size in cells. In six
+/// columns each fills its wall with no hole: the picture 4 by 3 and three
+/// tiles beside it; then 4 + 1 + 1; then 2 by 2, 2, 2, and 4 under those.
+fn order(mode: usize) -> &'static [(T, usize, usize)] {
+    match mode {
+        0 => &[(T::Preview, 4, 3), (T::Replay, 2, 1), (T::Video, 2, 1), (T::Sources, 2, 1), (T::Library, 4, 1), (T::Health, 1, 1), (T::Shot, 1, 1), (T::Audio, 2, 2), (T::Mic, 2, 1), (T::Keys, 2, 1), (T::Alerts, 4, 1)],
+        1 => &[(T::Preview, 4, 3), (T::Record, 2, 1), (T::Video, 2, 1), (T::Sources, 2, 1), (T::Library, 4, 1), (T::Health, 1, 1), (T::Shot, 1, 1), (T::Audio, 2, 2), (T::Mic, 2, 1), (T::Keys, 2, 1), (T::Alerts, 4, 1)],
+        _ => &[(T::Preview, 4, 3), (T::Discord, 2, 1), (T::Keys, 2, 1), (T::Alerts, 2, 1)],
+    }
+}
 
 /// How many columns the wall has at this width.
 fn columns(width: f32) -> usize {
@@ -653,33 +677,27 @@ fn columns(width: f32) -> usize {
 }
 
 /// A tile's width and height in cells, closed and open.
-fn span(t: T, open: Option<T>, cols: usize) -> (usize, usize) {
+fn span(t: T, open: Option<T>, cols: usize, mode: usize) -> (usize, usize) {
     let (w, h) = if open == Some(t) {
-        match contents(t).len() {
-            2 => (4, 2),
+        match (t, contents(t, mode).len()) {
+            (T::Sources, _) | (_, 2) => (4, 2),
             _ => (2, 2),
         }
     } else {
-        match t {
-            // The picture is the largest thing on the wall: about 16:9 in either width.
-            T::Preview if cols >= 6 => (4, 3),
-            T::Preview => (3, 3),
-            T::Audio => (2, 2),
-            T::Replay | T::Mic | T::Video | T::Discord | T::Keys | T::Alerts => (2, 1),
-            T::Library => (4, 1),
-            _ => (1, 1),
-        }
+        let (_, w, h) = order(mode).iter().find(|(of, ..)| *of == t).copied().unwrap_or((t, 1, 1));
+        // In four columns the picture keeps its shape.
+        if t == T::Preview && cols < 6 { (3, 3) } else { (w, h) }
     };
     (w.min(cols), h)
 }
 
 /// Each tile's cell, in order: the first place it fits, row by row. A tile that
 /// opens takes more cells, and those after it flow round it.
-fn pack(open: Option<T>, cols: usize) -> Vec<(T, usize, usize, usize, usize)> {
+fn pack(open: Option<T>, cols: usize, mode: usize) -> Vec<(T, usize, usize, usize, usize)> {
     let mut taken: Vec<Vec<bool>> = Vec::new();
     let mut out = Vec::new();
-    for t in ORDER {
-        let (w, h) = span(t, open, cols);
+    for &(t, ..) in order(mode) {
+        let (w, h) = span(t, open, cols, mode);
         'find: for row in 0.. {
             for col in 0..=cols - w {
                 while taken.len() < row + h {
@@ -698,34 +716,49 @@ fn pack(open: Option<T>, cols: usize) -> Vec<(T, usize, usize, usize, usize)> {
     out
 }
 
+/// The size a mode's wall is laid out for, in points: the window scales it to fit.
+pub fn design(mode: usize) -> Vec2 {
+    let rows = pack(None, 6, mode).iter().map(|(_, _, row, _, h)| row + h).max().unwrap_or(1);
+    vec2(1600.0, HEAD + rows as f32 * (ROW + GAP) - GAP + 32.0)
+}
+
 /// What a tile shows when open: columns side by side, each a list of a page's
-/// groups. Empty for a tile that does not open.
-fn contents(t: T) -> &'static [&'static [(&'static str, &'static [&'static str])]] {
-    match t {
-        T::Replay => &[&[("Replay", &["", "When a clip is saved"])]],
-        T::Shot => &[&[("Output", &[""])]],
-        T::Audio => &[&[("Audio", &[""])], &[("Audio", &["Microphone", "Microphone tone"])]],
-        T::Mic => &[&[("Audio", &["Microphone"])], &[("Audio", &["Microphone tone"])]],
-        T::Video => &[&[("Video", &[""])], &[("Video", &["Recording by itself"])]],
-        T::Sources => &[&[("Video", &[settings::ALSO])]],
-        T::Discord => &[&[("Discord", &[""])], &[("Hotkeys", &["What Discord sees", "Output window"])]],
-        T::Keys => &[&[("Hotkeys", &[""])], &[("Hotkeys", &["What Discord sees"])]],
-        T::Alerts => &[&[("Alerts", &["", "How they show"])], &[("Alerts", &["Sounds"])]],
-        T::Preview | T::Record | T::Health | T::Library => &[],
+/// groups. Empty for a tile that does not open. The sources have an editor of
+/// their own (`sources_editor`), which the one empty column stands for.
+fn contents(t: T, mode: usize) -> &'static [&'static [(&'static str, &'static [&'static str])]] {
+    match (t, mode) {
+        (T::Replay, _) => &[&[("Instant replay", &["", "When a clip is saved"])]],
+        (T::Record, _) => &[&[("Recording", &["", "Recording by itself"])]],
+        (T::Shot, _) => &[&[("Files", &[""])]],
+        (T::Audio, 1) => &[&[("Recording", &["Sound"])], &[("Sound", &["Programs"])]],
+        (T::Audio, _) => &[&[("Instant replay", &["Sound"])], &[("Sound", &["Programs"])]],
+        (T::Mic, _) => &[&[("Sound", &["Microphone"])], &[("Sound", &["Microphone tone"])]],
+        (T::Video, 1) => &[&[("Recording", &["Picture"])], &[("Capture", &[""])]],
+        (T::Video, _) => &[&[("Instant replay", &["Picture"])], &[("Capture", &[""])]],
+        (T::Sources, _) => &[&[]],
+        (T::Discord, _) => &[&[("Output", &[""])], &[("Output", &["Switching", "Programs on keys"])]],
+        (T::Keys, 2) => &[&[("Output", &["Switching"])], &[("Output", &["Programs on keys"])]],
+        (T::Keys, _) => &[&[("Hotkeys", &[""])], &[("Sound", &["Microphone"])]],
+        (T::Alerts, _) => &[&[("Alerts", &["", "How they show"])], &[("Alerts", &["Sounds"])]],
+        (T::Preview | T::Health | T::Library, _) => &[],
     }
 }
 
 fn title(t: T) -> (&'static str, &'static str) {
+    let m = mode();
     match t {
         T::Preview => (ico::MONITOR, "Preview"),
         T::Replay => (ico::REPLAY, "Instant replay"),
         T::Record => (ico::VIDEO, "Record"),
         T::Shot => (ico::CAMERA, "Screenshot"),
-        T::Audio => (ico::VOLUME, "Audio · tracks"),
+        T::Audio if m == 1 => (ico::VOLUME, "Sound · recording"),
+        T::Audio => (ico::VOLUME, "Sound · instant replay"),
         T::Mic => (ico::MIC, "Microphone"),
-        T::Video => (ico::VIDEO, "Video"),
+        T::Video if m == 1 => (ico::VIDEO, "Picture · recording"),
+        T::Video => (ico::VIDEO, "Picture · instant replay"),
         T::Health => (ico::PULSE, "Performance"),
-        T::Sources => (ico::LAYERS, "Sources"),
+        T::Sources if m == 1 => (ico::LAYERS, "Sources · recording"),
+        T::Sources => (ico::LAYERS, "Sources · instant replay"),
         T::Discord => (ico::SHARE, "Discord output"),
         T::Keys => (ico::KEYBOARD, "Hotkeys"),
         T::Alerts => (ico::BELL, "Alerts · seen only in the video"),
@@ -735,6 +768,7 @@ fn title(t: T) -> (&'static str, &'static str) {
 
 /// The whole main window under the title bar.
 pub fn show(ui: &mut Ui, s: &mut State) {
+    MODE.set(s.mode.min(2));
     let full = ui.max_rect();
     vquad(ui.painter(), full, BG_TOP, BG);
     glow(ui.painter(), Rect::from_center_size(pos2(full.center().x, full.top() - 200.0), vec2(1200.0, 200.0)), 100.0, al(LIT, 0.03), 200);
@@ -759,107 +793,95 @@ pub fn show(ui: &mut Ui, s: &mut State) {
 pub fn preview_rect(full: Rect) -> Rect {
     let cols = columns(full.width());
     let cw = (full.width() - 2.0 * M - (cols as f32 - 1.0) * GAP) / cols as f32;
-    let (w, h) = span(T::Preview, None, cols);
+    let (w, h) = span(T::Preview, None, cols, 0);
     Rect::from_min_size(pos2(full.left() + M, full.top() + HEAD), vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP))
 }
 
+/// The header: the name; the three modes, each with how it is doing; the
+/// library and every setting at the right.
 fn header(ui: &Ui, r: Rect, s: &mut State) {
     let y = r.center().y;
     logo(ui, pos2(r.left() + 36.0, y), 30.0);
     put(ui.painter(), pos2(r.left() + 62.0, y), Align2::LEFT_CENTER, galley(ui.painter(), "KALEIDO", bold(16.0), TXT, 3.2, VariationCoords::default()));
+    let p = ui.painter().clone();
 
-    // Right: the window's three views, and the overlay's key when there is room.
-    let views = ["Glance", "Library", "Every option"];
-    let seg_w = 320.0;
-    let views_r = Rect::from_min_size(pos2(r.right() - M - seg_w, y - 16.0), vec2(seg_w, 32.0));
-    if let Some(i) = seg(ui, views_r, &views, s.side.min(2), "views") {
-        s.side = i;
-    }
-    let mut right = views_r.left() - 18.0;
-
-    // The live status, one pill each: what is running now, and a click turns it on or off.
     let rec = s.snap.recording.map_or(0, |d| d.as_secs() as u32);
-    let mut pills: Vec<(Color32, &str, &str, String, u8)> = Vec::new();
-    pills.push(match (s.snap.recording, s.countdown) {
-        (Some(_), _) if s.snap.paused => (DIM, ico::PAUSE, "Paused", kit::mmss(rec), 0),
-        (Some(_), _) => (RED, "dot", "Rec", kit::mmss(rec), 0),
-        (None, Some(at)) => (RED, "ring", "Rec", format!("in {}", (at - s.t).ceil().max(1.0) as u32), 0),
-        (None, None) => (FNT, "ring", "Rec", "Start".into(), 0),
-    });
-    if let Some(time) = s.snap.streaming {
-        pills.push((if s.snap.stream_live { RED } else { DIM }, "dot", "Live", kit::mmss(time.as_secs() as u32), 4));
-    }
-    pills.push(match s.snap.replay {
-        Some(_) => (LIT, ico::REPLAY, "Replay", kit::mmss(s.kept() as u32), 1),
-        None if on(s, "replay.on") => (DIM, ico::REPLAY, "Replay", "Starting".into(), 1),
-        None => (FNT, ico::REPLAY, "Replay", "Off".into(), 1),
-    });
-    pills.push(if on(s, "stage.on") { (LIT, ico::SHARE, "Discord", if s.get("stage.show") == 1 { "Programs".into() } else { "Recording".into() }, 2) } else { (FNT, ico::SHARE, "Discord", "Off".into(), 2) });
-    pills.push(if on(s, "audio.mic") { (SOFT, ico::MIC, "Mic", val(s, "mic.talk"), 3) } else { (FNT, ico::MIC, "Mic", "Off".into(), 3) });
-
-    let p = ui.painter();
-    let mut x = r.left() + 186.0;
-    for (col, g, k, v, does) in pills {
-        let is_time = v.chars().all(|c| c.is_ascii_digit() || c == ':');
-        let vw = if is_time { num_w(p, &v, 17.0, 600.0) } else { wid(p, &v, sb(13.0)) };
-        let w = caps_w(p, k, 11.0) + vw + 52.0;
-        if x + w > right {
-            break;
-        }
-        let pill = Rect::from_min_size(pos2(x, y - 17.0), vec2(w, 34.0));
-        let resp = hit(ui, pill, ("pill", does));
-        grad(p, pill, 17.0, if resp.hovered() { Color32::from_rgb(32, 32, 35) } else { Color32::from_rgb(24, 24, 26) }, Color32::from_rgb(17, 17, 18));
-        edge(p, pill, 17.0, if resp.hovered() { al(LIT, 0.4) } else { EDGE_HI }, 1.0);
-        let gc = pos2(pill.left() + 17.0, y);
-        match g {
-            "dot" => {
-                glow(p, Rect::from_center_size(gc, vec2(8.0, 8.0)), 4.0, al(col, 0.6), 8);
-                dot(p, gc, 4.5, col);
-            }
-            "ring" => drop(p.circle_stroke(gc, 4.0, Stroke::new(1.5, col))),
-            _ => drop(glyph(p, gc, Align2::CENTER_CENTER, g, 13.0, col)),
-        }
-        let kr = caps(p, pos2(pill.left() + 30.0, y), Align2::LEFT_CENTER, k, 11.0, DIM);
-        if is_time {
-            num(p, pos2(kr.right() + 8.0, y + 1.0), Align2::LEFT_CENTER, &v, 17.0, TXT, 600.0);
+    let tabs: [(&str, &str, String, Color32); 3] = [
+        (ico::REPLAY, "Instant replay", match s.snap.replay {
+            Some(_) => kit::mmss(s.kept() as u32),
+            None if on(s, "replay.on") => "Starting".into(),
+            None => "Off".into(),
+        }, if s.snap.replay.is_some() { LIT } else { FNT }),
+        (ico::VIDEO, "Recording", match (s.snap.recording, s.countdown) {
+            (Some(_), _) if s.snap.paused => format!("Paused {}", kit::mmss(rec)),
+            (Some(_), _) => kit::mmss(rec),
+            (None, Some(at)) => format!("in {}", (at - s.t).ceil().max(1.0) as u32),
+            (None, None) => "Ready".into(),
+        }, if s.snap.recording.is_some() { RED } else { FNT }),
+        (ico::SHARE, "Output", if on(s, "stage.on") { "On air".into() } else { "Off".into() }, if on(s, "stage.on") { LIT } else { FNT }),
+    ];
+    let mut x = r.left() + 196.0;
+    for (i, (g, name, status, colour)) in tabs.iter().enumerate() {
+        let is_time = status.chars().all(|c| c.is_ascii_digit() || c == ':');
+        let status_w = if is_time { num_w(&p, status, 17.0, 600.0) } else { wid(&p, status, sb(13.0)) };
+        let tab = Rect::from_min_size(pos2(x, y - 20.0), vec2(caps_w(&p, name, 11.5) + status_w + 66.0, 40.0));
+        let resp = hit(ui, tab, ("mode", i));
+        let picked = s.side == 0 && s.mode == i;
+        grad(&p, tab, 20.0, if picked { Color32::from_rgb(40, 40, 43) } else if resp.hovered() { Color32::from_rgb(28, 28, 30) } else { Color32::from_rgb(20, 20, 22) }, Color32::from_rgb(15, 15, 16));
+        edge(&p, tab, 20.0, if picked { al(LIT, 0.8) } else if resp.hovered() { al(LIT, 0.35) } else { EDGE_HI }, if picked { 1.5 } else { 1.0 });
+        let gc = pos2(tab.left() + 21.0, y);
+        if *colour == RED {
+            glow(&p, Rect::from_center_size(gc, vec2(8.0, 8.0)), 4.0, al(RED, 0.6), 8);
+            dot(&p, gc, 5.0, RED);
         } else {
-            text(p, pos2(kr.right() + 8.0, y), Align2::LEFT_CENTER, &v, sb(13.0), if col == FNT { DIM } else { TXT });
+            glyph(&p, gc, Align2::CENTER_CENTER, g, 14.0, if picked { LIT } else { DIM });
+        }
+        let kr = caps(&p, pos2(tab.left() + 36.0, y), Align2::LEFT_CENTER, name, 11.5, if picked { TXT } else { DIM });
+        if is_time {
+            num(&p, pos2(kr.right() + 10.0, y + 1.0), Align2::LEFT_CENTER, status, 17.0, TXT, 600.0);
+        } else {
+            text(&p, pos2(kr.right() + 10.0, y), Align2::LEFT_CENTER, status, sb(13.0), if *colour == FNT { DIM } else { TXT });
         }
         if resp.clicked() {
-            match does {
-                0 => s.actions.push(Action::Record),
-                1 => s.set("replay.on", 1 - s.get("replay.on")),
-                2 => s.set("stage.on", 1 - s.get("stage.on")),
-                3 => s.set("audio.mic", 1 - s.get("audio.mic")),
-                _ => s.actions.push(Action::Stream),
-            }
+            (s.mode, s.side, s.open) = (i, 0, None);
         }
-        x = pill.right() + 8.0;
+        x = tab.right() + 10.0;
     }
-    // The overlay's key, then how encoding is doing, quietly, as room allows.
+
+    // Right: every setting, then the library.
+    let mut right = r.right() - M;
+    for (g, name, side) in [(ico::SETTINGS, "Settings", 2), (ico::CUT, "Library", 1)] {
+        let w = wid(&p, name, sb(13.0)) + 50.0;
+        let b = Rect::from_min_size(pos2(right - w, y - 18.0), vec2(w, 36.0));
+        let resp = hit(ui, b, ("side", side));
+        let picked = s.side == side;
+        rrect(&p, b, 18.0, if picked { Color32::from_rgb(40, 40, 43) } else if resp.hovered() { CHIP } else { Color32::from_rgb(18, 18, 20) });
+        edge(&p, b, 18.0, if picked { al(LIT, 0.8) } else { EDGE_HI }, 1.0);
+        glyph(&p, pos2(b.left() + 20.0, y), Align2::CENTER_CENTER, g, 13.0, if picked { LIT } else { DIM });
+        text(&p, pos2(b.left() + 34.0, y), Align2::LEFT_CENTER, name, sb(13.0), if picked { TXT } else { DIM });
+        if resp.clicked() {
+            s.side = if picked { 0 } else { side };
+        }
+        right = b.left() - 10.0;
+    }
+    // The overlay's key, as room allows.
     let overlay = val(s, "key.overlay");
-    let kw = keys_w(p, &overlay, 11.0) + wid(p, "Overlay", f(12.5)) + 8.0;
-    if right - kw > x + 8.0 {
-        let kr = keys(p, pos2(right, y), Align2::RIGHT_CENTER, &overlay, 11.0, false);
-        text(p, pos2(kr.left() - 8.0, y), Align2::RIGHT_CENTER, "Overlay", f(12.5), DIM);
-        right -= kw + 18.0;
-    }
-    if !s.snap.encoder.is_empty() {
-        let health = format!("{:.1} fps · {} dropped · {:.1} Mb/s", s.snap.encoded_fps, s.snap.dropped, s.snap.megabits);
-        if x + 8.0 + wid(p, &health, f(12.5)) < right {
-            text(p, pos2(x + 8.0, y), Align2::LEFT_CENTER, &health, f(12.5), FNT);
-        }
+    let kw = keys_w(&p, &overlay, 11.0) + wid(&p, "Overlay", f(12.5)) + 8.0;
+    if right - kw - 10.0 > x {
+        let kr = keys(&p, pos2(right - 8.0, y), Align2::RIGHT_CENTER, &overlay, 11.0, false);
+        text(&p, pos2(kr.left() - 8.0, y), Align2::RIGHT_CENTER, "Overlay", f(12.5), DIM);
     }
 }
 
-/// The wall of tiles, scrolling when an open tile pushes the rest below.
+/// The wall of tiles, scrolling only when an open tile pushes the rest below.
 fn wall(ui: &mut Ui, body: Rect, s: &mut State) {
     let cols = columns(body.width());
-    let placed = pack(s.open, cols);
+    let placed = pack(s.open, cols, s.mode.min(2));
     let rows = placed.iter().map(|(_, _, row, _, h)| row + h).max().unwrap_or(0);
     let height = rows as f32 * (ROW + GAP) - GAP + 16.0;
     let mut child = ui.new_child(UiBuilder::new().max_rect(body));
-    ScrollArea::vertical().id_salt("wall").auto_shrink(false).show(&mut child, |ui| {
+    let bar = if s.open.is_some() { scroll_area::ScrollBarVisibility::VisibleWhenNeeded } else { scroll_area::ScrollBarVisibility::AlwaysHidden };
+    ScrollArea::vertical().id_salt(("wall", s.mode)).auto_shrink(false).scroll_bar_visibility(bar).show(&mut child, |ui| {
         let (area, _) = ui.allocate_exact_size(vec2(body.width(), height), Sense::hover());
         let cw = (body.width() - 2.0 * M - (cols as f32 - 1.0) * GAP) / cols as f32;
         for (t, col, row, w, h) in placed {
@@ -879,7 +901,7 @@ fn tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
         return open_tile(ui, r, t, s);
     }
     // Under everything on the tile: a click on the tile itself opens it.
-    let opens = !contents(t).is_empty() || t == T::Library;
+    let opens = !contents(t, mode()).is_empty() || t == T::Library;
     let bg = ui.interact(r, Id::NULL.with(("wall-tile", t)), if opens { Sense::click() } else { Sense::hover() });
     let hot = opens && bg.hovered();
     if hot {
@@ -950,7 +972,18 @@ fn open_tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
     if resp.clicked() {
         s.open = None;
     }
-    let columns = contents(t);
+    if t == T::Sources {
+        let area = Rect::from_min_size(pos2(b.left(), b.top() - 4.0), vec2(b.width(), b.height() + 8.0));
+        let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("open", t)));
+        child.set_clip_rect(area.intersect(ui.clip_rect()));
+        ScrollArea::vertical().id_salt(("open-scroll", t)).auto_shrink(false).show(&mut child, |ui| {
+            ui.set_width(area.width().min(760.0) - 14.0);
+            ui.add_space(4.0);
+            sources_editor(ui, s);
+        });
+        return;
+    }
+    let columns = contents(t, mode());
     let gap = 32.0;
     let col_w = (b.width() - gap * (columns.len() as f32 - 1.0)) / columns.len() as f32;
     for (i, column) in columns.iter().enumerate() {
@@ -978,7 +1011,16 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
     let marking = s.pick.is_some();
     // The picture covers the tile; while a part of it is being marked, all of it shows.
     let mut shown = None;
-    match (&s.snap.problem, &s.preview) {
+    let m = mode();
+    // Each mode's picture: instant replay's capture, recording's (a still of it when it is
+    // another source), or what the output window shows.
+    let picture = match m {
+        1 if !s.records_main() => s.rec_still.clone(),
+        2 => s.on_air.clone().or(s.preview.clone()),
+        _ => s.preview.clone(),
+    };
+    let marking = marking && m == 0;
+    match (&s.snap.problem, picture.as_ref()) {
         (Some(problem), _) => {
             let words = p.layout(problem.clone(), f(14.0), DIM, r.width() * 0.7);
             p.galley(r.center() - words.size() / 2.0, words, DIM);
@@ -1005,9 +1047,11 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
 
     // Top left: what is running, then what Windows is doing to the picture.
     let mut y = r.top() + 14.0;
-    let running = match (s.snap.recording, s.snap.replay) {
-        (Some(time), _) => Some((if s.snap.paused { DIM } else { RED }, if s.snap.paused { "Paused" } else { "Rec" }, kit::mmss(time.as_secs() as u32))),
-        (None, Some(_)) => Some((LIT, "Replay", kit::mmss(s.kept() as u32))),
+    let running = match (m, s.snap.recording, s.snap.replay) {
+        (2, ..) if on(s, "stage.on") => Some((LIT, "On air", String::new())),
+        (2, ..) => None,
+        (_, Some(time), _) => Some((if s.snap.paused { DIM } else { RED }, if s.snap.paused { "Paused" } else { "Rec" }, kit::mmss(time.as_secs() as u32))),
+        (0, None, Some(_)) => Some((LIT, "Replay", kit::mmss(s.kept() as u32))),
         _ => None,
     };
     if let Some((col, word, time)) = running {
@@ -1018,7 +1062,9 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
         glow(&p, Rect::from_center_size(pos2(pill.left() + 14.0, pill.center().y), vec2(8.0, 8.0)), 4.0, al(col, 0.7), 8);
         dot(&p, pos2(pill.left() + 14.0, pill.center().y), 4.5, col);
         let k = caps(&p, pos2(pill.left() + 25.0, pill.center().y), Align2::LEFT_CENTER, word, 11.0, Color32::WHITE);
-        num(&p, pos2(k.right() + 9.0, pill.center().y + 1.0), Align2::LEFT_CENTER, &time, 16.0, Color32::WHITE, 600.0);
+        if !time.is_empty() {
+            num(&p, pos2(k.right() + 9.0, pill.center().y + 1.0), Align2::LEFT_CENTER, &time, 16.0, Color32::WHITE, 600.0);
+        }
         y += 36.0;
     }
     if let Some(time) = s.snap.streaming {
@@ -1043,12 +1089,22 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
 
     // Bottom: what is captured, and how it is encoded.
     if !marking {
-        let name = s.snap.source.split(" · ").next().unwrap_or_default().to_owned();
+        let name = match m {
+            1 => s.picked_for(s.recorded()).map(|source| source.name.split(" · ").next().unwrap_or_default().to_owned()).unwrap_or_default(),
+            2 => "What Discord sees".to_owned(),
+            _ => s.snap.source.split(" · ").next().unwrap_or_default().to_owned(),
+        };
         let name = if name.is_empty() { s.picked().map(|source| source.name).unwrap_or_default() } else { name };
         avatar(&p, Rect::from_min_size(pos2(r.left() + 16.0, r.bottom() - 60.0), vec2(40.0, 40.0)), &name);
         let title = elide(&p, &name, bold(19.0), r.width() * 0.55);
         text(&p, pos2(r.left() + 66.0, r.bottom() - 48.0), Align2::LEFT_CENTER, &title, bold(19.0), Color32::WHITE);
-        let about = if s.snap.output.0 == 0 { "Not encoding: replay and recording are off".to_owned() } else { format!("{}×{} · {} fps · {:.1} Mb/s", s.snap.output.0, s.snap.output.1, s.snap.fps, s.snap.megabits) };
+        let about = match m {
+            1 => format!("Recorded at {} · {} · {}", val(s, "rec.size"), val(s, "rec.rate"), val(s, "rec.codec")),
+            2 if on(s, "stage.on") => format!("Kaleido Output · {} · out of sight", if s.get("stage.show") == 1 { "your picks, or Follow me" } else { "same as recording" }),
+            2 => "The output window is off: turn it on in the Discord tile".to_owned(),
+            _ if s.snap.output.0 == 0 => "Not encoding: instant replay and recording are off".to_owned(),
+            _ => format!("{}×{} · {} fps · {:.1} Mb/s", s.snap.output.0, s.snap.output.1, s.snap.fps, s.snap.megabits),
+        };
         text(&p, pos2(r.left() + 66.0, r.bottom() - 27.0), Align2::LEFT_CENTER, &about, f(12.5), al(Color32::WHITE, 0.75));
         // The sources recorded beside it, quietly.
         let mut x = r.right() - 16.0;
@@ -1069,17 +1125,21 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
         }
     }
 
-    // Top right: what is captured, picked here, and a part of a display marked on the display itself.
+    // Top right: what this mode captures, picked here, and a part of a display marked on the display itself.
+    if m == 2 {
+        return;
+    }
     let src = Rect::from_min_size(pos2(r.right() - 14.0 - (r.width() * 0.48).min(250.0), r.top() + 12.0), vec2((r.width() * 0.48).min(250.0), 32.0));
-    studio::source_picker(ui, src, s);
-    let display = match s.target {
+    studio::source_picker(ui, src, s, m);
+    let target = if m == 1 { s.recorded() } else { s.target };
+    let display = match target {
         Target::Display(display) | Target::Region(display, _) => Some(display),
         Target::Window(_) => None,
     };
     if let Some(display) = display {
-        let words = if matches!(s.target, Target::Region(..)) { "Change the part" } else { "Record a part of the screen" };
-        if chip(ui, pos2(src.right(), src.bottom() + 8.0), Align2::RIGHT_TOP, "", words, Ch::Val, "mark-part").clicked() {
-            s.actions.push(Action::MarkPart(display));
+        let words = if matches!(target, Target::Region(..)) { "Change the part" } else { "Record a part of the screen" };
+        if chip(ui, pos2(src.right(), src.bottom() + 8.0), Align2::RIGHT_TOP, "", words, Ch::Val, ("mark-part", m)).clicked() {
+            s.actions.push(Action::MarkPart(display, m));
         }
     }
     if let Some(shown) = shown {
@@ -1232,8 +1292,8 @@ fn t_shot(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
 /// The channels of the recording's sound as the tracks setting lays them out:
 /// name, track number, loudness, and whether anything is on it.
 fn channels(s: &State) -> Vec<(String, String, f32, bool)> {
-    let system = on(s, "audio.system");
-    let mic = on(s, "audio.mic");
+    let system = on(s, k("audio.system", "rec.system"));
+    let mic = on(s, k("audio.mic", "rec.mic"));
     let mix = ("Mix".to_owned(), "T1".to_owned(), if system { loud(s.snap.levels[SYSTEM]) } else { 0.0 }, system);
     let voice = ("Mic".to_owned(), String::new(), if mic { loud(s.snap.levels[MICROPHONE]) } else { 0.0 }, mic);
     let held = |track: usize, none: &str| -> (String, String, f32, bool) {
@@ -1243,7 +1303,7 @@ fn channels(s: &State) -> Vec<(String, String, f32, bool)> {
             None => (none.to_owned(), format!("T{}", track + 1), 0.0, false),
         }
     };
-    match s.get("audio.tracks") {
+    match s.get(k("audio.tracks", "rec.tracks")) {
         // One track: the microphone goes into the mix.
         0 => vec![mix, ("Mic".to_owned(), "in T1".into(), voice.2, mic)],
         1 => vec![mix, held(1, "Games"), ("Mic".to_owned(), "T3".into(), voice.2, mic), held(3, "Voice"), held(4, "Music")],
@@ -1302,15 +1362,15 @@ fn strips(ui: &Ui, r: Rect, s: &mut State) {
 
 fn t_audio(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let p = ui.painter().clone();
-    let b = frame(&p, r, T::Audio, on(s, "audio.system") || on(s, "audio.mic"), false, hot);
+    let b = frame(&p, r, T::Audio, on(s, k("audio.system", "rec.system")) || on(s, k("audio.mic", "rec.mic")), false, hot);
     let x = chevron(&p, r, hot);
-    if chip(ui, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, "", &format!("{} kb/s", val(s, "audio.rate")), Ch::Val, "audio-rate").clicked() {
-        cycle(s, "audio.rate");
+    if chip(ui, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, "", &format!("{} kb/s", val(s, k("audio.rate", "rec.arate"))), Ch::Val, "audio-rate").clicked() {
+        cycle(s, k("audio.rate", "rec.arate"));
     }
     let st = Rect::from_min_max(b.min, pos2(b.right(), b.bottom() - 82.0));
     strips(ui, st, s);
     let sg = Rect::from_min_size(pos2(b.left(), st.bottom() + 10.0), vec2(b.width(), 32.0));
-    seg_setting(ui, sg, "audio.tracks", s, None);
+    seg_setting(ui, sg, k("audio.tracks", "rec.tracks"), s, None);
     let mix_only = heard(s, Heard::Mix);
     let (_, clicked) = chips(ui, pos2(b.left(), sg.bottom() + 10.0), b.right(), &[("Voice", first(&list(s, "apps.voice")), Ch::Val), ("Music", first(&list(s, "apps.music")), Ch::Val), ("Left out", first(&list(s, "apps.leave")), Ch::Val), ("Mix only", first(&mix_only), Ch::Val)], "audio");
     if clicked.is_some() {
@@ -1320,10 +1380,10 @@ fn t_audio(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
 
 fn t_mic(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let p = ui.painter().clone();
-    let live = on(s, "audio.mic");
+    let live = on(s, k("audio.mic", "rec.mic"));
     let b = frame(&p, r, T::Mic, live, false, hot);
     let x = chevron(&p, r, hot);
-    switch(ui, pos2(x - 18.0, r.top() + 25.0), "audio.mic", s);
+    switch(ui, pos2(x - 18.0, r.top() + 25.0), k("audio.mic", "rec.mic"), s);
     let eq_w = 132.0;
     let left = Rect::from_min_max(b.min, pos2(b.right() - eq_w - 16.0, b.bottom()));
     meter_h(&p, Rect::from_min_size(left.min, vec2(left.width(), 14.0)), if live { loud(s.snap.levels[MICROPHONE]) } else { 0.0 }, SOFT);
@@ -1366,7 +1426,7 @@ fn t_video(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     if !s.snap.encoder.is_empty() {
         chip(ui, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, "", &studio::encoder(&s.snap.encoder), Ch::On, "encoder");
     }
-    let stats: [(&str, &'static str); 4] = [("Size", "video.size"), ("Rate", "video.rate"), ("Codec", "video.codec"), ("Quality", "video.quality")];
+    let stats: [(&str, &'static str); 4] = [("Size", k("video.size", "rec.size")), ("Rate", k("video.rate", "rec.rate")), ("Codec", k("video.codec", "rec.codec")), ("Quality", k("video.quality", "rec.quality"))];
     let w = (b.width() - 18.0) / 4.0;
     for (i, (k, key)) in stats.into_iter().enumerate() {
         let c = Rect::from_min_size(pos2(b.left() + i as f32 * (w + 6.0), b.top()), vec2(w, 64.0));
@@ -1385,7 +1445,7 @@ fn t_video(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     }
     let on_off = |yes: bool| if yes { Ch::On } else { Ch::Off };
     let (_, clicked) = chips(ui, pos2(b.left(), b.top() + 76.0), b.right(), &[
-        ("Bit rate", val(s, "video.bitrate"), Ch::Val),
+        ("Bit rate", val(s, k("video.bitrate", "rec.bitrate")), Ch::Val),
         ("Size changes", val(s, "video.resize"), Ch::Val),
         ("", "Cursor".into(), on_off(on(s, "video.cursor"))),
         ("", "Clicks".into(), on_off(on(s, "video.clicks"))),
@@ -1429,47 +1489,6 @@ fn t_health(ui: &Ui, r: Rect, s: &State) {
     }
     let words = if running { format!("{} dropped · {:.1} ms", s.snap.dropped, s.snap.encode_ms) } else { "Nothing is being encoded".to_owned() };
     text(&p, pos2(b.left(), b.bottom() - 8.0), Align2::LEFT_CENTER, &words, f(12.0), DIM);
-}
-
-fn t_sources(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
-    let p = ui.painter().clone();
-    let b = frame(&p, r, T::Sources, s.extras.iter().any(Option::is_some), false, hot);
-    // The main source, then the ones recorded beside it, then room for another.
-    let main = match s.target {
-        Target::Region(display, [.., width, height]) => format!("Part of display {} · {width}×{height}", display + 1),
-        _ => s.picked().map(|source| source.name).unwrap_or_else(|| s.snap.source.clone()),
-    };
-    let mut rows: Vec<(String, String, bool, bool)> = vec![(main.split(" · ").next().unwrap_or_default().to_owned(), "main".into(), true, false)];
-    for slot in 0..EXTRAS {
-        let Some(also) = s.extras[slot] else { continue };
-        let state = s.extra_state(slot);
-        let name = s.sources.iter().find(|source| source.target == also.target).map(|source| source.name.clone()).or_else(|| state.map(|state| state.name.clone())).unwrap_or_else(|| "Not there".into());
-        let note = match state {
-            Some(state) if state.problem.is_some() => "not recorded".to_owned(),
-            Some(state) if state.output.1 > 0 => format!("{}p · {}", state.output.1, state.fps),
-            _ => "waiting".to_owned(),
-        };
-        rows.push((name.split(" · ").next().unwrap_or_default().to_owned(), note, true, false));
-    }
-    if s.extras.iter().any(Option::is_none) {
-        rows.push(("Add a source".into(), String::new(), false, true));
-    }
-    for (i, (name, note, lit, add)) in rows.iter().take(3).enumerate() {
-        let y = b.top() + 2.0 + i as f32 * 27.0;
-        let n = Rect::from_center_size(pos2(b.left() + 10.0, y + 10.0), vec2(20.0, 20.0));
-        rrect(&p, n, 5.0, if *lit { al(SOFT, 0.2) } else { CHIP });
-        if *add {
-            glyph(&p, n.center(), Align2::CENTER_CENTER, ico::ADD, 9.0, DIM);
-        } else {
-            text(&p, n.center(), Align2::CENTER_CENTER, &format!("{}", i + 1), sb(11.0), SOFT);
-        }
-        let shown = elide(&p, name, sb(12.5), b.width() - 40.0 - wid(&p, note, f(11.5)));
-        text(&p, pos2(b.left() + 28.0, y + 10.0), Align2::LEFT_CENTER, &shown, sb(12.5), if *lit { TXT } else { DIM });
-        text(&p, pos2(b.right(), y + 10.0), Align2::RIGHT_CENTER, note, f(11.5), DIM);
-    }
-    if chip(ui, pos2(b.left(), b.bottom()), Align2::LEFT_BOTTOM, "Auto-record", &val(s, "rec.auto"), if s.get("rec.auto") > 0 { Ch::On } else { Ch::Off }, "auto-record").clicked() {
-        cycle(s, "rec.auto");
-    }
 }
 
 fn t_discord(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
@@ -1516,37 +1535,6 @@ fn t_discord(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     keys(&p, pos2(k.right() + 16.0, y), Align2::LEFT_CENTER, &val(s, "key.switch.right"), 10.0, true);
     let may = elide(&p, &format!("May show  {}", list(s, "apps.stage").join(", ")), f(12.0), right.width());
     text(&p, pos2(right.left(), right.bottom() - 4.0), Align2::LEFT_CENTER, &may, f(12.0), DIM);
-}
-
-fn t_keys(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
-    let p = ui.painter().clone();
-    let b = frame(&p, r, T::Keys, false, false, hot);
-    text(&p, pos2(r.right() - 18.0, r.top() + 25.0), Align2::RIGHT_CENTER, "Click a key, press the new one", f(11.5), FNT);
-    let cells: [(&str, &str, &'static str); 8] = [(ico::VIDEO, "Record", "key.record"), (ico::PAUSE, "Pause", "key.pause"), (ico::SAVE, "Clip", "key.clip"), (ico::FLAG, "Bookmark", "key.mark"), (ico::CAMERA, "Screenshot", "key.shot"), (ico::WINDOW, "Window shot", "key.window"), (ico::TILES, "Overlay", "key.overlay"), (ico::MIC, "Talk", "mic.key")];
-    let w = (b.width() - 3.0 * 8.0) / 4.0;
-    let h = (b.height() - 8.0) / 2.0;
-    for (i, (g, name, k)) in cells.into_iter().enumerate() {
-        let c = Rect::from_min_size(pos2(b.left() + (i % 4) as f32 * (w + 8.0), b.top() + (i / 4) as f32 * (h + 8.0)), vec2(w, h));
-        let resp = hit(ui, c, ("key", k));
-        rrect(&p, c, 10.0, if resp.hovered() { CHIP } else { al(WELL, 0.8) });
-        glyph(&p, pos2(c.left() + 14.0, c.top() + 16.0), Align2::CENTER_CENTER, g, 12.0, SOFT);
-        text(&p, pos2(c.left() + 26.0, c.top() + 16.0), Align2::LEFT_CENTER, name, f(12.0), DIM);
-        let v = val(s, k).replace("Mouse button ", "Mouse ");
-        if k == "mic.key" {
-            text(&p, pos2(c.left() + 12.0, c.bottom() - 15.0), Align2::LEFT_CENTER, &v, sb(13.0), TXT);
-        } else {
-            keys(&p, pos2(c.left() + 12.0, c.bottom() - 15.0), Align2::LEFT_CENTER, &v, 10.5, false);
-        }
-        // The key waits for its new keys where its full row is: in the open tile.
-        if resp.clicked() {
-            if k == "mic.key" {
-                s.open = Some(T::Mic);
-            } else {
-                s.binding = Some(k);
-                s.open = Some(T::Keys);
-            }
-        }
-    }
 }
 
 fn t_alerts(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
@@ -1697,6 +1685,180 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
             s.selected = Some(it.path.clone());
             s.also.clear();
             s.side = 1;
+        }
+    }
+}
+
+/// The sources of the mode on show: what it captures first, then the ones
+/// beside it. A click opens the editor.
+fn t_sources(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
+    let p = ui.painter().clone();
+    let role = if mode() == 1 { RECORD } else { REPLAY };
+    let b = frame(&p, r, T::Sources, s.extras.iter().flatten().any(|also| also.roles & role != 0), false, hot);
+    let x = chevron(&p, r, hot);
+    let first = match (mode(), s.rec_target) {
+        (1, None) => "Same as instant replay".to_owned(),
+        (1, Some(target)) => s.picked_for(target).map_or("Not there".into(), |source| source.name),
+        _ => s.picked().map_or_else(|| s.snap.source.clone(), |source| source.name),
+    };
+    let mut rows: Vec<(String, String, bool)> = vec![(first.split(" · ").next().unwrap_or_default().to_owned(), "first".into(), true)];
+    for also in s.extras.iter().flatten().filter(|also| also.roles & role != 0) {
+        let name = s.sources.iter().find(|source| source.target == also.target).map_or("Not there".into(), |source| source.name.clone());
+        rows.push((name.split(" · ").next().unwrap_or_default().to_owned(), "beside".into(), true));
+    }
+    if s.extras.iter().any(Option::is_none) {
+        rows.push(("Add a display or window".into(), String::new(), false));
+    }
+    let shown = rows.len().min(3);
+    for (i, (name, note, lit)) in rows.iter().take(shown).enumerate() {
+        let y = b.top() + 2.0 + i as f32 * 27.0;
+        let n = Rect::from_center_size(pos2(b.left() + 10.0, y + 10.0), vec2(20.0, 20.0));
+        rrect(&p, n, 5.0, if *lit { al(SOFT, 0.2) } else { CHIP });
+        if *lit {
+            text(&p, n.center(), Align2::CENTER_CENTER, &format!("{}", i + 1), sb(11.0), SOFT);
+        } else {
+            glyph(&p, n.center(), Align2::CENTER_CENTER, ico::ADD, 9.0, DIM);
+        }
+        let shown_name = elide(&p, name, sb(12.5), b.width() - 40.0 - wid(&p, note, f(11.5)));
+        text(&p, pos2(b.left() + 28.0, y + 10.0), Align2::LEFT_CENTER, &shown_name, sb(12.5), if *lit { TXT } else { DIM });
+        text(&p, pos2(b.right(), y + 10.0), Align2::RIGHT_CENTER, note, f(11.5), DIM);
+    }
+    if rows.len() > shown {
+        text(&p, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, &format!("+{}", rows.len() - shown), sb(11.5), DIM);
+    }
+}
+
+/// The open Sources tile: what the mode captures first (a display, a part of
+/// one, a window), and up to four more beside it, each in this mode, the
+/// other, or both.
+fn sources_editor(ui: &mut Ui, s: &mut State) {
+    let m = mode();
+    let role = if m == 1 { RECORD } else { REPLAY };
+    let w = ui.available_width();
+    let label = |ui: &mut Ui, words: &str, note: &str| {
+        let (head, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
+        caps(ui.painter(), head.left_center(), Align2::LEFT_CENTER, words, 10.5, FNT);
+        if !note.is_empty() {
+            let galley = ui.painter().layout(note.to_owned(), f(12.0), DIM, w);
+            let (at, _) = ui.allocate_exact_size(galley.size() + vec2(0.0, 6.0), Sense::hover());
+            ui.painter().galley(at.min, galley, DIM);
+        }
+    };
+    label(ui, if m == 1 { "Recording captures" } else { "Instant replay captures" }, if m == 1 { "A recording can capture another source than instant replay, or another part of the same screen, at its own size, rate and quality." } else { "This is also the preview, the screenshots and the sound." });
+    let (line, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+    studio::source_picker(ui, Rect::from_min_size(line.min + vec2(0.0, 2.0), vec2(w * 0.62, 36.0)), s, m);
+    let display = match if m == 1 { s.recorded() } else { s.target } {
+        Target::Display(display) | Target::Region(display, _) => Some(display),
+        Target::Window(_) => None,
+    };
+    if let Some(display) = display {
+        let b = Rect::from_min_max(pos2(line.left() + w * 0.62 + 8.0, line.top() + 2.0), pos2(line.right(), line.bottom() - 2.0));
+        if kit::button(ui, b, ("mark", m), "", "Mark a part on the screen", false, kit::Kind::Plain).clicked() {
+            s.actions.push(Action::MarkPart(display, m));
+        }
+    }
+    ui.add_space(14.0);
+    label(ui, "Also captured", if m == 1 { "Each records to a file of its own beside the first, with the same sound. Each takes an encoder of the graphics card's." } else { "Each keeps its own instant replay; a clip saves the same moments of all of them. Each takes an encoder of the graphics card's." });
+    let options = |key: &str| match settings::items().find(|item| item.key == key).map(|item| &item.ctl) {
+        Some(Ctl::Drop(options)) => *options,
+        _ => &[],
+    };
+    let (sizes, rates) = (options("video.size"), options("video.rate"));
+    for slot in 0..EXTRAS {
+        let Some(also) = s.extras[slot].filter(|also| also.roles & role != 0) else { continue };
+        let (line, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+        let name = s.sources.iter().find(|source| source.target == also.target).map_or("Not there".into(), |source| source.name.clone());
+        let both = also.roles == (REPLAY | RECORD);
+        let words = if both { format!("{name} · in both") } else { name };
+        let room = w - 2.0 * 120.0 - 96.0 - 24.0;
+        text(ui.painter(), pos2(line.left(), line.center().y), Align2::LEFT_CENTER, &elide(ui.painter(), &words, sb(13.5), room), sb(13.5), TXT);
+        let (offered_sizes, offered_rates) = s.extra_offered(slot);
+        let shown = |offered: &[usize], labels: &[&'static str]| offered.iter().map(|&i| labels[i]).collect::<Vec<&str>>();
+        let nearest = |offered: &[usize], value: usize| offered.iter().position(|&i| i == value).or_else(|| offered.iter().rposition(|&i| i < value)).unwrap_or(0);
+        let remove = Rect::from_min_max(pos2(line.right() - 96.0, line.top() + 4.0), pos2(line.right(), line.bottom() - 4.0));
+        let rate_at = Rect::from_min_size(pos2(remove.left() - 8.0 - 120.0, remove.top()), vec2(120.0, remove.height()));
+        let size_at = rate_at.translate(vec2(-128.0, 0.0));
+        if let Some(i) = kit::dropdown(ui, size_at, ("also-size", slot), &shown(&offered_sizes, sizes), nearest(&offered_sizes, also.size)) {
+            s.extras[slot] = Some(Extra { size: offered_sizes[i], ..also });
+            s.changed = true;
+        }
+        if let Some(i) = kit::dropdown(ui, rate_at, ("also-rate", slot), &shown(&offered_rates, rates), nearest(&offered_rates, also.rate)) {
+            s.extras[slot] = Some(Extra { rate: offered_rates[i], ..also });
+            s.changed = true;
+        }
+        if kit::button(ui, remove, ("also-remove", slot), "", "Remove", false, kit::Kind::Ghost).clicked() {
+            s.remove_from(slot, role);
+        }
+    }
+    // One more: any display or window not captured first, nor in this mode already.
+    if s.extras.iter().any(Option::is_none) || s.extras.iter().flatten().any(|also| also.roles & role == 0) {
+        let main = match s.target {
+            Target::Region(display, _) => Target::Display(display),
+            target => target,
+        };
+        let taken = |target: Target| target == main || s.extras.iter().flatten().any(|also| also.target == target && also.roles & role != 0);
+        let choices: Vec<Source> = s.sources.iter().filter(|source| !taken(source.target)).cloned().collect();
+        let mut names: Vec<String> = vec!["Add a display or window…".into()];
+        names.extend(choices.iter().map(|source| match source.target {
+            Target::Window(_) => format!("Window · {}", source.name),
+            _ => source.name.clone(),
+        }));
+        let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.62 - 46.0)).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (line, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+        if let Some(i) = kit::dropdown(ui, Rect::from_min_size(line.min + vec2(0.0, 4.0), vec2(w * 0.62, 36.0)), ("also-add", m), &names, 0) {
+            if i > 0 && !s.add_to(choices[i - 1].target, role) {
+                s.say("Every slot is taken: four sources can be captured beside the first", true);
+            }
+        }
+    }
+}
+
+/// The hotkeys that matter in the mode on show; a click on one opens the
+/// tile, waiting for its new keys.
+fn t_keys(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
+    let p = ui.painter().clone();
+    let b = frame(&p, r, T::Keys, false, false, hot);
+    text(&p, pos2(r.right() - 18.0, r.top() + 25.0), Align2::RIGHT_CENTER, "Click a key, press the new one", f(11.5), FNT);
+    let hold = val(s, "switch.hold");
+    let cells: Vec<(&str, &str, &'static str, String)> = match mode() {
+        2 => vec![
+            (ico::LEFT, "Switch, left", "key.switch.left", format!("{hold} + {}", val(s, "key.switch.left"))),
+            (ico::RIGHT, "Switch, right", "key.switch.right", format!("{hold} + {}", val(s, "key.switch.right"))),
+            (ico::GAME, "Program 1", "key.stage1", val(s, "key.stage1")),
+            (ico::GAME, "Program 2", "key.stage2", val(s, "key.stage2")),
+            (ico::GAME, "Program 3", "key.stage3", val(s, "key.stage3")),
+            (ico::GAME, "Program 4", "key.stage4", val(s, "key.stage4")),
+            (ico::WINDOW, "Follow me", "key.stage0", val(s, "key.stage0")),
+            (ico::TILES, "Overlay", "key.overlay", val(s, "key.overlay")),
+        ],
+        1 => [(ico::VIDEO, "Record", "key.record"), (ico::PAUSE, "Pause", "key.pause"), (ico::FLAG, "Bookmark", "key.mark"), (ico::CAMERA, "Screenshot", "key.shot"), (ico::WINDOW, "Window shot", "key.window"), (ico::TILES, "Overlay", "key.overlay"), (ico::SAVE, "Clip", "key.clip"), (ico::MIC, "Talk", "mic.key")].map(|(g, n, k)| (g, n, k, val(s, k))).to_vec(),
+        _ => [(ico::SAVE, "Clip", "key.clip"), (ico::FLAG, "Bookmark", "key.mark"), (ico::CAMERA, "Screenshot", "key.shot"), (ico::WINDOW, "Window shot", "key.window"), (ico::TILES, "Overlay", "key.overlay"), (ico::VIDEO, "Record", "key.record"), (ico::PAUSE, "Pause", "key.pause"), (ico::MIC, "Talk", "mic.key")].map(|(g, n, k)| (g, n, k, val(s, k))).to_vec(),
+    };
+    let w = (b.width() - 3.0 * 8.0) / 4.0;
+    let h = (b.height() - 8.0) / 2.0;
+    for (i, (g, name, k, v)) in cells.into_iter().enumerate() {
+        let c = Rect::from_min_size(pos2(b.left() + (i % 4) as f32 * (w + 8.0), b.top() + (i / 4) as f32 * (h + 8.0)), vec2(w, h));
+        let resp = hit(ui, c, ("key", k));
+        rrect(&p, c, 10.0, if resp.hovered() { CHIP } else { al(WELL, 0.8) });
+        glyph(&p, pos2(c.left() + 14.0, c.top() + 16.0), Align2::CENTER_CENTER, g, 12.0, SOFT);
+        text(&p, pos2(c.left() + 26.0, c.top() + 16.0), Align2::LEFT_CENTER, &elide(&p, name, f(12.0), c.width() - 32.0), f(12.0), DIM);
+        let v = v.replace("Mouse button ", "Mouse ");
+        if k == "mic.key" {
+            text(&p, pos2(c.left() + 12.0, c.bottom() - 15.0), Align2::LEFT_CENTER, &v, sb(13.0), TXT);
+        } else if keys_w(&p, &v, 10.5) < c.width() - 20.0 {
+            keys(&p, pos2(c.left() + 12.0, c.bottom() - 15.0), Align2::LEFT_CENTER, &v, 10.5, false);
+        } else {
+            text(&p, pos2(c.left() + 12.0, c.bottom() - 15.0), Align2::LEFT_CENTER, &elide(&p, &v, sb(12.0), c.width() - 20.0), sb(12.0), TXT);
+        }
+        // The key waits for its new keys where its full row is: in the open tile.
+        if resp.clicked() {
+            if k == "mic.key" {
+                s.open = Some(T::Mic);
+            } else {
+                s.binding = Some(k);
+                s.open = Some(T::Keys);
+            }
         }
     }
 }

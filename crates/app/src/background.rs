@@ -197,10 +197,10 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     // The same program again goes back to the program in front.
                     let pick = program_pick(&program, &current.borrow());
                     let name = if pick == StagePick::Front { "the program in front".to_owned() } else { program_name(&program) };
-                    chosen.borrow_mut().push(Picked { choice: Choice::Show(pick), name, pair: None });
+                    chosen.borrow_mut().push(Picked { choice: Choice::Show(pick), name, pair: None, mode: 0 });
                 }
             }
-            11 => chosen.borrow_mut().push(Picked { choice: Choice::Show(StagePick::Front), name: "the program in front".into(), pair: None }),
+            11 => chosen.borrow_mut().push(Picked { choice: Choice::Show(StagePick::Front), name: "Follow me".into(), pair: None, mode: 0 }),
             13..=16 => match shared.alerts.lock().unwrap().get(action - 13).cloned().flatten() {
                 Some(alert) => engine.send(Command::Alert(alert)),
                 None => shared.events.lock().unwrap().push(Event::Failed(format!("Picture {} has no file yet (Alerts page)", action - 12))),

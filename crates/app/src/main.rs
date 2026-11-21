@@ -63,8 +63,11 @@ struct App {
     shown: u64,
     /// When the display list and the output folder were last looked at.
     looked: f64,
-    /// A part of a display being marked on the display itself.
-    marking: Option<region::Marking>,
+    /// A part of a display being marked on the display itself, and for which mode.
+    marking: Option<(region::Marking, usize)>,
+    /// A still of recording's own source being taken, and when the last was asked for.
+    rec_still: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
+    rec_still_asked: f64,
     /// The output window's picture being taken, and when the last was asked for.
     on_air: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
     on_air_asked: f64,
@@ -115,7 +118,7 @@ impl App {
         let (wake, woken) = (ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, marking: None, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        Self { state, engine, shared, background: Some(background), settings_file, reader, shown: u64::MAX, looked: 0.0, marking: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -159,6 +162,28 @@ impl App {
     /// Discord to see now, so the output window is turned on, and to listed
     /// programs (or to what is recorded), if it was not, and the message says so.
     fn put_on_stage(&mut self, picked: switcher::Picked) {
+        // Picked for instant replay or recording: what that mode captures.
+        if picked.mode > 0 {
+            let target = match &picked.choice {
+                switcher::Choice::Show(kaleido_engine::StagePick::One(kaleido_engine::StageSource::Window(handle))) => Some(Target::Window(*handle)),
+                switcher::Choice::Show(kaleido_engine::StagePick::One(kaleido_engine::StageSource::Display(display))) => Some(Target::Display(*display)),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let state = &mut self.state;
+                if picked.mode == 1 {
+                    state.target = target;
+                    state.pick = None;
+                } else {
+                    state.rec_target = (target != state.target).then_some(target);
+                }
+                state.changed = true;
+                let which = if picked.mode == 1 { "Instant replay" } else { "Recording" };
+                state.say(format!("{which} captures {}", picked.name), false);
+                self.carry_out();
+            }
+            return;
+        }
         let state = &mut self.state;
         let was = (state.get("stage.on"), state.get("stage.show"));
         let wanted = if picked.choice == switcher::Choice::Recorded { (1, 0) } else { (1, 1) };
@@ -278,14 +303,43 @@ impl App {
             }
         }
         // A part marked on the display: taken, or given up.
-        if let Some(done) = self.marking.as_ref().and_then(|marking| marking.done().map(|part| (marking.display, part))) {
+        if let Some((done, mode)) = self.marking.as_ref().and_then(|(marking, mode)| marking.done().map(|part| ((marking.display, part), *mode))) {
             self.marking = None;
             if let (display, Some(part)) = done {
-                state.target = Target::Region(display, part);
-                state.pick = None;
+                let target = Target::Region(display, part);
+                match mode {
+                    1 => state.rec_target = (target != state.target).then_some(target),
+                    _ => {
+                        state.target = target;
+                        state.pick = None;
+                    }
+                }
                 state.changed = true;
-                state.say(format!("Recording a part of display {}: {}×{}", display + 1, part[2], part[3]), false);
+                let which = if mode == 1 { "Recording" } else { "Instant replay" };
+                state.say(format!("{which} captures a part of display {}: {}×{}", display + 1, part[2], part[3]), false);
             }
+        }
+        // A still of recording's own source, when it is another than instant replay's, once a second.
+        if let Some(taken) = self.rec_still.as_ref().and_then(|taking| taking.try_recv().ok()) {
+            self.rec_still = None;
+            match (taken, &mut state.rec_still) {
+                (Some(image), Some(texture)) => texture.set(image, TextureOptions::LINEAR),
+                (Some(image), None) => state.rec_still = Some(ui.ctx().load_texture("rec-still", image, TextureOptions::LINEAR)),
+                (None, _) => {}
+            }
+        }
+        if self.rec_still.is_none() && state.mode == 1 && !state.records_main() && state.t - self.rec_still_asked > 1.0 {
+            self.rec_still_asked = state.t;
+            let target = state.recorded();
+            let (give, take) = std::sync::mpsc::channel();
+            self.rec_still = Some(take);
+            std::thread::spawn(move || {
+                let picture = match target {
+                    Target::Window(handle) => switcher::window_picture(handle, 960),
+                    Target::Display(display) | Target::Region(display, _) => switcher::screen_picture(display, 960),
+                };
+                let _ = give.send(picture.map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba)));
+            });
         }
         if state.countdown.is_some_and(|at| state.t >= at) {
             state.countdown = None;
@@ -297,7 +351,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let zoom = ctx.zoom_factor();
         let size = ctx.content_rect().size() * zoom;
-        let wanted = (size.x / wall::DESIGN.x).min(size.y / wall::DESIGN.y).clamp(0.5, 2.0);
+        let design = if state.side == 0 { wall::design(state.mode) } else { wall::DESIGN };
+        let wanted = (size.x / design.x).min(size.y / design.y).clamp(0.5, 2.0);
         if (wanted - zoom).abs() > 0.005 {
             ctx.set_zoom_factor(wanted);
         }
@@ -375,13 +430,13 @@ impl App {
                     }
                 }
                 Action::Bookmark => self.engine.send(Command::Bookmark),
-                Action::MarkPart(display) => {
+                Action::MarkPart(display, mode) => {
                     if self.marking.is_none() {
-                        let now = match state.target {
+                        let now = match if mode == 1 { state.recorded() } else { state.target } {
                             Target::Region(of, part) if of == display => Some(part),
                             _ => None,
                         };
-                        self.marking = region::start(display, now);
+                        self.marking = region::start(display, now).map(|marking| (marking, mode));
                         if self.marking.is_none() {
                             state.say("That display is not there any more", true);
                         }
@@ -502,8 +557,7 @@ mod shots {
             if !std::mem::replace(&mut ready, true) {
                 return kit::install(ui.ctx());
             }
-            // Page 3 is Hotkeys.
-            settings::page(ui, 3, &mut shown.borrow_mut());
+            settings::page(ui, settings::page_at("Hotkeys"), &mut shown.borrow_mut());
         });
         harness.run_steps(2);
         let held = Modifiers::CTRL | Modifiers::SHIFT;
@@ -650,7 +704,13 @@ mod shots {
             harness.run_steps(4);
             harness.render().unwrap().save(out.join(name)).unwrap();
         };
-        shot(vec2(1600.0, 1000.0), "wall.png");
+        shot(wall::design(0), "wall.png");
+        state.borrow_mut().mode = 1;
+        state.borrow_mut().set("rec.size", 4);
+        shot(wall::design(1), "wall-record.png");
+        state.borrow_mut().mode = 2;
+        shot(wall::design(2), "wall-output.png");
+        state.borrow_mut().mode = 0;
         state.borrow_mut().open = Some(wall::T::Audio);
         shot(vec2(1600.0, 1000.0), "wall-audio.png");
         state.borrow_mut().open = None;
@@ -883,7 +943,7 @@ mod shots {
                 return kit::install(ui.ctx());
             }
             ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, kit::BG);
-            settings::page(ui, 3, &mut state);
+            settings::page(ui, settings::page_at("Output"), &mut state);
         });
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("hotkeys.png")).unwrap();
@@ -899,7 +959,7 @@ mod shots {
             if !std::mem::replace(&mut ready, true) {
                 return kit::install(ui.ctx());
             }
-            settings::page(ui, 3, &mut shown.borrow_mut());
+            settings::page(ui, settings::page_at("Output"), &mut shown.borrow_mut());
         });
         harness.run_steps(2);
         assert_eq!(state.borrow().switch_keys(), Some(hook::Keys { hold: hook::DEFAULT_HOLD, left: 0x4F, right: 0x50 }), "Win + Alt, O and P by default");

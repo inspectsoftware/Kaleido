@@ -44,6 +44,8 @@ pub(crate) enum ToExtra {
     Apply(Box<Settings>, ExtraSource),
     /// The main source's sound packets of one frame.
     Heard(Vec<Packet>),
+    /// Recording's own sound, when recording has a profile of its own: for the recordings only.
+    HeardRecord(Vec<Packet>),
     /// Record to this file, or stop recording.
     Record(Option<PathBuf>),
     Pause(bool),
@@ -144,6 +146,13 @@ fn run(inbox: Receiver<ToExtra>, shared: Arc<Shared>, state: Arc<Mutex<SourceSta
                 Ok(ToExtra::Heard(packets)) => {
                     if let Some(feed) = &mut running {
                         feed.hear(packets, &settings, &shared);
+                    }
+                }
+                Ok(ToExtra::HeardRecord(packets)) => {
+                    if let Some(feed) = &mut running {
+                        for packet in packets {
+                            feed.keep(packet, &settings, &shared, true, false);
+                        }
                     }
                 }
                 Ok(ToExtra::Record(Some(path))) => match &mut running {
@@ -325,7 +334,7 @@ impl Feed {
             }
             self.window.frames += 1;
             self.window.bytes += packet.data.len();
-            self.keep(packet, settings, shared);
+            self.keep(packet, settings, shared, true, true);
         }
         end.store(self.replay.as_ref().and_then(ReplayBuffer::end).unwrap_or(i64::MIN), Relaxed);
         self.window.ticks += 1;
@@ -359,7 +368,7 @@ impl Feed {
         if self.encoder.is_none() {
             // Only once the main source has its encoder, so that a card that runs
             // only so many gives the main source one first.
-            let main_has_one = shared.sound.lock().unwrap().is_some() && !shared.yield_encoders.load(Relaxed);
+            let main_has_one = (shared.sound.lock().unwrap().is_some() || shared.record_sound.lock().unwrap().is_some()) && !shared.yield_encoders.load(Relaxed);
             if !main_has_one || self.refused.as_ref().is_some_and(|(until, _)| Instant::now() < *until) {
                 return Ok(());
             }
@@ -391,14 +400,14 @@ impl Feed {
         encoder.poll(&mut self.packets)
     }
 
-    /// Puts a packet into the recording and the replay buffer.
-    fn keep(&mut self, packet: Packet, settings: &Settings, shared: &Shared) {
-        if let Some(recording) = &mut self.recording {
-            if !recording.pass(&packet, || Formats::new(self.encoder.as_ref()?, shared.sound.lock().unwrap().as_ref())) {
+    /// Puts a packet into the recording and the replay buffer, as asked.
+    fn keep(&mut self, packet: Packet, settings: &Settings, shared: &Shared, to_recording: bool, to_replay: bool) {
+        if let (Some(recording), true) = (&mut self.recording, to_recording) {
+            if !recording.pass(&packet, || Formats::new(self.encoder.as_ref()?, shared.record_sound.lock().unwrap().as_ref().or(shared.sound.lock().unwrap().as_ref()))) {
                 self.recording = None;
             }
         }
-        if let Some(replay) = &mut self.replay {
+        if let (Some(replay), true) = (&mut self.replay, to_replay) {
             if let Err(e) = replay.push(packet) {
                 shared.fail(format!("{}: instant replay could not write its temporary files ({e}). It now keeps what fits in memory", self.name));
                 self.replay = Some(ReplayBuffer::new(settings.replay.unwrap_or_default(), REPLAY_MEMORY as usize));
@@ -422,14 +431,22 @@ impl Feed {
             }
             self.heard = kind;
         }
+        // With recording's own sound running, instant replay's is for the replay buffer only.
+        let own = shared.record_sound.lock().unwrap().is_some();
         for packet in packets {
-            self.keep(packet, settings, shared);
+            self.keep(packet, settings, shared, !own, true);
         }
     }
 
-    /// The file is told the formats once the encoder's first keyframe is out.
+    /// The file is told the formats once the encoder's first keyframe is out:
+    /// a clip's, with instant replay's sound.
     fn formats(&self, shared: &Shared) -> Option<Formats> {
         Formats::new(self.encoder.as_ref()?, shared.sound.lock().unwrap().as_ref())
+    }
+
+    /// A recording's, with recording's own sound when it has its own.
+    fn record_formats(&self, shared: &Shared) -> Option<Formats> {
+        Formats::new(self.encoder.as_ref()?, shared.record_sound.lock().unwrap().as_ref().or(shared.sound.lock().unwrap().as_ref()))
     }
 
     /// The picture as it is now, on its way from the GPU, for a file's
@@ -444,7 +461,12 @@ impl Feed {
             return;
         }
         let mut recording = Recording::open(path, settings, shared, self.thumbnail(settings), Event::AlsoSaved, format!("{}: ", self.name), writers);
-        recording.lead(self.formats(shared), self.replay.as_ref());
+        // The replay buffer's sound is recording's only without recording's own.
+        if shared.record_sound.lock().unwrap().is_none() {
+            recording.lead(self.formats(shared), self.replay.as_ref());
+        } else {
+            let _ = self.record_formats(shared);
+        }
         self.recording = Some(recording);
     }
 

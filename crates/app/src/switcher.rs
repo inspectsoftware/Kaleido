@@ -61,6 +61,9 @@ pub struct Picked {
     pub choice: Choice,
     pub name: String,
     pub pair: Option<String>,
+    /// For which mode it was picked: 0 what Discord sees, 1 what instant
+    /// replay captures, 2 what recording captures.
+    pub mode: usize,
 }
 
 /// The picture on a tile.
@@ -186,6 +189,8 @@ pub enum Click {
     Mark(usize),
     /// Show the next tiles along, or the ones before.
     Scroll(i32),
+    /// Pick for this mode: 0 what Discord sees, 1 instant replay, 2 recording.
+    Mode(usize),
 }
 
 /// The tiles and where the switcher is among them. Plain logic, tested.
@@ -201,6 +206,12 @@ pub struct Model {
     pub first: usize,
     /// Opened by its keys: letting go of the modifier picks.
     pub keys: bool,
+    /// The mode a pick is for: 0 what Discord sees, 1 instant replay, 2 recording.
+    pub mode: usize,
+    /// Every card, and which stood for what Discord sees: instant replay and
+    /// recording are offered the windows and displays among them.
+    pub all: Vec<Entry>,
+    pub all_current: Option<usize>,
 }
 
 impl Model {
@@ -213,7 +224,7 @@ impl Model {
                 _ => None,
             })
         });
-        Self { selected: current.unwrap_or(0), current, marked: None, first: 0, keys, entries }
+        Self { selected: current.unwrap_or(0), current, marked: None, first: 0, keys, mode: 0, all: entries.clone(), all_current: current, entries }
     }
 
     /// Moves the selection, round from one end to the other.
@@ -242,14 +253,14 @@ impl Model {
             Choice::Show(StagePick::Two(one, two)) => pair_text(one, two),
             _ => None,
         };
-        Some(Picked { choice: entry.choice.clone(), name: entry.name.clone(), pair })
+        Some(Picked { choice: entry.choice.clone(), name: entry.name.clone(), pair, mode: self.mode })
     }
 
     /// Two tiles side by side, the first on the left.
     pub fn pair(&self, one: usize, two: usize) -> Option<Picked> {
         let (first, second) = (self.entries.get(one)?, self.entries.get(two)?);
         let (a, b) = (first.half.as_ref()?, second.half.as_ref()?);
-        Some(Picked { choice: Choice::Show(StagePick::Two(a.show.clone(), b.show.clone())), name: format!("{} + {}", first.name, second.name), pair: pair_text(&a.keep, &b.keep) })
+        Some(Picked { choice: Choice::Show(StagePick::Two(a.show.clone(), b.show.clone())), name: format!("{} + {}", first.name, second.name), pair: pair_text(&a.keep, &b.keep), mode: self.mode })
     }
 
     /// What a click does: a pick to carry out, or a change in the switcher.
@@ -274,6 +285,15 @@ impl Model {
                     None
                 }
             },
+            Click::Mode(mode) => {
+                self.mode = mode;
+                (self.entries, self.current) = match mode {
+                    0 => (self.all.clone(), self.all_current),
+                    _ => (self.all.iter().filter(|entry| entry.half.is_some()).cloned().collect(), None),
+                };
+                (self.selected, self.first, self.marked) = (self.current.unwrap_or(0), 0, None);
+                None
+            }
             Click::Scroll(by) => {
                 let most = self.entries.len().saturating_sub(visible.max(1)) as i32;
                 self.first = (self.first as i32 + by * visible as i32).clamp(0, most) as usize;
@@ -360,11 +380,40 @@ pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dy
     edge(&p, full, 18.0, al(Color32::WHITE, 0.12), 1.0);
     p.line_segment([full.left_top() + vec2(18.0, 1.0), full.right_top() + vec2(-18.0, 1.0)], Stroke::new(1.0, al(Color32::WHITE, 0.08)));
 
-    // What Discord sees now.
-    let now = model.current.and_then(|at| model.entries.get(at)).map_or("Nothing picked yet", |entry| entry.name.as_str());
-    glyph(&p, pos2(PAD + 10.0, 41.0), Align2::CENTER_CENTER, w_ico::SHARE, 17.0, LIT);
-    caps(&p, pos2(PAD + 32.0, 30.0), Align2::LEFT_CENTER, "Discord sees", 10.5, W_DIM);
-    text(&p, pos2(PAD + 32.0, 52.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, now, bold(19.0), full.width() * 0.5), bold(19.0), TXT);
+    // What the pick is for, and what it is now.
+    let now = match model.mode {
+        0 => model.current.and_then(|at| model.entries.get(at)).map_or("Nothing picked yet", |entry| entry.name.as_str()),
+        _ => "Click a window or a display",
+    };
+    let (g, words) = match model.mode {
+        1 => (w_ico::REPLAY, "Instant replay captures"),
+        2 => (w_ico::VIDEO, "Recording captures"),
+        _ => (w_ico::SHARE, "Discord sees"),
+    };
+    glyph(&p, pos2(PAD + 10.0, 41.0), Align2::CENTER_CENTER, g, 17.0, LIT);
+    caps(&p, pos2(PAD + 32.0, 30.0), Align2::LEFT_CENTER, words, 10.5, W_DIM);
+    text(&p, pos2(PAD + 32.0, 52.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, now, bold(19.0), full.width() * 0.3), bold(19.0), TXT);
+    // The three modes a pick can be for, in the middle.
+    let names = ["Output", "Instant replay", "Recording"];
+    let widths: Vec<f32> = names.iter().map(|name| wid(&p, name, sb(13.0)) + 32.0).collect();
+    let mut x = full.center().x - (widths.iter().sum::<f32>() + 8.0) / 2.0;
+    let well = Rect::from_min_size(pos2(x - 4.0, 23.0), vec2(widths.iter().sum::<f32>() + 8.0, 36.0));
+    rrect(&p, well, 18.0, Color32::from_rgb(9, 9, 10));
+    edge(&p, well, 18.0, al(Color32::WHITE, 0.08), 1.0);
+    for (i, (name, w)) in names.iter().zip(&widths).enumerate() {
+        let cell = Rect::from_min_size(pos2(x, 27.0), vec2(*w, 28.0));
+        let resp = ui.interact(cell, Id::NULL.with(("switcher-mode", i)), Sense::click());
+        if i == model.mode {
+            rrect(&p, cell, 14.0, LIT);
+        } else if resp.hovered() {
+            rrect(&p, cell, 14.0, CHIP);
+        }
+        text(&p, cell.center(), Align2::CENTER_CENTER, name, sb(13.0), if i == model.mode { INK } else { TXT });
+        if resp.clicked() && i != model.mode {
+            click = Some(Click::Mode(i));
+        }
+        x += w;
+    }
     // More cards than fit: pages, at the right.
     let count = model.entries.len();
     if visible < count {
@@ -399,7 +448,7 @@ pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dy
     };
     let air_w = caps_w(&p, "On air", 9.0) + 20.0 + wid(&p, now, sb(13.0)) + 12.0;
     text(&p, pos2(foot.left(), foot.center().y + 2.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &words, f(12.5), foot.width() - air_w - 24.0), f(12.5), W_DIM);
-    if model.current.is_some() {
+    if model.current.is_some() && model.mode == 0 {
         let name = text(&p, pos2(foot.right(), foot.center().y + 2.0), Align2::RIGHT_CENTER, now, sb(13.0), TXT);
         let air = Rect::from_center_size(pos2(name.left() - 12.0 - (caps_w(&p, "On air", 9.0) + 20.0) / 2.0, foot.center().y + 2.0), vec2(caps_w(&p, "On air", 9.0) + 20.0, 20.0));
         rrect(&p, air, 10.0, LIT);
@@ -1081,7 +1130,7 @@ mod tests {
     fn a_click_picks_and_plus_then_a_click_makes_a_pair() {
         let mut model = Model::new(entries(&sample_desk(), &[]), None, false);
         let picked = model.click(Click::Pick(4), 5).unwrap();
-        assert_eq!(picked, Picked { choice: Choice::Show(StagePick::One(StageSource::Window(13))), name: "Spotify".into(), pair: None });
+        assert_eq!(picked, Picked { choice: Choice::Show(StagePick::One(StageSource::Window(13))), name: "Spotify".into(), pair: None, mode: 0 });
         // + on Discord, then a click on Fortnite: Discord on the left.
         assert_eq!(model.click(Click::Mark(3), 5), None);
         assert_eq!(model.marked, Some(3));
@@ -1153,7 +1202,7 @@ mod tests {
                     DispatchMessageW(&got);
                 }
                 if let Some(done) = switcher.step() {
-                    assert_eq!(done, Done::Picked(Picked { choice: Choice::Show(StagePick::One(StageSource::Window(11))), name: "Fortnite".into(), pair: None }));
+                    assert_eq!(done, Done::Picked(Picked { choice: Choice::Show(StagePick::One(StageSource::Window(11))), name: "Fortnite".into(), pair: None, mode: 0 }));
                     assert!(!switcher.is_open() && !IsWindowVisible(switcher.window).as_bool(), "a pick puts the switcher away");
                     // Then the message, through which clicks go.
                     switcher.say_on("Kaleido Output: Fortnite".into(), away, 1.0);
@@ -1179,7 +1228,7 @@ mod tests {
         assert_eq!(switcher.model.as_ref().unwrap().selected, 4);
         assert_eq!(switcher.said(Said::Move(1)), None);
         assert_eq!(switcher.said(Said::Move(-1)), None);
-        assert_eq!(switcher.said(Said::Commit), Some(Done::Picked(Picked { choice: Choice::Show(StagePick::One(StageSource::Window(13))), name: "Spotify".into(), pair: None })));
+        assert_eq!(switcher.said(Said::Commit), Some(Done::Picked(Picked { choice: Choice::Show(StagePick::One(StageSource::Window(13))), name: "Spotify".into(), pair: None, mode: 0 })));
         assert!(!switcher.is_open());
         switcher.open_on(entries(&sample_desk(), &[]), Some(&shown), Some(-1), String::new(), away, 1.0, false);
         assert_eq!(switcher.said(Said::Cancel), Some(Done::Closed));

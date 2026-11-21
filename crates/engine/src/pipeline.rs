@@ -69,6 +69,9 @@ pub(crate) struct Shared {
     /// back, since a graphics card runs only so many at once and the main
     /// source matters most. Cleared when it has one.
     pub yield_encoders: AtomicBool,
+    /// Recording's own sound, while it runs: when recording has a profile of
+    /// its own, its files carry this instead of `sound`.
+    pub record_sound: Mutex<Option<Sound>>,
 }
 
 /// The sound tracks as a file writer needs them described.
@@ -137,10 +140,39 @@ pub(crate) fn automatic_bitrate(size: (u32, u32), fps: u32, quality: Quality) ->
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>);
+type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>, Option<crate::RecordProfile>);
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate)
+    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate, settings.record.clone())
+}
+
+/// Recording's own encoder, when recording has a profile of its own: the
+/// conversion to its size, and while it runs, its encoder and sound.
+struct RecordOut {
+    output: (u32, u32),
+    fps: u32,
+    bitrate: u32,
+    codec: Codec,
+    /// Its sound's tracks and bit rate, for the file's formats.
+    kind: (Layout, u32),
+    to_encoder: Converter,
+    ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    encoder: Option<Encoder>,
+    audio: Option<Audio>,
+    warming: bool,
+    /// The last of its own frames handed to the encoder.
+    frame: Option<u64>,
+}
+
+impl RecordOut {
+    fn formats(&self) -> Option<Formats> {
+        Formats::new(self.encoder.as_ref()?, Some(&Sound::of(self.audio.as_ref()?, self.kind.clone())))
+    }
+}
+
+/// The frame of a `fps` stream that loop tick `tick` of a loop at `loop_fps` falls in.
+fn frame_at(tick: u64, fps: u32, loop_fps: u32) -> u64 {
+    tick * fps as u64 / loop_fps.max(1) as u64
 }
 
 pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: Settings) {
@@ -169,6 +201,8 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     // So does a live stream.
     let mut resume = false;
     let mut resume_stream: Option<StreamTo> = None;
+    // Some source is recording: recording's sound runs for its files.
+    let mut recording_any = false;
     // The stage window, when it is wanted. It outlives pipelines. What it shows
     // is the pipeline's picture, or the feed's.
     let mut stage: Option<StageWindow> = None;
@@ -233,8 +267,9 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 },
                 // Every source records, each to a file of its own under one time stamp.
                 Ok(Message::Command(Command::Record(true))) => {
-                    let main = pipeline.as_ref().is_none_or(|running| running.recording.is_none());
-                    let joining: Vec<&Extra> = extras.iter().filter(|extra| extra.can_record()).collect();
+                    let main = settings.main_roles.record && pipeline.as_ref().is_none_or(|running| running.recording.is_none());
+                    let joining: Vec<&Extra> = extras.iter().filter(|extra| extra.source.roles.record && extra.can_record()).collect();
+                    recording_any |= main || !joining.is_empty();
                     if !main && joining.is_empty() {
                         continue;
                     }
@@ -258,6 +293,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
                 }
                 Ok(Message::Command(Command::Record(false))) => {
                     resume = false;
+                    recording_any = false;
                     if let Some(running) = &mut pipeline {
                         running.command(Command::Record(false), &settings, &shared, &mut writers);
                     }
@@ -344,11 +380,17 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             continue;
         };
         running.share_sound = !extras.is_empty();
+        running.recording_elsewhere = recording_any && extras.iter().any(|extra| extra.source.roles.record);
         let ticked = running.tick(&settings, &shared, stage.as_ref().filter(|_| stage_mode == StageMode::Recorded));
-        // The sound heard this frame goes into every extra source's files too.
+        // The sound heard this frame goes into every extra source's files too:
+        // instant replay's, and recording's own when it has its own.
         if !running.heard.is_empty() {
             let heard = std::mem::take(&mut running.heard);
             extras.iter().for_each(|extra| extra.send(ToExtra::Heard(heard.clone())));
+        }
+        if !running.heard_record.is_empty() {
+            let heard = std::mem::take(&mut running.heard_record);
+            extras.iter().filter(|extra| extra.source.roles.record).for_each(|extra| extra.send(ToExtra::HeardRecord(heard.clone())));
         }
         // The picture changed size: unless the user wants a new file for that,
         // capture starts again and everything after it goes on as it was.
@@ -392,13 +434,18 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
 fn follow_extras(extras: &mut Vec<Extra>, settings: &Settings, shared: &Arc<Shared>, epoch: Instant, writers: &mut Vec<JoinHandle<()>>) {
     let mut old = std::mem::take(extras);
     for source in &settings.extra_sources {
+        // One in recording alone takes recording's codec and quality, and keeps no replay.
+        let own = match (source.roles.replay, source.roles.record) {
+            (true, _) => settings.clone(),
+            (false, _) => Settings { replay: None, ..settings.for_recording() },
+        };
         match old.iter().position(|extra| extra.source.target == source.target) {
             Some(at) => {
                 let mut extra = old.remove(at);
-                extra.apply(settings, *source);
+                extra.apply(&own, *source);
                 extras.push(extra);
             }
-            None => extras.push(Extra::start(settings.clone(), *source, shared.clone(), epoch)),
+            None => extras.push(Extra::start(own, *source, shared.clone(), epoch)),
         }
     }
     writers.extend(old.into_iter().filter_map(Extra::stop));
@@ -609,6 +656,17 @@ struct Pipeline {
     /// `heard` for the engine loop to hand on.
     share_sound: bool,
     heard: Vec<Packet>,
+    /// The same of recording's own sound.
+    heard_record: Vec<Packet>,
+    /// Recording's own encoder, if recording has a profile of its own.
+    rec: Option<RecordOut>,
+    /// Another source is recording: recording's sound must run for its files.
+    recording_elsewhere: bool,
+    /// The frame rate instant replay's encoder takes; the loop runs at `fps`,
+    /// which is higher when recording's own is.
+    enc_fps: u32,
+    /// The last of instant replay's frames handed to its encoder.
+    enc_frame: Option<u64>,
     shared: Arc<Shared>,
 }
 
@@ -683,13 +741,34 @@ impl Pipeline {
         let ((width, height), output) = sizes(&capture, part, settings.height);
         let scale = (PREVIEW.0 as f64 / width as f64).min(PREVIEW.1 as f64 / height as f64).min(1.0);
         let small = ((width as f64 * scale) as u32 & !1, (height as f64 * scale) as u32 & !1);
-        let fps = settings.fps.clamp(1, 240);
-        let bitrate = settings.bitrate.unwrap_or(automatic_bitrate(output, fps, settings.quality));
+        let enc_fps = settings.fps.clamp(1, 240);
+        let recorded = settings.record.as_ref().map(|_| settings.for_recording());
+        // The loop runs as fast as the faster of the two encoders wants.
+        let fps = recorded.as_ref().map_or(enc_fps, |own| own.fps.clamp(1, 240).max(enc_fps));
+        let bitrate = settings.bitrate.unwrap_or(automatic_bitrate(output, enc_fps, settings.quality));
 
         let (device, context) = (&capture.device, &capture.context);
         let manager = device_manager(device)?;
         let from = (capture.width, capture.height);
-        let to_encoder = Converter::new(device, context, &capture.frame, from, part, output, fps, true)?;
+        let to_encoder = Converter::new(device, context, &capture.frame, from, part, output, enc_fps, true)?;
+        let rec = match &recorded {
+            Some(own) => {
+                // Its own part of the display, or replay's.
+                let own_part = match &settings.record {
+                    Some(profile) if profile.whole_or_part && !capture.is_window() => profile.part.map(|[left, top, width, height]| {
+                        let (left, top) = (left.min(capture.width.saturating_sub(64)), top.min(capture.height.saturating_sub(64)));
+                        [left, top, width.clamp(64, capture.width - left) & !1, height.clamp(64, capture.height - top) & !1]
+                    }),
+                    _ => part,
+                };
+                let (_, out) = sizes(&capture, own_part, own.height);
+                let rec_fps = own.fps.clamp(1, 240);
+                let converter = Converter::new(device, context, &capture.frame, from, own_part, out, rec_fps, true)?;
+                let ring = encoder_ring(device, &converter, out)?;
+                Some(RecordOut { output: out, fps: rec_fps, bitrate: own.bitrate.unwrap_or(automatic_bitrate(out, rec_fps, own.quality)), codec: own.codec, kind: (layout(own), own.audio_kilobits), to_encoder: converter, ring, encoder: None, audio: None, warming: false, frame: None })
+            }
+            None => None,
+        };
         let ring = encoder_ring(device, &to_encoder, output)?;
         let to_preview = Converter::new(device, context, &capture.frame, from, part, small, fps, false)?;
         let preview = capture::texture(device, small.0, small.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
@@ -734,6 +813,11 @@ impl Pipeline {
             shown: Snapshot::default(),
             share_sound: false,
             heard: Vec::new(),
+            heard_record: Vec::new(),
+            rec,
+            recording_elsewhere: false,
+            enc_fps,
+            enc_frame: None,
             shared,
         };
         pipeline.apply(settings);
@@ -742,7 +826,11 @@ impl Pipeline {
 
     /// Takes over the settings that can change while running.
     fn apply(&mut self, settings: &Settings) {
-        follow_replay(&mut self.replay, settings, self.bitrate);
+        if settings.main_roles.replay {
+            follow_replay(&mut self.replay, settings, self.bitrate);
+        } else {
+            self.replay = None;
+        }
         if let Some((_, audio)) = &self.encoder {
             for (which, on) in [settings.system_audio, settings.microphone].into_iter().enumerate() {
                 audio.mixer.enabled[which].store(on, Relaxed);
@@ -789,7 +877,11 @@ impl Pipeline {
         if self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.gave_up.load(Relaxed)) {
             self.stream = None;
         }
-        if self.replay.is_none() && self.recording.is_none() && self.stream.is_none() {
+        // Recording's own encoder and sound, while recording wants them.
+        self.encode_record(settings, shared)?;
+        // Instant replay's encoder feeds the recording too when recording has no profile of its own.
+        let feeds_recording = self.rec.is_none() && (self.recording.is_some() || self.recording_elsewhere);
+        if self.replay.is_none() && !feeds_recording && self.stream.is_none() {
             if self.encoder.take().is_some() {
                 *shared.sound.lock().unwrap() = None;
             }
@@ -804,12 +896,12 @@ impl Pipeline {
                     shared.yield_encoders.store(true, Relaxed);
                     e
                 };
-                let encoder = match Encoder::new(&self.manager, settings.codec, self.output, self.fps, rate(settings.codec)) {
+                let encoder = match Encoder::new(&self.manager, settings.codec, self.output, self.enc_fps, rate(settings.codec)) {
                     Ok(encoder) => encoder,
                     // Every GPU that encodes at all has H.264.
                     Err(_) if settings.codec != Codec::H264 => {
                         shared.fail(format!("This display's graphics card cannot encode {:?}. Using H.264", settings.codec));
-                        Encoder::new(&self.manager, Codec::H264, self.output, self.fps, self.bitrate).map_err(given_up)?
+                        Encoder::new(&self.manager, Codec::H264, self.output, self.enc_fps, self.bitrate).map_err(given_up)?
                     }
                     Err(e) => return Err(given_up(e)),
                 };
@@ -821,15 +913,20 @@ impl Pipeline {
                 self.apply(settings);
             }
             let (encoder, audio) = self.encoder.as_mut().unwrap();
-            let (texture, view) = &self.ring[self.tick as usize % RING];
-            self.to_encoder.convert(view)?;
-            // Send the conversion to the GPU now. Left in Direct3D's queue it would
-            // only start when something else flushed, and the encoder would wait.
-            unsafe { self.capture.context.Flush() };
-            let pts = self.tick as i64 * SECOND / self.fps as i64;
-            // While the encoder warms up it refuses frames; that is not a drop.
-            if !encoder.push(texture, pts, SECOND / self.fps as i64)? && encoder.produced() > 0 {
-                self.shown.dropped += 1;
+            // With the loop faster than this encoder, only the ticks that start one of its frames.
+            let frame = frame_at(self.tick, self.enc_fps, self.fps);
+            if self.enc_frame != Some(frame) {
+                self.enc_frame = Some(frame);
+                let (texture, view) = &self.ring[frame as usize % RING];
+                self.to_encoder.convert(view)?;
+                // Send the conversion to the GPU now. Left in Direct3D's queue it would
+                // only start when something else flushed, and the encoder would wait.
+                unsafe { self.capture.context.Flush() };
+                let pts = frame as i64 * SECOND / self.enc_fps as i64;
+                // While the encoder warms up it refuses frames; that is not a drop.
+                if !encoder.push(texture, pts, SECOND / self.enc_fps as i64)? && encoder.produced() > 0 {
+                    self.shown.dropped += 1;
+                }
             }
             encoder.poll(&mut self.packets)?;
             audio.poll(&mut self.packets)?;
@@ -854,7 +951,7 @@ impl Pipeline {
             } else if self.share_sound {
                 self.heard.push(packet.clone());
             }
-            if let Some(recording) = &mut self.recording {
+            if let (Some(recording), None) = (&mut self.recording, &self.rec) {
                 if !recording.pass(&packet, || formats(&self.encoder, &self.fixed)) {
                     self.recording = None;
                 }
@@ -863,7 +960,7 @@ impl Pipeline {
                 // The stream needs to know the video before it can take a packet.
                 if !*told {
                     if let Some(video) = encoder.format() {
-                        stream.format(&video, self.fps, self.bitrate);
+                        stream.format(&video, self.enc_fps, self.bitrate);
                         *told = true;
                     }
                 }
@@ -883,10 +980,88 @@ impl Pipeline {
 
         // If the loop fell behind, skip the missed frames instead of chasing them.
         let now = (self.epoch.elapsed().as_secs_f64() * self.fps as f64) as u64;
-        if now > self.tick + 1 && self.encoder.as_ref().is_some_and(|(encoder, _)| encoder.produced() > 0) {
+        let producing = self.encoder.as_ref().is_some_and(|(encoder, _)| encoder.produced() > 0) || self.rec.as_ref().and_then(|rec| rec.encoder.as_ref()).is_some_and(|encoder| encoder.produced() > 0);
+        if now > self.tick + 1 && producing {
             self.shown.dropped += now - self.tick - 1;
         }
         self.tick = (self.tick + 1).max(now);
+        Ok(())
+    }
+
+    /// Recording's own encoder and sound, when recording has a profile of its
+    /// own: the sound runs while any source records, the encoder while this
+    /// one does. Their packets go to this recording, and the sound's to the
+    /// extra sources' recordings.
+    fn encode_record(&mut self, settings: &Settings, shared: &Arc<Shared>) -> Result<()> {
+        let Some(rec) = &mut self.rec else { return Ok(()) };
+        let sound_wanted = self.recording.is_some() || self.recording_elsewhere;
+        if !sound_wanted {
+            if rec.audio.take().is_some() {
+                *shared.record_sound.lock().unwrap() = None;
+            }
+            rec.encoder = None;
+            rec.frame = None;
+            return Ok(());
+        }
+        let own = settings.for_recording();
+        if rec.audio.is_none() {
+            let audio = Audio::start(self.epoch, own.audio_kilobits, layout(&own), self.sounds.clone())?;
+            for (which, on) in [own.system_audio, own.microphone].into_iter().enumerate() {
+                audio.mixer.enabled[which].store(on, Relaxed);
+                audio.mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
+            }
+            *audio.mixer.voice.lock().unwrap() = settings.voice;
+            *audio.mixer.left_out.lock().unwrap() = settings.left_out.clone();
+            *shared.record_sound.lock().unwrap() = Some(Sound::of(&audio, rec.kind.clone()));
+            rec.audio = Some(audio);
+        }
+        let mut packets = Vec::new();
+        if self.recording.is_some() {
+            if rec.encoder.is_none() {
+                let rate = |codec: Codec| if own.bitrate.is_some() { rec.bitrate } else { (rec.bitrate as f64 * codec.thrift()) as u32 };
+                let encoder = match Encoder::new(&self.manager, rec.codec, rec.output, rec.fps, rate(rec.codec)) {
+                    Err(_) if rec.codec != Codec::H264 => {
+                        shared.fail(format!("This display's graphics card cannot encode {:?} for recording. Using H.264", rec.codec));
+                        Encoder::new(&self.manager, Codec::H264, rec.output, rec.fps, rate(Codec::H264))?
+                    }
+                    other => other?,
+                };
+                (rec.encoder, rec.warming, rec.frame) = (Some(encoder), true, None);
+            }
+            let encoder = rec.encoder.as_mut().unwrap();
+            let frame = frame_at(self.tick, rec.fps, self.fps);
+            if rec.frame != Some(frame) {
+                rec.frame = Some(frame);
+                let (texture, view) = &rec.ring[frame as usize % RING];
+                rec.to_encoder.convert(view)?;
+                unsafe { self.capture.context.Flush() };
+                encoder.push(texture, frame as i64 * SECOND / rec.fps as i64, SECOND / rec.fps as i64)?;
+            }
+            encoder.poll(&mut packets)?;
+        } else {
+            rec.encoder = None;
+        }
+        if let Some(audio) = &mut rec.audio {
+            audio.poll(&mut packets)?;
+        }
+        for packet in packets {
+            if packet.track == Track::Video {
+                // As with instant replay's: the lone first picture is left out.
+                if rec.warming {
+                    rec.warming = false;
+                    rec.encoder.iter().for_each(Encoder::force_keyframe);
+                    continue;
+                }
+            } else if self.recording_elsewhere {
+                self.heard_record.push(packet.clone());
+            }
+            if let Some(recording) = &mut self.recording {
+                let rec = &*rec;
+                if !recording.pass(&packet, || rec.formats()) {
+                    self.recording = None;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -992,7 +1167,10 @@ impl Pipeline {
         }
         let thumbnail = self.thumbnail(settings);
         let mut recording = Recording::open(path, settings, shared, thumbnail, Event::RecordingSaved, String::new(), writers);
-        recording.lead(formats(&self.encoder, &self.fixed), self.replay.as_ref());
+        // With its own encoder the file starts at that encoder's first keyframe.
+        if self.rec.is_none() {
+            recording.lead(formats(&self.encoder, &self.fixed), self.replay.as_ref());
+        }
         self.recording = Some(recording);
     }
 
@@ -1002,15 +1180,19 @@ impl Pipeline {
             Command::Record(false) => self.recording = None,
             Command::Pause(pause) => {
                 let Some(recording) = &mut self.recording else { return };
-                if let (true, Some((encoder, _))) = (recording.pause(pause), &self.encoder) {
-                    encoder.force_keyframe();
+                if recording.pause(pause) {
+                    match (&self.rec, &self.encoder) {
+                        (Some(rec), _) => rec.encoder.iter().for_each(Encoder::force_keyframe),
+                        (None, Some((encoder, _))) => encoder.force_keyframe(),
+                        (None, None) => {}
+                    }
                 }
             }
             Command::Bookmark => {
-                if self.encoder.is_none() {
+                if self.encoder.is_none() && self.rec.as_ref().is_none_or(|rec| rec.encoder.is_none()) {
                     return shared.fail("Nothing is being recorded to bookmark: instant replay is off");
                 }
-                let now = self.tick as i64 * SECOND / self.fps as i64;
+                let now = (self.epoch.elapsed().as_nanos() / 100) as i64;
                 // Kept for as long as instant replay could still reach back to it.
                 self.marks.retain(|mark| now - mark < 3600 * SECOND);
                 self.marks.push(now);

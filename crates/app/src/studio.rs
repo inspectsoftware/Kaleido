@@ -7,9 +7,14 @@ use crate::{
 use eframe::egui::*;
 use kaleido_engine::Target;
 
-/// What is captured: each display, each display again as "a part of it", then
-/// the open windows, as a dropdown in `r`.
-pub fn source_picker(ui: &Ui, r: Rect, s: &mut State) {
+/// What a mode captures: each display, each display again as "a part of it",
+/// then the open windows, as a dropdown in `r`. Mode 0 is instant replay's,
+/// which is also the preview's; mode 1 is recording's, which may be "the same
+/// as instant replay".
+pub fn source_picker(ui: &Ui, r: Rect, s: &mut State, mode: usize) {
+    if mode == 1 {
+        return record_picker(ui, r, s);
+    }
     // What is captured: a display, or one window.
     // Each display, each display again as "a part of it", then the open windows.
     // What a choice stands for: a source as it is, or a display to mark a part of.
@@ -47,7 +52,7 @@ pub fn source_picker(ui: &Ui, r: Rect, s: &mut State) {
                 let (_, target, part) = choices[pick];
                 // A part is marked on the display itself; what is captured stays until it is taken.
                 match (part, target) {
-                    (true, Target::Display(display) | Target::Region(display, _)) => s.actions.push(Action::MarkPart(display)),
+                    (true, Target::Display(display) | Target::Region(display, _)) => s.actions.push(Action::MarkPart(display, 0)),
                     _ => {
                         s.target = target;
                         s.changed = true;
@@ -56,6 +61,43 @@ pub fn source_picker(ui: &Ui, r: Rect, s: &mut State) {
             }
         }
         None => drop(button(ui, r, "source", ico::MONITOR, "No display", false, Kind::Plain)),
+    }
+}
+
+/// Recording's source: the same as instant replay's, or a display, a part of
+/// one (marked on the display), or a window of its own.
+fn record_picker(ui: &Ui, r: Rect, s: &mut State) {
+    let mut choices: Vec<(String, Option<Target>, bool)> = vec![("Same as instant replay".into(), None, false)];
+    for source in &s.sources {
+        match source.target {
+            Target::Display(display) => {
+                choices.push((source.name.clone(), Some(source.target), false));
+                let short = source.name.split(" · ").next().unwrap_or_default();
+                let part = match s.rec_target {
+                    Some(Target::Region(of, [.., width, height])) if of == display => format!("Part of {short} · {width}×{height}"),
+                    _ => format!("Part of {short}…"),
+                };
+                choices.push((part, Some(Target::Display(display)), true));
+            }
+            _ => choices.push((format!("Window · {}", source.name), Some(source.target), false)),
+        }
+    }
+    let now = choices.iter().position(|(_, target, part)| match (s.rec_target, target) {
+        (None, None) => true,
+        (Some(Target::Region(of, _)), Some(Target::Display(display))) => *part && of == *display,
+        (Some(now), Some(target)) => !*part && now == *target,
+        _ => false,
+    });
+    let names: Vec<String> = choices.iter().map(|(name, ..)| elide(ui, name, f(13.5), r.width() - 46.0)).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    if let Some(pick) = dropdown(ui, r, "rec-source", &names, now.unwrap_or(0)) {
+        match choices[pick] {
+            (_, Some(Target::Display(display)), true) => s.actions.push(Action::MarkPart(display, 1)),
+            (_, target, _) => {
+                s.rec_target = target.filter(|target| *target != s.target);
+                s.changed = true;
+            }
+        }
     }
 }
 

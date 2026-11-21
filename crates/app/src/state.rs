@@ -35,10 +35,11 @@ pub enum Action {
     CopyOut(Vec<PathBuf>),
     /// Mark this moment in the recording and in instant replay.
     Bookmark,
-    /// Go live, or end the stream.
+    /// Go live, or end the stream. Nothing asks for it while the Stream page is hidden.
+    #[allow(dead_code)]
     Stream,
-    /// Mark a part of this display to record, on the display itself.
-    MarkPart(usize),
+    /// Mark a part of this display on the display itself, for a mode: 0 instant replay, 1 recording.
+    MarkPart(usize, usize),
     /// Work for the thread that reads saved files.
     Ask(Ask),
 }
@@ -69,17 +70,24 @@ pub struct Pick {
     pub part: Option<[u32; 4]>,
 }
 
-/// A source recorded beside the main one, as picked on the Video page.
+/// A source recorded beside the main one.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Extra {
     pub target: Target,
     /// Its video's height and frame rate, as places in `SIZES` and `RATES`.
     pub size: usize,
     pub rate: usize,
+    /// In instant replay (`REPLAY`), recording (`RECORD`), or both.
+    pub roles: u8,
 }
 
-/// How many sources can be recorded beside the main one.
-pub const EXTRAS: usize = 2;
+/// The modes a source can be in, as bits of `Extra::roles`.
+pub const REPLAY: u8 = 1;
+pub const RECORD: u8 = 2;
+
+/// How many sources can be recorded beside the main one: enough for instant
+/// replay of three displays and a recording of two windows at once.
+pub const EXTRAS: usize = 4;
 
 /// A video open in the trim view. Times are seconds into the video.
 pub struct Trim {
@@ -197,6 +205,12 @@ pub struct State {
     pub side: usize,
     /// The tile of the wall that is open in place to its full options.
     pub open: Option<crate::wall::T>,
+    /// The mode the wall shows: 0 instant replay, 1 recording, 2 the output for Discord.
+    pub mode: usize,
+    /// What recording captures, when it is not what instant replay captures.
+    pub rec_target: Option<Target>,
+    /// A still of it, when it is another source than instant replay's: the preview is instant replay's.
+    pub rec_still: Option<eframe::egui::TextureHandle>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
     pub scrub: f32,
     /// When the countdown ends and the recording starts, if one is running.
@@ -259,6 +273,9 @@ impl State {
             tab: 0,
             side: 0,
             open: None,
+            mode: 0,
+            rec_target: None,
+            rec_still: None,
             scrub: 0.0,
             countdown: None,
             toast: None,
@@ -292,17 +309,17 @@ impl State {
     /// The choices of a setting that this PC can really do, by number; the rest
     /// are not offered. `None` for a setting that does not depend on the PC.
     pub fn offered(&self, key: &str) -> Option<Vec<usize>> {
-        let source = self.picked();
+        let source = if key.starts_with("rec.") { self.picked_for(self.recorded()) } else { self.picked() };
         let source = source.as_ref();
         let fits = |test: &dyn Fn(usize, &Source) -> bool, count: usize| (0..count).filter(|&i| source.is_none_or(|source| test(i, source))).collect();
         match key {
             // Every rate, on any display. Above the display's own rate the extra
             // frames are repeats, which the setting says; the owner asked for 240
             // to be there whatever the display.
-            "video.rate" => Some((0..RATES.len()).collect()),
+            "video.rate" | "rec.rate" => Some((0..RATES.len()).collect()),
             // Never larger than the display.
-            "video.size" => Some(fits(&|i, source| SIZES[i].is_none_or(|height| height < source.height), SIZES.len())),
-            "video.codec" => Some((0..CODECS.len()).filter(|&i| self.codecs.contains(&CODECS[i])).collect()),
+            "video.size" | "rec.size" => Some(fits(&|i, source| SIZES[i].is_none_or(|height| height < source.height), SIZES.len())),
+            "video.codec" | "rec.codec" => Some((0..CODECS.len()).filter(|&i| self.codecs.contains(&CODECS[i])).collect()),
             _ => None,
         }
     }
@@ -310,10 +327,20 @@ impl State {
     /// The source being captured, if it is still there. A part of a display has
     /// the part's size and the display's refresh rate.
     pub fn picked(&self) -> Option<Source> {
-        match self.target {
+        self.picked_for(self.target)
+    }
+
+    /// What recording captures: its own source, or instant replay's.
+    pub fn recorded(&self) -> Target {
+        self.rec_target.unwrap_or(self.target)
+    }
+
+    /// A source, if it is still there, as `picked` gives instant replay's.
+    pub fn picked_for(&self, target: Target) -> Option<Source> {
+        match target {
             Target::Region(display, [.., width, height]) => {
                 let whole = self.sources.iter().find(|source| source.target == Target::Display(display))?;
-                Some(Source { name: format!("Part of {}", whole.name.split(" · ").next().unwrap_or_default()), width, height, refresh: whole.refresh, target: self.target })
+                Some(Source { name: format!("Part of {}", whole.name.split(" · ").next().unwrap_or_default()), width, height, refresh: whole.refresh, target })
             }
             target => self.sources.iter().find(|source| source.target == target).cloned(),
         }
@@ -373,7 +400,7 @@ impl State {
             .filter_map(|slot| {
                 let also = self.extras[slot].filter(|also| also.target != main)?;
                 let (sizes, rates) = self.extra_offered(slot);
-                Some((slot, kaleido_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)] }))
+                Some((slot, kaleido_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)], roles: kaleido_engine::Roles { replay: also.roles & REPLAY != 0, record: also.roles & RECORD != 0 } }))
             })
             .collect()
     }
@@ -387,8 +414,34 @@ impl State {
     /// Puts a source in a slot, or with `None` empties it. A new one is
     /// recorded at its own size and 60 fps, or its display's rate if lower.
     pub fn set_extra(&mut self, slot: usize, target: Option<Target>) {
-        self.extras[slot] = target.map(|target| Extra { target, size: 0, rate: 2 });
+        let roles = self.extras[slot].map_or(REPLAY | RECORD, |was| was.roles);
+        self.extras[slot] = target.map(|target| Extra { target, size: 0, rate: 2, roles });
         self.changed = true;
+    }
+
+    /// Adds a source to one mode: into a free slot, or into the slot that has
+    /// it already, which is then in both. False when every slot is taken.
+    pub fn add_to(&mut self, target: Target, role: u8) -> bool {
+        if let Some(also) = self.extras.iter_mut().flatten().find(|also| also.target == target) {
+            also.roles |= role;
+            self.changed = true;
+            return true;
+        }
+        let Some(slot) = self.extras.iter().position(Option::is_none) else { return false };
+        self.extras[slot] = Some(Extra { target, size: 0, rate: 2, roles: role });
+        self.changed = true;
+        true
+    }
+
+    /// Takes a source out of one mode; out of both, its slot is free again.
+    pub fn remove_from(&mut self, slot: usize, role: u8) {
+        if let Some(also) = &mut self.extras[slot] {
+            also.roles &= !role;
+            if also.roles == 0 {
+                self.extras[slot] = None;
+            }
+            self.changed = true;
+        }
     }
 
     /// A setting's value, moved to the nearest offered choice at or below it when
@@ -543,8 +596,66 @@ impl State {
             },
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
             resize: [kaleido_engine::Resize::Fit, kaleido_engine::Resize::Stretch, kaleido_engine::Resize::NewFile][self.get("video.resize")],
-            extra_sources: self.extra_sources().into_iter().map(|(_, source)| source).collect(),
+            extra_sources: self.engine_extras(),
+            main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
+            record: self.record_profile(),
         }
+    }
+
+    /// The display a source is on, for a display or a part of one.
+    fn display_of(target: Target) -> Option<usize> {
+        match target {
+            Target::Display(display) | Target::Region(display, _) => Some(display),
+            Target::Window(_) => None,
+        }
+    }
+
+    /// Recording records what instant replay captures, the same display at
+    /// least (a part of it, or all of it): one capture serves both.
+    pub fn records_main(&self) -> bool {
+        let rec = self.recorded();
+        rec == self.target || (Self::display_of(rec).is_some() && Self::display_of(rec) == Self::display_of(self.target))
+    }
+
+    /// The extra sources, with recording's own source among them when it is
+    /// another than instant replay's.
+    fn engine_extras(&self) -> Vec<kaleido_engine::ExtraSource> {
+        let mut out: Vec<kaleido_engine::ExtraSource> = self.extra_sources().into_iter().map(|(_, source)| source).collect();
+        if !self.records_main() {
+            let rec = self.recorded();
+            match out.iter_mut().find(|source| source.target == rec) {
+                Some(there) => there.roles.record = true,
+                None => out.push(kaleido_engine::ExtraSource { target: rec, height: SIZES[self.chosen("rec.size")], fps: RATES[self.chosen("rec.rate")], roles: kaleido_engine::Roles { replay: false, record: true } }),
+            }
+        }
+        out
+    }
+
+    /// Recording's own picture and sound, when they are not instant replay's.
+    fn record_profile(&self) -> Option<kaleido_engine::RecordProfile> {
+        let own_part = self.records_main() && self.recorded() != self.target;
+        let part = match self.recorded() {
+            Target::Region(_, part) => Some(part),
+            _ => None,
+        };
+        let profile = kaleido_engine::RecordProfile {
+            part,
+            whole_or_part: own_part,
+            height: SIZES[self.chosen("rec.size")],
+            fps: RATES[self.chosen("rec.rate")],
+            codec: CODECS[self.chosen("rec.codec")],
+            quality: [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")],
+            bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("rec.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            system_audio: self.get("rec.system") == 1,
+            microphone: self.get("rec.mic") == 1,
+            separate_audio: self.get("rec.tracks") != 0,
+            program_tracks: if self.get("rec.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
+            audio_kilobits: [128, 160, 192][self.get("rec.arate")],
+        };
+        // The same as instant replay's: one encoder serves both, and the card keeps one free.
+        let same = ["size", "rate", "codec", "quality", "bitrate"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
+            && [("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")].iter().all(|(a, b)| self.get(a) == self.get(b));
+        (!same || own_part).then_some(profile)
     }
 
     /// Lists the output folder and the per-program folders in it, newest first.
@@ -751,10 +862,16 @@ impl State {
             Target::Region(display, [left, top, width, height]) => lines.push(format!("source=part:{display}:{left},{top},{width},{height}")),
             Target::Window(_) => {}
         }
-        // The same for the sources recorded beside it: a display, its size and its rate.
+        // The same for recording's own source.
+        match self.rec_target {
+            Some(Target::Display(display)) => lines.push(format!("rec.source={display}")),
+            Some(Target::Region(display, [left, top, width, height])) => lines.push(format!("rec.source=part:{display}:{left},{top},{width},{height}")),
+            _ => {}
+        }
+        // The same for the sources recorded beside it: a display, its size, its rate and its modes.
         for (slot, also) in self.extras.iter().enumerate() {
-            if let Some(Extra { target: Target::Display(display), size, rate }) = also {
-                lines.push(format!("also{}={display}:{size}:{rate}", slot + 1));
+            if let Some(Extra { target: Target::Display(display), size, rate, roles }) = also {
+                lines.push(format!("also{}={display}:{size}:{rate}:{roles}", slot + 1));
             }
         }
         lines.push(format!("folder={}", self.folder.display()));
@@ -776,23 +893,30 @@ impl State {
     /// Reads what `save` wrote. Lines it does not understand are skipped, so a
     /// file from an older or newer version does no harm.
     pub fn load(&mut self, file: &Path) {
-        for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
+        let read = |value: &str| {
+            let part = value.strip_prefix("part:").and_then(|rest| rest.split_once(':')).map(|(display, part)| (display.parse(), part.split(',').filter_map(|number| number.parse().ok()).collect::<Vec<u32>>()));
+            match part {
+                Some((Ok(display), numbers)) if numbers.len() == 4 => Target::Region(display, [numbers[0], numbers[1], numbers[2], numbers[3]]),
+                Some(_) => Target::Display(0),
+                None => Target::Display(value.parse().unwrap_or(0)),
+            }
+        };
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key {
-                "source" => {
-                    let part = value.strip_prefix("part:").and_then(|rest| rest.split_once(':')).map(|(display, part)| (display.parse(), part.split(',').filter_map(|number| number.parse().ok()).collect::<Vec<u32>>()));
-                    self.target = match part {
-                        Some((Ok(display), numbers)) if numbers.len() == 4 => Target::Region(display, [numbers[0], numbers[1], numbers[2], numbers[3]]),
-                        Some(_) => Target::Display(0),
-                        None => Target::Display(value.parse().unwrap_or(0)),
-                    };
-                }
-                "also1" | "also2" => {
+                "source" => self.target = read(value),
+                "rec.source" => self.rec_target = Some(read(value)),
+                "also1" | "also2" | "also3" | "also4" => {
                     let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
-                    let slot = if key == "also1" { 0 } else { 1 };
-                    if let [display, size, rate] = numbers[..] {
-                        self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1) });
-                    }
+                    let slot = key[4..].parse::<usize>().unwrap_or(1) - 1;
+                    // Before 0.29 an extra source was in both modes.
+                    let (display, size, rate, roles) = match numbers[..] {
+                        [display, size, rate] => (display, size, rate, (REPLAY | RECORD) as usize),
+                        [display, size, rate, roles] => (display, size, rate, roles),
+                        _ => continue,
+                    };
+                    self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1), roles: (roles as u8 & (REPLAY | RECORD)).max(1) });
                 }
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
@@ -837,6 +961,14 @@ impl State {
                     }
                 }
             }
+        }
+        if !text.contains("rec.size=") {
+            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.bitrate", "video.bitrate"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
+                self.values.insert(own, self.values[shared]);
+            }
+        }
+        if self.rec_target == Some(self.target) {
+            self.rec_target = None;
         }
     }
 }
@@ -1255,7 +1387,7 @@ mod tests {
         let mut next = State::new(PathBuf::from("C:\\Clips"));
         next.load(&file);
         let _ = std::fs::remove_file(&file);
-        assert_eq!(next.extras, [state.extras[0], None]);
+        assert_eq!(next.extras, [state.extras[0], None, None, None]);
 
         // One that has become the main source is not recorded twice, nor a display a part of which is the main source.
         state.target = Target::Window(7);
@@ -1267,7 +1399,7 @@ mod tests {
         state.target = Target::Display(0);
         state.sources.truncate(1);
         state.settle_source();
-        assert_eq!(state.extras, [None, Some(Extra { target: Target::Window(7), size: 0, rate: 2 })]);
+        assert_eq!(state.extras, [None, Some(Extra { target: Target::Window(7), size: 0, rate: 2, roles: REPLAY | RECORD }), None, None]);
     }
 
     #[test]

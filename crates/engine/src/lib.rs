@@ -200,6 +200,74 @@ pub struct Settings {
     /// graphics card will not give is a problem in [`Snapshot::extras`], and
     /// the others go on.
     pub extra_sources: Vec<ExtraSource>,
+    /// Which of instant replay and recording `source` is in. It is captured
+    /// either way: its sound, preview, screenshots and the output window are
+    /// the engine's whatever it records.
+    pub main_roles: Roles,
+    /// Recording's own picture and sound. The fields above (`height`, `fps`,
+    /// `codec`, `quality`, `bitrate` and the sound's) are then instant replay's,
+    /// and a recording of `source` gets an encoder and a sound capture of its
+    /// own while it runs. `None`: a recording is made from instant replay's.
+    pub record: Option<RecordProfile>,
+}
+
+/// Which of instant replay and recording a source is in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Roles {
+    pub replay: bool,
+    pub record: bool,
+}
+
+impl Default for Roles {
+    fn default() -> Self {
+        Self { replay: true, record: true }
+    }
+}
+
+/// Recording's own picture and sound, apart from instant replay's.
+#[derive(Clone, PartialEq, Debug)]
+pub struct RecordProfile {
+    /// The part of the main source's display that is recorded (left, top,
+    /// width, height), when it is another than instant replay's: the display
+    /// is captured once, and each takes its own part. `None`: the whole of it.
+    /// Unused unless `whole_or_part` is set.
+    pub part: Option<[u32; 4]>,
+    /// Recording takes `part` of the main source's display, not replay's part.
+    pub whole_or_part: bool,
+    /// As [`Settings::height`], [`Settings::fps`] and the rest.
+    pub height: Option<u32>,
+    pub fps: u32,
+    pub codec: Codec,
+    pub quality: Quality,
+    pub bitrate: Option<u32>,
+    pub system_audio: bool,
+    pub microphone: bool,
+    pub separate_audio: bool,
+    pub program_tracks: usize,
+    pub audio_kilobits: u32,
+}
+
+impl Settings {
+    /// The settings a recording is made with: these, with recording's own
+    /// picture and sound in place of instant replay's, if it has its own.
+    pub fn for_recording(&self) -> Settings {
+        let Some(record) = &self.record else { return self.clone() };
+        Settings {
+            height: record.height,
+            fps: record.fps,
+            codec: record.codec,
+            quality: record.quality,
+            bitrate: record.bitrate,
+            system_audio: record.system_audio,
+            microphone: record.microphone,
+            separate_audio: record.separate_audio,
+            program_tracks: record.program_tracks,
+            app_tracks: if record.program_tracks > 0 { Vec::new() } else { self.app_tracks.clone() },
+            audio_kilobits: record.audio_kilobits,
+            record: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// A source recorded beside the main one.
@@ -209,6 +277,8 @@ pub struct ExtraSource {
     /// As [`Settings::height`].
     pub height: Option<u32>,
     pub fps: u32,
+    /// Instant replay, recording, or both.
+    pub roles: Roles,
 }
 
 #[derive(Clone, Debug)]
@@ -392,6 +462,7 @@ impl Engine {
             sound: Mutex::new(None),
             extras: Mutex::new(Vec::new()),
             yield_encoders: Default::default(),
+            record_sound: Default::default(),
         });
         let for_thread = shared.clone();
         let thread = std::thread::Builder::new().name("kaleido-engine".into()).spawn(move || pipeline::run(inbox, for_thread, settings));
