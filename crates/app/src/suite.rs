@@ -338,7 +338,7 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
     }
 
     // Advance playhead during playback when Suite is active, locked to the WASAPI audio clock.
-    if s.side == 1 && s.suite.playing {
+    if s.side == 3 && s.suite.playing {
         let dt = if s.suite.last_tick > 0.0 { (s.t - s.suite.last_tick).clamp(0.0, 0.1) as f32 } else { 0.0 };
         s.suite.last_tick = s.t;
         let total = s.suite.duration();
@@ -415,7 +415,7 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
     }
 
     // Request a new preview composite when dirty and Suite is active.
-    if s.side == 1 && s.suite.preview_dirty {
+    if s.side == 3 && s.suite.preview_dirty {
         s.suite.preview_dirty = false;
         let _ = worker.tx.send(SuiteAsk::RenderPreview {
             t: s.suite.project().playhead,
@@ -487,7 +487,7 @@ pub fn show(ui: &mut Ui, area: Rect, s: &mut State) {
             let w = (text_w(ui, label, sb(12.0)) + 24.0).min(220.0);
             let ghost = Rect::from_min_size(pos + vec2(12.0, 12.0), vec2(w, 28.0));
             let layer = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, ui.scope_id().with("suite-drag-ghost")));
-            layer.rect(ghost, R, RAISED, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+            layer.rect(ghost, R, RAISED, Stroke::new(1.0, LIT), StrokeKind::Inside);
             layer.text(ghost.center(), Align2::CENTER_CENTER, elide(ui, label, sb(12.0), w - 16.0), sb(12.0), TEXT);
         }
         if !ui.input(|i| i.pointer.primary_down()) {
@@ -538,7 +538,7 @@ fn project_tabs_bar(ui: &mut Ui, r: Rect, s: &mut State) {
         let p = ui.painter();
         p.rect_filled(tab_r, 4.0, bg);
         if is_active {
-            p.hline((tab_r.left() + 4.0)..=(tab_r.right() - 4.0), tab_r.bottom() - 1.0, Stroke::new(2.0, ACCENT));
+            p.hline((tab_r.left() + 4.0)..=(tab_r.right() - 4.0), tab_r.bottom() - 1.0, Stroke::new(2.0, LIT));
         }
         let text_max = tab_w - 14.0 - close_w;
         p.text(
@@ -959,7 +959,7 @@ fn text_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
             let resp = ui.interact(sr, ui.scope_id().with(("tx-sw", i)), Sense::click());
             ui.painter().rect_filled(sr, 3.0, Color32::from_rgb(sw[0], sw[1], sw[2]));
             if tc.overlay.color == *sw {
-                ui.painter().rect_stroke(sr, 3.0, Stroke::new(1.5, ACCENT), StrokeKind::Outside);
+                ui.painter().rect_stroke(sr, 3.0, Stroke::new(1.5, LIT), StrokeKind::Outside);
             }
             if resp.clicked() {
                 tc.overlay.color = *sw;
@@ -1145,8 +1145,8 @@ fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
         s.suite.scrubbing = scrubbing_now;
 
         let px = canvas.left() + s.suite.project().playhead * zoom;
-        p.vline(px, canvas.top()..=canvas.bottom(), Stroke::new(1.5, ACCENT));
-        p.rect_filled(Rect::from_center_size(pos2(px, ruler.bottom() - 3.0), vec2(14.0, 14.0)), 3.0, ACCENT);
+        p.vline(px, canvas.top()..=canvas.bottom(), Stroke::new(1.5, LIT));
+        p.rect_filled(Rect::from_center_size(pos2(px, ruler.bottom() - 3.0), vec2(14.0, 14.0)), 3.0, LIT);
         canvas
     });
 
@@ -1154,7 +1154,7 @@ fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
     if let Some(asset_id) = s.suite.dragging_asset {
         if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
             if tracks_rect.contains(pos) {
-                ui.painter().rect_stroke(tracks_rect, R, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+                ui.painter().rect_stroke(tracks_rect, R, Stroke::new(1.5, LIT), StrokeKind::Inside);
                 if !ui.input(|i| i.pointer.primary_down()) {
                     let drop_x = pos.x - tracks_rect.left() + scroll_out.state.clamped_offset().x;
                     let drop_t = (drop_x / zoom).max(0.0);
@@ -1185,7 +1185,7 @@ fn draw_video_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &m
         let selected = proj.selected == Some(Selection::Video(clip.id));
         let fill = if clip.is_photo { Color32::from_rgb(52, 64, 82) } else { Color32::from_rgb(56, 56, 62) };
         ui.painter().rect_filled(rect, 4.0, fill);
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { LIT } else { LINE }), StrokeKind::Inside);
 
         // Non-overlapping body + left/right edge trim handles (handles registered last so they win edge drags).
         let hw = (rect.width() * 0.25).min(10.0).max(4.0);
@@ -1200,7 +1200,7 @@ fn draw_video_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &m
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if selected || rb.hovered() || rl.hovered() || rr.hovered() {
-            let grip = Stroke::new(2.0, if selected { ACCENT } else { DIM });
+            let grip = Stroke::new(2.0, if selected { LIT } else { DIM });
             ui.painter().vline(rect.left() + 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
             ui.painter().vline(rect.right() - 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
         }
@@ -1262,7 +1262,7 @@ fn draw_audio_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &m
         let selected = proj.selected == Some(Selection::Audio(clip.id));
         let fill = if clip.muted { Color32::from_rgb(44, 44, 44) } else { Color32::from_rgb(36, 74, 68) };
         ui.painter().rect_filled(rect, 4.0, fill);
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { LIT } else { LINE }), StrokeKind::Inside);
 
         let hw = (rect.width() * 0.25).min(10.0).max(4.0);
         let body_r = Rect::from_min_max(pos2(rect.left() + hw, rect.top()), pos2(rect.right() - hw, rect.bottom()));
@@ -1276,7 +1276,7 @@ fn draw_audio_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &m
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if selected || rb.hovered() || rl.hovered() || rr.hovered() {
-            let grip = Stroke::new(2.0, if selected { ACCENT } else { DIM });
+            let grip = Stroke::new(2.0, if selected { LIT } else { DIM });
             ui.painter().vline(rect.left() + 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
             ui.painter().vline(rect.right() - 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
         }
@@ -1317,7 +1317,7 @@ fn draw_text_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &mu
         let rect = Rect::from_min_size(pos2(x0, y + 2.0), vec2(w, h - 4.0));
         let selected = proj.selected == Some(Selection::Text(clip.id));
         ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(88, 56, 46));
-        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { ACCENT } else { LINE }), StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, 4.0, Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { LIT } else { LINE }), StrokeKind::Inside);
 
         let hw = (rect.width() * 0.25).min(10.0).max(4.0);
         let body_r = Rect::from_min_max(pos2(rect.left() + hw, rect.top()), pos2(rect.right() - hw, rect.bottom()));
@@ -1331,7 +1331,7 @@ fn draw_text_track(ui: &Ui, origin_x: f32, y: f32, h: f32, zoom: f32, suite: &mu
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
         if selected || rb.hovered() || rl.hovered() || rr.hovered() {
-            let grip = Stroke::new(2.0, if selected { ACCENT } else { DIM });
+            let grip = Stroke::new(2.0, if selected { LIT } else { DIM });
             ui.painter().vline(rect.left() + 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
             ui.painter().vline(rect.right() - 4.0, (rect.top() + 8.0)..=(rect.bottom() - 8.0), grip);
         }
@@ -1575,7 +1575,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             let chk_resp = ui.interact(chk, ui.scope_id().with("exp-vid-chk"), Sense::click());
             let inc_vid = s.suite.project().export.include_video;
             let vid_exp = s.suite.project().export.video_expanded;
-            ui.painter().rect_filled(chk, 3.0, if inc_vid { ACCENT } else { SUNK });
+            ui.painter().rect_filled(chk, 3.0, if inc_vid { LIT } else { SUNK });
             if inc_vid {
                 ui.painter().text(chk.center(), Align2::CENTER_CENTER, ico::CHECK, icon(11.0), TEXT);
             }
@@ -1628,9 +1628,9 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
                     let resp = ui.interact(hit_r, ui.scope_id().with(("exp-rc", label)), Sense::click());
                     let c = pos2(hit_r.left() + 8.0, hit_r.center().y);
                     let active = s.suite.project().export.rate_control == mode;
-                    ui.painter().circle_stroke(c, 7.0, Stroke::new(1.5, if active { ACCENT } else { DIM }));
+                    ui.painter().circle_stroke(c, 7.0, Stroke::new(1.5, if active { LIT } else { DIM }));
                     if active {
-                        ui.painter().circle_filled(c, 3.5, ACCENT);
+                        ui.painter().circle_filled(c, 3.5, LIT);
                     }
                     ui.painter().text(pos2(c.x + 14.0, c.y), Align2::LEFT_CENTER, label, f(12.5), TEXT);
                     if resp.clicked() {
@@ -1687,7 +1687,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
         // Footer: optional error message, progress bar or estimated size + Cancel / Export buttons.
         if let Some(err) = &s.suite.export_error {
             let err_r = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 64.0), pos2(inner.right(), inner.bottom() - 42.0));
-            ui.painter().text(err_r.left_center(), Align2::LEFT_CENTER, elide(ui, err, f(12.0), err_r.width()), f(12.0), ACCENT);
+            ui.painter().text(err_r.left_center(), Align2::LEFT_CENTER, elide(ui, err, f(12.0), err_r.width()), f(12.0), LIT);
         }
         let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 36.0), inner.max);
         ui.painter().hline(inner.x_range(), foot.top() - 6.0, Stroke::new(1.0, LINE));
@@ -1696,7 +1696,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             let cancel_r = Rect::from_min_size(pos2(foot.right() - cancel_w, foot.top() + 2.0), vec2(cancel_w, 32.0));
             let bar_r = Rect::from_min_max(pos2(foot.left(), foot.center().y - 5.0), pos2(cancel_r.left() - 12.0, foot.center().y + 5.0));
             ui.painter().rect_filled(bar_r, 4.0, SUNK);
-            ui.painter().rect_filled(Rect::from_min_size(bar_r.min, vec2(bar_r.width() * prog.clamp(0.0, 1.0), bar_r.height())), 4.0, ACCENT);
+            ui.painter().rect_filled(Rect::from_min_size(bar_r.min, vec2(bar_r.width() * prog.clamp(0.0, 1.0), bar_r.height())), 4.0, LIT);
             ui.painter().text(pos2(bar_r.left(), bar_r.top() - 10.0), Align2::LEFT_CENTER, format!("Exporting {:.0}%", prog * 100.0), f(11.5), DIM);
             if button(ui, cancel_r, "exp-abort", "", "Cancel", false, Kind::Ghost).clicked() {
                 s.actions.push(Action::CancelSuiteExport);

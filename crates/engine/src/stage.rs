@@ -75,6 +75,15 @@ pub enum StageMode {
     Programs(Vec<String>),
 }
 
+/// The stage window open now, by its handle; 0 for none. The window program
+/// places it (off screen, at full size) and asks for it here.
+static OPEN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// The output window, while there is one.
+pub fn window() -> Option<isize> {
+    Some(OPEN.load(Relaxed)).filter(|handle| *handle != 0)
+}
+
 /// The stage window and the thread that answers Windows for it.
 pub struct StageWindow {
     pub handle: isize,
@@ -99,6 +108,8 @@ impl StageWindow {
                     WM_GETMINMAXINFO => {
                         let info = &mut *(lparam.0 as *mut MINMAXINFO);
                         info.ptMinTrackSize = POINT { x: 320, y: 200 };
+                        // As large as the largest display, off screen, whatever its frame.
+                        info.ptMaxTrackSize = POINT { x: 8192, y: 8192 };
                         LRESULT(0)
                     }
                     _ => DefWindowProcW(window, message, wparam, lparam),
@@ -132,7 +143,10 @@ impl StageWindow {
             })
             .ok()?;
         match told.recv() {
-            Ok(Some(handle)) => Some(Self { handle, thread: Some(thread) }),
+            Ok(Some(handle)) => {
+                OPEN.store(handle, Relaxed);
+                Some(Self { handle, thread: Some(thread) })
+            }
             _ => {
                 let _ = thread.join();
                 None
@@ -143,6 +157,7 @@ impl StageWindow {
 
 impl Drop for StageWindow {
     fn drop(&mut self) {
+        let _ = OPEN.compare_exchange(self.handle, 0, Relaxed, Relaxed);
         unsafe {
             let _ = PostMessageW(Some(HWND(self.handle as _)), CLOSE, WPARAM(0), LPARAM(0));
         }
@@ -321,6 +336,10 @@ pub enum StagePick {
     One(StageSource),
     /// These two side by side, each in its half of the window.
     Two(StageSource, StageSource),
+    /// Whichever of these the user is in, one at a time: a program whose
+    /// window is in front, or else the display the window in front is on.
+    /// When the user is in none of them, what is on show stays.
+    Follow(Vec<StageSource>),
 }
 
 impl StagePick {
@@ -329,6 +348,7 @@ impl StagePick {
             StagePick::Front => Vec::new(),
             StagePick::One(one) => vec![one],
             StagePick::Two(one, two) => vec![one, two],
+            StagePick::Follow(_) => Vec::new(),
         }
     }
 }
@@ -384,6 +404,19 @@ fn find(source: &StageSource, skip: &[isize], displays: usize) -> Option<Found> 
     }
 }
 
+/// What a set followed shows, given the window in front (its handle and
+/// program) and where a window is (`display_of`): the program's window if it
+/// is in the set, else the display the window is on if that is. `None`: the
+/// user is in none of them.
+fn followed(set: &[StageSource], front: Option<(isize, String)>, display_of: impl Fn(isize) -> Option<usize>) -> Option<Vec<Found>> {
+    let (window, program) = front?;
+    if set.iter().any(|source| matches!(source, StageSource::Program(name) if !name.is_empty() && program.starts_with(name.as_str()))) {
+        return Some(vec![Found::Window(window, program)]);
+    }
+    let display = display_of(window)?;
+    set.contains(&StageSource::Display(display)).then(|| vec![Found::Display(display)])
+}
+
 /// Whether a program is one the stage may show.
 fn listed(program: &str, programs: &[String]) -> bool {
     programs.iter().any(|name| !name.is_empty() && program.starts_with(name.as_str()))
@@ -396,6 +429,8 @@ pub struct StageFeed {
     /// What was picked by hand (a hotkey, the switcher): shown whatever is in
     /// front, until [`StagePick::Front`] hands back to the program in front.
     pinned: Arc<Mutex<StagePick>>,
+    /// The programs whose windows are on show, for the output window's sound.
+    pub on_show: Arc<Mutex<Vec<String>>>,
     quit: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -405,9 +440,10 @@ impl StageFeed {
     /// user what could not be shown.
     pub fn start(stage: isize, programs: Vec<String>, alerts: Board, tell: impl Fn(String) + Send + 'static) -> Self {
         let (programs, pinned, quit) = (Arc::new(Mutex::new(programs)), Arc::new(Mutex::new(StagePick::Front)), Arc::new(AtomicBool::new(false)));
-        let (list, pick, stop) = (programs.clone(), pinned.clone(), quit.clone());
-        let thread = std::thread::Builder::new().name("kaleido-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop, &alerts, &tell)).ok();
-        Self { programs, pinned, quit, thread }
+        let (list, pick, stop, on_show) = (programs.clone(), pinned.clone(), quit.clone(), Arc::new(Mutex::new(Vec::new())));
+        let shows = on_show.clone();
+        let thread = std::thread::Builder::new().name("kaleido-stage-feed".into()).spawn(move || feed(stage, &list, &pick, &stop, &alerts, &tell, &shows)).ok();
+        Self { programs, pinned, on_show, quit, thread }
     }
 
     /// Show this, whatever is in front; [`StagePick::Front`] follows the
@@ -475,7 +511,7 @@ impl Shown {
     }
 }
 
-fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, quit: &AtomicBool, alerts: &Board, tell: &dyn Fn(String)) {
+fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, quit: &AtomicBool, alerts: &Board, tell: &dyn Fn(String), on_show: &Mutex<Vec<String>>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -485,12 +521,33 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
     let mut list_before: Option<Vec<String>> = None;
     // What could not all be captured, and when: it is not tried again at every look.
     let mut refused: Option<(Vec<Found>, Instant)> = None;
+    // When whose sound goes with what is shown was last worked out: a display's
+    // windows come and go, so once a second.
+    let mut heard_looked: Option<Instant> = None;
     while !quit.load(Relaxed) {
+        if heard_looked.is_none_or(|when| when.elapsed() >= Duration::from_secs(1)) {
+            heard_looked = Some(Instant::now());
+            let heard: Vec<String> = shown.as_ref().map_or(Vec::new(), |opened| {
+                opened
+                    .found()
+                    .into_iter()
+                    .flat_map(|found| match found {
+                        Found::Window(_, program) => vec![program],
+                        Found::Display(at) => desktop::programs_of(crate::Target::Display(at)),
+                    })
+                    .collect()
+            });
+            *on_show.lock().unwrap() = heard;
+        }
         if looked.elapsed() >= LOOK {
             looked = Instant::now();
             let list = programs.lock().unwrap().clone();
             let pick = pinned.lock().unwrap().clone();
             let want = match &pick {
+                StagePick::Follow(set) => {
+                    let now = shown.as_ref().map(Shown::found).unwrap_or_default();
+                    followed(set, desktop::front_window(), desktop::display_of).filter(|want| *want != now)
+                }
                 StagePick::Front => {
                     // A program the user has just taken off the list is not shown any more.
                     let unlisted = shown.as_ref().is_some_and(|now| now.found().iter().any(|found| matches!(found, Found::Window(_, program) if !listed(program, &list))));
@@ -520,6 +577,7 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
                 shown = Shown::open(&want, stage, alerts, if again { quiet } else { tell });
                 let whole = shown.as_ref().is_some_and(|opened| opened.found() == want);
                 refused = (!whole).then(|| (want, Instant::now()));
+                heard_looked = None;
             }
             list_before = Some(list);
         }
@@ -548,6 +606,18 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Screen 1 and Discord followed: Discord's window when it is in front, and
+    /// screen 1 when the game on it is; a window on screen 2 changes nothing.
+    #[test]
+    fn a_set_followed_shows_the_window_or_the_screen_the_user_is_in() {
+        let set = vec![StageSource::Display(0), StageSource::Program("discord".into())];
+        let on = |window: isize| if window == 3 { Some(1) } else { Some(0) };
+        assert_eq!(followed(&set, Some((1, "discord".into())), on), Some(vec![Found::Window(1, "discord".into())]));
+        assert_eq!(followed(&set, Some((2, "dota2".into())), on), Some(vec![Found::Display(0)]));
+        assert_eq!(followed(&set, Some((3, "spotify".into())), on), None, "on screen 2: what is on show stays");
+        assert_eq!(followed(&set, None, on), None);
+    }
 
     #[test]
     fn a_listed_name_takes_in_longer_program_names_it_begins() {

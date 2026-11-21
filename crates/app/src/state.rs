@@ -36,8 +36,11 @@ pub enum Action {
     /// Mark this moment in the recording and in instant replay.
     #[allow(dead_code)]
     Bookmark,
-    /// Go live, or end the stream.
+    /// Go live, or end the stream. Nothing asks for it while the Stream page is hidden.
+    #[allow(dead_code)]
     Stream,
+    /// Mark a part of this display on the display itself, for a mode: 0 instant replay, 1 recording.
+    MarkPart(usize, usize),
     /// Work for the thread that reads saved files.
     Ask(Ask),
     /// Add a Library or local file to Suite's Media bin (without leaving the current tab).
@@ -84,17 +87,24 @@ pub struct Pick {
     pub part: Option<[u32; 4]>,
 }
 
-/// A source recorded beside the main one, as picked on the Video page.
+/// A source recorded beside the main one.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Extra {
     pub target: Target,
     /// Its video's height and frame rate, as places in `SIZES` and `RATES`.
     pub size: usize,
     pub rate: usize,
+    /// In instant replay (`REPLAY`), recording (`RECORD`), or both.
+    pub roles: u8,
 }
 
-/// How many sources can be recorded beside the main one.
-pub const EXTRAS: usize = 2;
+/// The modes a source can be in, as bits of `Extra::roles`.
+pub const REPLAY: u8 = 1;
+pub const RECORD: u8 = 2;
+
+/// How many sources can be recorded beside the main one: enough for instant
+/// replay of three displays and a recording of two windows at once.
+pub const EXTRAS: usize = 4;
 
 /// A video open in the trim view. Times are seconds into the video.
 pub struct Trim {
@@ -200,7 +210,7 @@ pub struct State {
     /// music tracks), `apps.leave` (recorded nowhere) and `apps.record`
     /// (recorded by themselves).
     pub words: HashMap<&'static str, String>,
-    /// Each hotkey as its text, such as "Alt + F10", by its setting's key.
+    /// Each hotkey as its text, such as "Alt + C", by its setting's key.
     pub keys: HashMap<&'static str, String>,
     /// The hotkey setting that is waiting for the user to press its new keys.
     pub binding: Option<&'static str>,
@@ -208,7 +218,20 @@ pub struct State {
     /// first, as `switcher::pair_text` writes them.
     pub pairs: Vec<String>,
     pub tab: usize,
+    /// What the main window shows: 0 the wall of tiles, 1 the library, 2 every setting.
     pub side: usize,
+    /// The tile of the wall that is open in place to its full options.
+    pub open: Option<crate::wall::T>,
+    /// The mode the wall shows: 0 instant replay, 1 recording, 2 the output for Discord.
+    pub mode: usize,
+    /// What recording captures, when it is not what instant replay captures.
+    pub rec_target: Option<Target>,
+    /// Where the sound for Discord is played, by the output's id; `None` picks a quiet one.
+    pub stage_output: Option<String>,
+    /// The sound outputs there are, looked at now and then.
+    pub outputs: Vec<kaleido_engine::SoundOutput>,
+    /// A still of it, when it is another source than instant replay's: the preview is instant replay's.
+    pub rec_still: Option<eframe::egui::TextureHandle>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
     pub scrub: f32,
     /// When the countdown ends and the recording starts, if one is running.
@@ -238,6 +261,9 @@ pub struct State {
     /// Bytes free on the drive the output folder is on.
     pub free: Option<u64>,
     pub preview: Option<eframe::egui::TextureHandle>,
+    /// What the output window for Discord shows now, taken from it twice a
+    /// second: the window itself is out of sight, so this is where it is seen.
+    pub on_air: Option<eframe::egui::TextureHandle>,
     pub suite: SuiteState,
     pub update: UpdateState,
     pub actions: Vec<Action>,
@@ -269,6 +295,12 @@ impl State {
             binding: None,
             tab: 0,
             side: 0,
+            open: None,
+            mode: 0,
+            rec_target: None,
+            rec_still: None,
+            stage_output: None,
+            outputs: Vec::new(),
             scrub: 0.0,
             countdown: None,
             toast: None,
@@ -286,6 +318,7 @@ impl State {
             thumbs: None,
             free: None,
             preview: None,
+            on_air: None,
             suite: SuiteState::new(win::downloads()),
             update: UpdateState::default(),
             actions: Vec::new(),
@@ -303,17 +336,17 @@ impl State {
     /// The choices of a setting that this PC can really do, by number; the rest
     /// are not offered. `None` for a setting that does not depend on the PC.
     pub fn offered(&self, key: &str) -> Option<Vec<usize>> {
-        let source = self.picked();
+        let source = if key.starts_with("rec.") { self.picked_for(self.recorded()) } else { self.picked() };
         let source = source.as_ref();
         let fits = |test: &dyn Fn(usize, &Source) -> bool, count: usize| (0..count).filter(|&i| source.is_none_or(|source| test(i, source))).collect();
         match key {
             // Every rate, on any display. Above the display's own rate the extra
             // frames are repeats, which the setting says; the owner asked for 240
             // to be there whatever the display.
-            "video.rate" => Some((0..RATES.len()).collect()),
+            "video.rate" | "rec.rate" => Some((0..RATES.len()).collect()),
             // Never larger than the display.
-            "video.size" => Some(fits(&|i, source| SIZES[i].is_none_or(|height| height < source.height), SIZES.len())),
-            "video.codec" => Some((0..CODECS.len()).filter(|&i| self.codecs.contains(&CODECS[i])).collect()),
+            "video.size" | "rec.size" => Some(fits(&|i, source| SIZES[i].is_none_or(|height| height < source.height), SIZES.len())),
+            "video.codec" | "rec.codec" => Some((0..CODECS.len()).filter(|&i| self.codecs.contains(&CODECS[i])).collect()),
             _ => None,
         }
     }
@@ -321,10 +354,20 @@ impl State {
     /// The source being captured, if it is still there. A part of a display has
     /// the part's size and the display's refresh rate.
     pub fn picked(&self) -> Option<Source> {
-        match self.target {
+        self.picked_for(self.target)
+    }
+
+    /// What recording captures: its own source, or instant replay's.
+    pub fn recorded(&self) -> Target {
+        self.rec_target.unwrap_or(self.target)
+    }
+
+    /// A source, if it is still there, as `picked` gives instant replay's.
+    pub fn picked_for(&self, target: Target) -> Option<Source> {
+        match target {
             Target::Region(display, [.., width, height]) => {
                 let whole = self.sources.iter().find(|source| source.target == Target::Display(display))?;
-                Some(Source { name: format!("Part of {}", whole.name.split(" · ").next().unwrap_or_default()), width, height, refresh: whole.refresh, target: self.target })
+                Some(Source { name: format!("Part of {}", whole.name.split(" · ").next().unwrap_or_default()), width, height, refresh: whole.refresh, target })
             }
             target => self.sources.iter().find(|source| source.target == target).cloned(),
         }
@@ -384,7 +427,7 @@ impl State {
             .filter_map(|slot| {
                 let also = self.extras[slot].filter(|also| also.target != main)?;
                 let (sizes, rates) = self.extra_offered(slot);
-                Some((slot, kaleido_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)] }))
+                Some((slot, kaleido_engine::ExtraSource { target: also.target, height: SIZES[nearest(&sizes, also.size)], fps: RATES[nearest(&rates, also.rate)], roles: kaleido_engine::Roles { replay: also.roles & REPLAY != 0, record: also.roles & RECORD != 0 } }))
             })
             .collect()
     }
@@ -398,8 +441,34 @@ impl State {
     /// Puts a source in a slot, or with `None` empties it. A new one is
     /// recorded at its own size and 60 fps, or its display's rate if lower.
     pub fn set_extra(&mut self, slot: usize, target: Option<Target>) {
-        self.extras[slot] = target.map(|target| Extra { target, size: 0, rate: 2 });
+        let roles = self.extras[slot].map_or(REPLAY | RECORD, |was| was.roles);
+        self.extras[slot] = target.map(|target| Extra { target, size: 0, rate: 2, roles });
         self.changed = true;
+    }
+
+    /// Adds a source to one mode: into a free slot, or into the slot that has
+    /// it already, which is then in both. False when every slot is taken.
+    pub fn add_to(&mut self, target: Target, role: u8) -> bool {
+        if let Some(also) = self.extras.iter_mut().flatten().find(|also| also.target == target) {
+            also.roles |= role;
+            self.changed = true;
+            return true;
+        }
+        let Some(slot) = self.extras.iter().position(Option::is_none) else { return false };
+        self.extras[slot] = Some(Extra { target, size: 0, rate: 2, roles: role });
+        self.changed = true;
+        true
+    }
+
+    /// Takes a source out of one mode; out of both, its slot is free again.
+    pub fn remove_from(&mut self, slot: usize, role: u8) {
+        if let Some(also) = &mut self.extras[slot] {
+            also.roles &= !role;
+            if also.roles == 0 {
+                self.extras[slot] = None;
+            }
+            self.changed = true;
+        }
     }
 
     /// A setting's value, moved to the nearest offered choice at or below it when
@@ -456,7 +525,7 @@ impl State {
 
     /// The length the replay buffer is set to.
     pub fn replay_length(&self) -> Duration {
-        Duration::from_secs([15, 30, 60, 120, 300, 600, 1200, 1800, 3600][self.get("replay.keep")])
+        Duration::from_secs(REPLAY_STOPS[self.get("replay.length").min(REPLAY_STOPS.len() - 1)])
     }
     /// How much the clip hotkey saves. An hour stands for "everything kept": the
     /// engine gives what it has when asked for more.
@@ -554,8 +623,67 @@ impl State {
             },
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
             resize: [kaleido_engine::Resize::Fit, kaleido_engine::Resize::Stretch, kaleido_engine::Resize::NewFile][self.get("video.resize")],
-            extra_sources: self.extra_sources().into_iter().map(|(_, source)| source).collect(),
+            extra_sources: self.engine_extras(),
+            main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
+            record: self.record_profile(),
+            stage_sound: (self.get("stage.sound") == 1).then(|| kaleido_engine::StageSound { shown: self.get("stage.sound.shown") == 1, always: self.programs("apps.stage.sound"), never: self.programs("apps.stage.mute"), output: self.stage_output.clone() }),
         }
+    }
+
+    /// The display a source is on, for a display or a part of one.
+    fn display_of(target: Target) -> Option<usize> {
+        match target {
+            Target::Display(display) | Target::Region(display, _) => Some(display),
+            Target::Window(_) => None,
+        }
+    }
+
+    /// Recording records what instant replay captures, the same display at
+    /// least (a part of it, or all of it): one capture serves both.
+    pub fn records_main(&self) -> bool {
+        let rec = self.recorded();
+        rec == self.target || (Self::display_of(rec).is_some() && Self::display_of(rec) == Self::display_of(self.target))
+    }
+
+    /// The extra sources, with recording's own source among them when it is
+    /// another than instant replay's.
+    fn engine_extras(&self) -> Vec<kaleido_engine::ExtraSource> {
+        let mut out: Vec<kaleido_engine::ExtraSource> = self.extra_sources().into_iter().map(|(_, source)| source).collect();
+        if !self.records_main() {
+            let rec = self.recorded();
+            match out.iter_mut().find(|source| source.target == rec) {
+                Some(there) => there.roles.record = true,
+                None => out.push(kaleido_engine::ExtraSource { target: rec, height: SIZES[self.chosen("rec.size")], fps: RATES[self.chosen("rec.rate")], roles: kaleido_engine::Roles { replay: false, record: true } }),
+            }
+        }
+        out
+    }
+
+    /// Recording's own picture and sound, when they are not instant replay's.
+    fn record_profile(&self) -> Option<kaleido_engine::RecordProfile> {
+        let own_part = self.records_main() && self.recorded() != self.target;
+        let part = match self.recorded() {
+            Target::Region(_, part) => Some(part),
+            _ => None,
+        };
+        let profile = kaleido_engine::RecordProfile {
+            part,
+            whole_or_part: own_part,
+            height: SIZES[self.chosen("rec.size")],
+            fps: RATES[self.chosen("rec.rate")],
+            codec: CODECS[self.chosen("rec.codec")],
+            quality: [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")],
+            bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("rec.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            system_audio: self.get("rec.system") == 1,
+            microphone: self.get("rec.mic") == 1,
+            separate_audio: self.get("rec.tracks") != 0,
+            program_tracks: if self.get("rec.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
+            audio_kilobits: [128, 160, 192][self.get("rec.arate")],
+        };
+        // The same as instant replay's: one encoder serves both, and the card keeps one free.
+        let same = ["size", "rate", "codec", "quality", "bitrate"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
+            && [("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")].iter().all(|(a, b)| self.get(a) == self.get(b));
+        (!same || own_part).then_some(profile)
     }
 
     /// Lists the output folder and the per-program folders in it, newest first.
@@ -762,11 +890,20 @@ impl State {
             Target::Region(display, [left, top, width, height]) => lines.push(format!("source=part:{display}:{left},{top},{width},{height}")),
             Target::Window(_) => {}
         }
-        // The same for the sources recorded beside it: a display, its size and its rate.
+        // The same for recording's own source.
+        match self.rec_target {
+            Some(Target::Display(display)) => lines.push(format!("rec.source={display}")),
+            Some(Target::Region(display, [left, top, width, height])) => lines.push(format!("rec.source=part:{display}:{left},{top},{width},{height}")),
+            _ => {}
+        }
+        // The same for the sources recorded beside it: a display, its size, its rate and its modes.
         for (slot, also) in self.extras.iter().enumerate() {
-            if let Some(Extra { target: Target::Display(display), size, rate }) = also {
-                lines.push(format!("also{}={display}:{size}:{rate}", slot + 1));
+            if let Some(Extra { target: Target::Display(display), size, rate, roles }) = also {
+                lines.push(format!("also{}={display}:{size}:{rate}:{roles}", slot + 1));
             }
+        }
+        if let Some(output) = &self.stage_output {
+            lines.push(format!("stage.sound.output={output}"));
         }
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
@@ -787,28 +924,43 @@ impl State {
     /// Reads what `save` wrote. Lines it does not understand are skipped, so a
     /// file from an older or newer version does no harm.
     pub fn load(&mut self, file: &Path) {
-        for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
+        let read = |value: &str| {
+            let part = value.strip_prefix("part:").and_then(|rest| rest.split_once(':')).map(|(display, part)| (display.parse(), part.split(',').filter_map(|number| number.parse().ok()).collect::<Vec<u32>>()));
+            match part {
+                Some((Ok(display), numbers)) if numbers.len() == 4 => Target::Region(display, [numbers[0], numbers[1], numbers[2], numbers[3]]),
+                Some(_) => Target::Display(0),
+                None => Target::Display(value.parse().unwrap_or(0)),
+            }
+        };
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key {
-                "source" => {
-                    let part = value.strip_prefix("part:").and_then(|rest| rest.split_once(':')).map(|(display, part)| (display.parse(), part.split(',').filter_map(|number| number.parse().ok()).collect::<Vec<u32>>()));
-                    self.target = match part {
-                        Some((Ok(display), numbers)) if numbers.len() == 4 => Target::Region(display, [numbers[0], numbers[1], numbers[2], numbers[3]]),
-                        Some(_) => Target::Display(0),
-                        None => Target::Display(value.parse().unwrap_or(0)),
-                    };
-                }
-                "also1" | "also2" => {
+                "source" => self.target = read(value),
+                "rec.source" => self.rec_target = Some(read(value)),
+                "stage.sound.output" if !value.is_empty() => self.stage_output = Some(value.to_owned()),
+                "also1" | "also2" | "also3" | "also4" => {
                     let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
-                    let slot = if key == "also1" { 0 } else { 1 };
-                    if let [display, size, rate] = numbers[..] {
-                        self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1) });
-                    }
+                    let slot = key[4..].parse::<usize>().unwrap_or(1) - 1;
+                    // Before 0.29 an extra source was in both modes.
+                    let (display, size, rate, roles) = match numbers[..] {
+                        [display, size, rate] => (display, size, rate, (REPLAY | RECORD) as usize),
+                        [display, size, rate, roles] => (display, size, rate, roles),
+                        _ => continue,
+                    };
+                    self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1), roles: (roles as u8 & (REPLAY | RECORD)).max(1) });
                 }
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
                 "knob.microphone" => self.knob[MICROPHONE] = value.parse().unwrap_or(self.knob[MICROPHONE]).clamp(0.0, 1.0),
 
+                // Before 0.26 the length was one of nine: it becomes the same length among today's.
+                "replay.keep" => {
+                    let old = [15, 30, 60, 120, 300, 600, 1200, 1800, 3600];
+                    if let Some(at) = value.parse::<usize>().ok().and_then(|i| old.get(i)).and_then(|secs| REPLAY_STOPS.iter().position(|stop| stop == secs)) {
+                        self.values.insert("replay.length", at);
+                    }
+                }
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
                 "stage.pair" if crate::switcher::pair_from(value).is_some() && self.pairs.len() < crate::switcher::PAIRS => self.pairs.push(value.to_owned()),
                 "tags" => {
@@ -823,6 +975,8 @@ impl State {
                         // The list Kaleido itself wrote before 0.15 gives way to today's, which knows more programs.
                         (Some(("apps.voice", settings::Ctl::Words(_))), _) if value == "discord,discordptb,discordcanary,teamspeak,ts3client_win64,mumble,skype,ms-teams,zoom,slack,telegram" => {}
                         (Some((key, settings::Ctl::Words(_) | settings::Ctl::Text(_) | settings::Ctl::Secret(_) | settings::Ctl::File(_))), _) => drop(self.words.insert(key, value.to_owned())),
+                        // An F-key default from before 0.26, never changed, gives way to today's.
+                        (Some((key, settings::Ctl::Key(_))), _) if settings::OLD_KEYS.contains(&(key, value)) => {}
                         // A hotkey that cannot be read (an older file held a number here) keeps its default.
                         (Some((key, settings::Ctl::Key(_))), _) => {
                             if crate::hotkey::parse(value).is_some() {
@@ -840,8 +994,22 @@ impl State {
                 }
             }
         }
+        if !text.contains("rec.size=") {
+            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.bitrate", "video.bitrate"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
+                self.values.insert(own, self.values[shared]);
+            }
+        }
+        if self.rec_target == Some(self.target) {
+            self.rec_target = None;
+        }
     }
 }
+
+/// The lengths instant replay can keep, in seconds, as the owner asked for them
+/// (2026-11-21): every 15 seconds to 2:30, every 30 to 10 minutes, every minute
+/// to 20, then every 5 to the hour.
+pub const REPLAY_STOPS: [u64; 43] = [15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420, 450, 480, 510, 540, 570, 600, 660, 720, 780, 840, 900, 960, 1020, 1080, 1140, 1200, 1500, 1800, 2100, 2400, 2700, 3000, 3300, 3600];
+pub const REPLAY_WORDS: [&str; 43] = ["15 s", "30 s", "45 s", "1:00", "1:15", "1:30", "1:45", "2:00", "2:15", "2:30", "3:00", "3:30", "4:00", "4:30", "5:00", "5:30", "6:00", "6:30", "7:00", "7:30", "8:00", "8:30", "9:00", "9:30", "10:00", "11 min", "12 min", "13 min", "14 min", "15 min", "16 min", "17 min", "18 min", "19 min", "20 min", "25 min", "30 min", "35 min", "40 min", "45 min", "50 min", "55 min", "60 min"];
 
 /// How many tracks "Per program" keeps for programs: a game, voice chat, music
 /// and one more. A free one is written all the same, as silence.
@@ -969,7 +1137,7 @@ mod tests {
         assert!(!loaded.settings().separate_audio && loaded.settings().program_tracks == 0);
         assert_eq!(loaded.settings().left_out, ["spotify"], "left out whatever the tracks");
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
-        assert_eq!(loaded.hotkeys()[1].0, "Alt + F9", "a hotkey that was not changed keeps its default");
+        assert_eq!(loaded.hotkeys()[1].0, "Alt + R", "a hotkey that was not changed keeps its default");
         // No stream key, no stream. With one: the service's own address, or the user's.
         assert_eq!(loaded.stream_to(), None);
         loaded.words.insert("stream.key", " live_123 ".into());
@@ -989,7 +1157,7 @@ mod tests {
         // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
         let keys = state.hotkeys();
         assert_eq!(keys.len(), 20);
-        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Shift + 5", "Ctrl + Shift + 6", "Ctrl + Shift + 7", "Ctrl + Shift + 8"]);
+        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Alt + 5", "Ctrl + Alt + 6", "Ctrl + Alt + 7", "Ctrl + Alt + 8"]);
         assert!(keys.iter().all(|(_, key)| key.is_some()));
         let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
         assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");
@@ -1004,7 +1172,44 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(state.settings().fps, 60, "an out-of-range value must not be taken");
         assert_eq!(state.settings().quality, Quality::Low, "a good line after bad ones is still read");
-        assert_eq!((state.keys["key.clip"].as_str(), state.keys["key.record"].as_str()), ("Alt + F10", "Alt + F9"), "a hotkey that cannot be registered is not taken");
+        assert_eq!((state.keys["key.clip"].as_str(), state.keys["key.record"].as_str()), ("Alt + C", "Alt + R"), "a hotkey that cannot be registered is not taken");
+    }
+
+    #[test]
+    fn the_old_f_key_defaults_give_way_to_alt_keys_but_a_changed_hotkey_stays() {
+        let file = std::env::temp_dir().join(format!("kaleido-settings-old-keys-{}.txt", std::process::id()));
+        std::fs::write(&file, "key.clip=Alt + F10\nkey.record=Alt + F9\nkey.stage1=Ctrl + Alt + 1\nkey.sound4=Ctrl + Shift + 8\nkey.shot=Ctrl + Shift + F1\n").unwrap();
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let key = |k: &str| state.keys[k].clone();
+        assert_eq!([key("key.clip"), key("key.record"), key("key.stage1"), key("key.sound4")], ["Alt + C", "Alt + R", "Alt + 1", "Ctrl + Alt + 8"]);
+        assert_eq!(key("key.shot"), "Ctrl + Shift + F1", "one the user set is theirs");
+        let fresh = State::new(PathBuf::from("C:\\Clips"));
+        assert!(fresh.hotkeys().iter().all(|(text, _)| !text.contains("+ F") && !text.contains("Shift")), "no default needs an F-key, or Shift (Alt + Shift switches the keyboard language)");
+    }
+
+    /// A replay length saved as one of the nine of before 0.26 is the same
+    /// length among today's steps, and today's survive a save.
+    #[test]
+    fn an_old_replay_length_keeps_its_length() {
+        let file = std::env::temp_dir().join(format!("kaleido-settings-replay-{}.txt", std::process::id()));
+        for (old, secs) in [(0, 15), (3, 120), (4, 300), (6, 1200), (8, 3600)] {
+            std::fs::write(&file, format!("replay.keep={old}\n")).unwrap();
+            let mut state = State::new(PathBuf::from("C:\\Clips"));
+            state.load(&file);
+            assert_eq!(state.replay_length(), Duration::from_secs(secs));
+        }
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        assert_eq!(state.replay_length(), Duration::from_secs(120), "two minutes by default");
+        state.set("replay.length", REPLAY_STOPS.iter().position(|&stop| stop == 165 + 15).unwrap());
+        state.save(&file);
+        let mut again = State::new(PathBuf::from("C:\\Clips"));
+        again.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(again.replay_length(), Duration::from_secs(180));
+        assert_eq!(REPLAY_STOPS.len(), REPLAY_WORDS.len());
+        assert!(REPLAY_STOPS.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
     #[test]
@@ -1214,7 +1419,7 @@ mod tests {
         let mut next = State::new(PathBuf::from("C:\\Clips"));
         next.load(&file);
         let _ = std::fs::remove_file(&file);
-        assert_eq!(next.extras, [state.extras[0], None]);
+        assert_eq!(next.extras, [state.extras[0], None, None, None]);
 
         // One that has become the main source is not recorded twice, nor a display a part of which is the main source.
         state.target = Target::Window(7);
@@ -1226,7 +1431,7 @@ mod tests {
         state.target = Target::Display(0);
         state.sources.truncate(1);
         state.settle_source();
-        assert_eq!(state.extras, [None, Some(Extra { target: Target::Window(7), size: 0, rate: 2 })]);
+        assert_eq!(state.extras, [None, Some(Extra { target: Target::Window(7), size: 0, rate: 2, roles: REPLAY | RECORD }), None, None]);
     }
 
     #[test]

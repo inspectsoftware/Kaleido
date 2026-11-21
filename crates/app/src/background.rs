@@ -55,6 +55,15 @@ pub struct Shared {
     pub clip: Arc<AtomicU64>,
     /// The user asked for the window, from the tray or by starting Kaleido again.
     pub show: Arc<AtomicBool>,
+    /// The view the window should open on when it shows, as `State::side` + 1;
+    /// 0 leaves it as it was. Set by the overlay's Gallery and Settings.
+    pub show_view: Arc<AtomicUsize>,
+    /// The programs muted for the stream, for the switcher.
+    pub stage_muted: Arc<Mutex<Vec<String>>>,
+    /// How long instant replay keeps, in seconds, for the overlay.
+    pub replay_length: Arc<AtomicU64>,
+    /// Keep the output window for Discord out of sight (`stage_place`).
+    pub stage_hidden: Arc<AtomicBool>,
     /// The user chose Quit in the tray menu, or Windows is closing us.
     pub quit: Arc<AtomicBool>,
     /// Set by the window to end the thread.
@@ -172,6 +181,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // program in front again whenever the output window stops showing
         // listed programs, as the engine's own feed starts again then.
         let current = std::cell::RefCell::new(StagePick::Front);
+        let mut placed = crate::stage_place::Placed::default();
         let mut picks_before = false;
         // What hotkeys and clicks picked, to carry out once their messages are handled.
         let chosen = std::cell::RefCell::new(Vec::<Picked>::new());
@@ -201,10 +211,10 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     // The same program again goes back to the program in front.
                     let pick = program_pick(&program, &current.borrow());
                     let name = if pick == StagePick::Front { "the program in front".to_owned() } else { program_name(&program) };
-                    chosen.borrow_mut().push(Picked { choice: Choice::Show(pick), name, pair: None });
+                    chosen.borrow_mut().push(Picked { choice: Choice::Show(pick), name, pair: None, mode: 0 });
                 }
             }
-            11 => chosen.borrow_mut().push(Picked { choice: Choice::Show(StagePick::Front), name: "the program in front".into(), pair: None }),
+            11 => chosen.borrow_mut().push(Picked { choice: Choice::Show(StagePick::Front), name: "Follow me".into(), pair: None, mode: 0 }),
             13..=16 => match shared.alerts.lock().unwrap().get(action - 13).cloned().flatten() {
                 Some(alert) => engine.send(Command::Alert(alert)),
                 None => shared.events.lock().unwrap().push(Event::Failed(format!("Picture {} has no file yet (Alerts page)", action - 12))),
@@ -315,6 +325,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                                 (Some(open), crate::hook::Said::Open(by)) if !open.is_open() => {
                                     let entries = crate::switcher::entries(&crate::switcher::Desk::now(), &shared.stage_pairs.lock().unwrap());
                                     open.open(entries, shown(&current.borrow()).as_ref(), Some(by), keys_hint(&shared));
+                                    open.set_muted(shared.stage_muted.lock().unwrap().clone());
                                 }
                                 (Some(open), heard) => {
                                     if let Some(done) = open.said(heard) {
@@ -346,6 +357,8 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 shared.events.lock().unwrap().extend(events);
                 wake();
             }
+            // The output window for Discord, out of sight or in it.
+            crate::stage_place::keep(&mut placed, shared.stage_hidden.load(Relaxed));
             // The overlay paints again when what it shows changes or it was pointed at.
             if let Some(overlay) = overlay.as_mut().filter(|overlay| overlay.is_open()) {
                 let view = crate::overlay::view(&engine.snapshot(), &shared, shown(&current.borrow()));
@@ -356,7 +369,12 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                         shared.switches.lock().unwrap().flipped.push(key);
                         wake();
                     }
-                    None => {}
+                    Some(crate::overlay::Pick::Open(view)) => {
+                        shared.show_view.store(view + 1, Relaxed);
+                        shared.show.store(true, Relaxed);
+                        wake();
+                    }
+                    Some(crate::overlay::Pick::Close) | None => {}
                 }
             }
             // The switcher, opened for the mouse; open with its keys; or after a pick, saying what is on show.
@@ -367,7 +385,8 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                         shared.switch.lock().unwrap().closed();
                     } else {
                         let entries = crate::switcher::entries(&crate::switcher::Desk::now(), &shared.stage_pairs.lock().unwrap());
-                        switcher.open(entries, shown(&current.borrow()).as_ref(), None, "Click one to show it · + on one, then another: the two side by side · Esc closes".into());
+                        switcher.open(entries, shown(&current.borrow()).as_ref(), None, "Click one to show it · Esc closes".into());
+                        switcher.set_muted(shared.stage_muted.lock().unwrap().clone());
                         shared.switch.lock().unwrap().opened();
                     }
                 }
@@ -381,16 +400,25 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 finished.extend(switcher.step());
             }
             for done in finished.drain(..) {
-                shared.switch.lock().unwrap().closed();
-                if let Done::Picked(picked) = done {
-                    chosen.borrow_mut().push(picked);
+                match done {
+                    // A mute: the switcher stays open; the window carries it out.
+                    Done::Mute(program) => {
+                        shared.switches.lock().unwrap().muted.push(program);
+                        wake();
+                        continue;
+                    }
+                    Done::Picked(picked) => chosen.borrow_mut().push(picked),
+                    Done::Closed => {}
                 }
+                shared.switch.lock().unwrap().closed();
             }
             // What was picked: the window carries it out, as it may first have to
             // turn the output window on, or to listed programs.
             for picked in chosen.take() {
-                if let Choice::Show(pick) = &picked.choice {
-                    current.replace(pick.clone());
+                match &picked.choice {
+                    Choice::Show(pick) => drop(current.replace(pick.clone())),
+                    Choice::Follow(set) => drop(current.replace(StagePick::Follow(set.clone()))),
+                    Choice::Recorded => {}
                 }
                 if let Some(switcher) = &mut switcher {
                     switcher.say(format!("Kaleido Output: {}", picked.name));

@@ -221,7 +221,7 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
     let x = |time: f32| lerp(track.left()..=track.right(), (time / trim.length).clamp(0.0, 1.0));
     let y = track.center().y;
     p.hline(track.x_range(), y, Stroke::new(2.0, SUNK));
-    p.hline(x(trim.from)..=x(trim.to), y, Stroke::new(2.0, ACCENT));
+    p.hline(x(trim.from)..=x(trim.to), y, Stroke::new(2.0, LIT));
     for &mark in &trim.marks {
         p.vline(x(mark), (y - 12.0)..=(y - 5.0), Stroke::new(1.5, TEXT));
     }
@@ -284,7 +284,7 @@ fn toolbar(ui: &mut Ui, r: Rect, s: &mut State) {
 }
 
 /// "3 min ago", from a file's time.
-fn ago(time: SystemTime) -> String {
+pub fn ago(time: SystemTime) -> String {
     match time.elapsed().map_or(0, |d| d.as_secs()) {
         s if s < 60 => "Just now".to_owned(),
         s if s < 3600 => format!("{} min ago", s / 60),
@@ -345,7 +345,7 @@ fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
     card(ui, r, if over || picked { RAISED } else { PANEL });
     let p = ui.painter();
     if picked {
-        p.rect_stroke(r, R, Stroke::new(1.0, ACCENT), StrokeKind::Inside);
+        p.rect_stroke(r, R, Stroke::new(1.0, LIT), StrokeKind::Inside);
     }
     let pic = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(r.width() - 8.0, ((r.width() - 8.0) * 9.0 / 16.0).round()));
     thumbnail(ui, pic, s, &item);

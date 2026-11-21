@@ -389,7 +389,7 @@ pub(crate) fn aac_encoder(kilobits: u32) -> Result<(IMFTransform, IMFMediaType, 
 }
 
 /// One device being listened to.
-struct Input {
+pub(crate) struct Input {
     client: IAudioClient,
     reader: IAudioCaptureClient,
     channels: usize,
@@ -430,7 +430,7 @@ impl Input {
 
     /// Opens the sound of one process and the processes it started, with Windows'
     /// process loopback (Windows 10 version 2004 and later).
-    fn open_process(pid: u32) -> Result<Self> {
+    pub(crate) fn open_process(pid: u32) -> Result<Self> {
         unsafe {
             let mut target = AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
@@ -464,7 +464,7 @@ impl Input {
     // shortcut: rates other than 48 kHz are converted by straight-line
     // interpolation. Good enough for speech and game sound; use a filtered
     // resampler if a 44.1 kHz or 96 kHz device sounds dull or harsh.
-    fn read(&mut self, queue: &mut VecDeque<[f32; 2]>) -> Result<()> {
+    pub(crate) fn read(&mut self, queue: &mut VecDeque<[f32; 2]>) -> Result<()> {
         unsafe {
             while self.reader.GetNextPacketSize()? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
@@ -601,7 +601,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Opened_Impl {
 
 /// The processes that have a sound stream on the default output right now,
 /// playing or paused. Kaleido itself is left out.
-fn playing(devices: &IMMDeviceEnumerator) -> Vec<u32> {
+pub(crate) fn playing(devices: &IMMDeviceEnumerator) -> Vec<u32> {
     let mut found = Vec::new();
     unsafe {
         let sessions = (|| devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator())();
@@ -620,7 +620,7 @@ fn playing(devices: &IMMDeviceEnumerator) -> Vec<u32> {
 
 /// A process's program name: its file name without ".exe", as Task Manager
 /// shows it. A track is named after it.
-fn program(pid: u32) -> String {
+pub(crate) fn program(pid: u32) -> String {
     let path = crate::desktop::program_path(pid);
     path.and_then(|path| Some(path.file_stem()?.to_string_lossy().into_owned())).unwrap_or_default()
 }
@@ -893,5 +893,73 @@ mod tests {
         let list: Vec<(&str, Heard)> = list.iter().map(|(name, to)| (name.as_str(), *to)).collect();
         // Discord holds a track but is not playing; steam's capture is used for nothing.
         assert_eq!(list, [("chrome", Heard::Mix), ("cs2", Heard::Track(2)), ("Spotify", Heard::LeftOut), ("Discord", Heard::Track(3))]);
+    }
+}
+#[cfg(test)]
+mod muted {
+    use super::*;
+
+    /// What Discord would hear of a window of Kaleido's: the sound of Kaleido's
+    /// own process, through process loopback. Played with the process's own
+    /// session muted, so the user does not hear it: loopback does not get it either.
+    /// With KALEIDO_MUTE=0, quietly and unmuted, it does; with KALEIDO_ELSEWHERE
+    /// set too, on another output than the default, it still does.
+    /// cargo test -p kaleido-engine muted -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs a sound device"]
+    fn process_loopback_hears_a_program_after_its_volume_on_any_output() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            // With KALEIDO_ELSEWHERE set: on another output than the default one, which the user does not hear.
+            let default = devices.GetDefaultAudioEndpoint(eRender, eConsole).unwrap();
+            let device = match std::env::var("KALEIDO_ELSEWHERE") {
+                Ok(_) => {
+                    let all = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).unwrap();
+                    let mine = default.GetId().unwrap().to_string().unwrap();
+                    (0..all.GetCount().unwrap()).map(|i| all.Item(i).unwrap()).find(|d| d.GetId().unwrap().to_string().unwrap() != mine).expect("another output")
+                }
+                Err(_) => default,
+            };
+            println!("playing on {}", device.GetId().unwrap().to_string().unwrap());
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+            let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: 48_000, nAvgBytesPerSec: 48_000 * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 2_000_000, 0, &format, None).unwrap();
+            let volume: ISimpleAudioVolume = client.GetService().unwrap();
+            let muted = std::env::var("KALEIDO_MUTE").map_or(true, |v| v != "0");
+            volume.SetMute(muted, std::ptr::null()).unwrap();
+            let render: IAudioRenderClient = client.GetService().unwrap();
+            let size = client.GetBufferSize().unwrap();
+            client.Start().unwrap();
+            let mut listen = Input::open_process(std::process::id()).unwrap();
+            let (mut queue, mut phase, mut peak) = (VecDeque::new(), 0.0f32, 0.0f32);
+            let until = Instant::now() + Duration::from_millis(1500);
+            while Instant::now() < until {
+                let free = size - client.GetCurrentPadding().unwrap();
+                if free > 0 {
+                    let data = render.GetBuffer(free).unwrap() as *mut f32;
+                    for i in 0..free as usize {
+                        let v = (phase * std::f32::consts::TAU).sin() * if muted { 0.3 } else { 0.05 };
+                        phase = (phase + 440.0 / 48_000.0) % 1.0;
+                        *data.add(2 * i) = v;
+                        *data.add(2 * i + 1) = v;
+                    }
+                    render.ReleaseBuffer(free, 0).unwrap();
+                }
+                listen.read(&mut queue).unwrap();
+                peak = queue.drain(..).fold(peak, |peak, [l, r]| peak.max(l.abs()).max(r.abs()));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = client.Stop();
+            println!("muted {muted}, process loopback heard a peak of {peak:.4}");
+            // Found on this PC: process loopback hears a program after its own
+            // volume, so a muted Kaleido would be silent for Discord as well; it
+            // hears every output, so playing on one the user does not hear works.
+            if muted {
+                assert!(peak < 0.01, "a muted session was heard");
+            } else {
+                assert!(peak > 0.01, "process loopback hears nothing");
+            }
+        }
     }
 }

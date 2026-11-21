@@ -139,6 +139,8 @@ it to the tray; Quit is in the tray menu. Only one Kaleido runs: starting it aga
 brings the first one's window up. `KALEIDO_DATA=<folder>` moves its settings and
 default output there, which is how test runs stay out of the user's own files.
 
+The default hotkeys are Alt + one key (Alt + R records, Alt + C saves a clip, Alt + 1 to 4 pick the output window's programs), so they need no F row, and none holds Shift, which with Alt switches the keyboard language. `settings::OLD_KEYS` lists the F-key defaults before 0.26: a settings file holding one unchanged takes today's.
+
 The settings pages: Video, Replay, Audio, Hotkeys, Discord (the output window), Alerts, Output. The Stream page is kept with its settings but not shown (`settings::HIDDEN`): streaming to a service is not wanted for now. The tabs are as wide as their names, and their type gets smaller before a name would be cut.
 
 **Every control in the window works.** A setting that is not implemented yet is not
@@ -224,7 +226,7 @@ pick it says for a moment, at the top of the display in front, what is on show
 - A pick is carried out by the window, which owns the settings: the output
   window is turned on, and to listed programs (or to what is recorded), if it was
   not, before the pick goes to the engine, and a pair is remembered. The program
-  hotkeys go the same way, so Ctrl + Alt + 1 to 4 work whatever the output
+  hotkeys go the same way, so Alt + 1 to 4 work whatever the output
   window was set to; the same key again goes back to the program in front.
 
 Hotkeys are the user's: a click on one, then the new keys (`hotkey.rs` turns them

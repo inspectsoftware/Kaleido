@@ -36,6 +36,8 @@ pub struct Display {
     pub width: u32,
     pub height: u32,
     pub refresh: u32,
+    /// Where it is on the desktop, in pixels: left, top, right, bottom.
+    pub area: [i32; 4],
 }
 
 impl Display {
@@ -68,6 +70,7 @@ pub fn displays() -> Result<Vec<Display>> {
                     width: if mode.dmPelsWidth > 0 { mode.dmPelsWidth } else { (area.right - area.left) as u32 },
                     height: if mode.dmPelsHeight > 0 { mode.dmPelsHeight } else { (area.bottom - area.top) as u32 },
                     refresh: mode.dmDisplayFrequency,
+                    area: [area.left, area.top, area.right, area.bottom],
                 }));
             }
         }

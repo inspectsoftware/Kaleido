@@ -19,12 +19,15 @@ mod library;
 mod mark;
 mod overlay;
 mod raster;
+mod region;
 mod settings;
+mod stage_place;
 mod state;
 mod studio;
 mod suite;
 mod suite_state;
 mod switcher;
+mod wall;
 mod updater;
 mod win;
 
@@ -37,7 +40,7 @@ fn draw(root: &mut Ui, state: &mut State) {
     ui.set_clip_rect(full);
     ui.painter().rect_filled(full, 0.0, kit::BG);
     state.t = ui.input(|i| i.time);
-    studio::show(ui, state);
+    wall::show(ui, state);
     updater::show_modal(ui, full, state);
 
     // What the last action did. Bad news stays longer.
@@ -68,6 +71,14 @@ struct App {
     shown: u64,
     /// When the display list and the output folder were last looked at.
     looked: f64,
+    /// A part of a display being marked on the display itself, and for which mode.
+    marking: Option<(region::Marking, usize)>,
+    /// A still of recording's own source being taken, and when the last was asked for.
+    rec_still: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
+    rec_still_asked: f64,
+    /// The output window's picture being taken, and when the last was asked for.
+    on_air: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
+    on_air_asked: f64,
     /// The user chose Quit: the next close request is real, not "hide to the tray".
     quitting: bool,
     /// Started by Windows at sign-in: how many more painted frames must hide the
@@ -99,7 +110,7 @@ impl App {
 
         let engine = Arc::new(Engine::start(state.settings()));
         engine.send(Command::Stage(state.stage_mode()));
-        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), ..Default::default() };
+        let shared = background::Shared { sound: Arc::new((state.get("replay.sound") == 1).into()), clip: Arc::new(state.hotkey_clip().as_secs().into()), replay_length: Arc::new(state.replay_length().as_secs().into()), stage_hidden: Arc::new((state.get("stage.hide") == 1).into()), ..Default::default() };
         *shared.keys.lock().unwrap() = state.hotkeys();
         shared.auto.store(state.get("rec.auto"), Relaxed);
         *shared.auto_list.lock().unwrap() = state.programs("apps.record");
@@ -118,7 +129,7 @@ impl App {
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let suite = suite::worker(move || wake_suite.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, updater, shown: u64::MAX, looked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, updater, shown: u64::MAX, looked: 0.0, marking: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -135,8 +146,17 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if self.shared.show.swap(false, Relaxed) {
+            match self.shared.show_view.swap(0, Relaxed) {
+                0 => {}
+                view => self.state.side = view - 1,
+            }
             if let Some(tab) = self.shared.open_tab.lock().unwrap().take() {
-                self.state.side = tab;
+                // The tray names them as the old window did: 1 Suite, 2 Library.
+                self.state.side = match tab {
+                    1 => 3,
+                    2 => 1,
+                    other => other,
+                };
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -150,6 +170,18 @@ impl App {
             self.state.set(key, 1 - now);
         }
         self.carry_out();
+        // A program muted for the stream in the switcher, or heard again.
+        let muted = std::mem::take(&mut self.shared.switches.lock().unwrap().muted);
+        for program in muted {
+            let mut list = self.state.programs("apps.stage.mute");
+            match list.iter().position(|was| program.starts_with(was.as_str())) {
+                Some(there) => drop(list.remove(there)),
+                None => list.push(program),
+            }
+            self.state.words.insert("apps.stage.mute", list.join(", "));
+            self.state.changed = true;
+            self.carry_out();
+        }
         // What was picked for the output window, by a hotkey, the overlay or the switcher.
         let picked = std::mem::take(&mut self.shared.switches.lock().unwrap().picked);
         for picked in picked {
@@ -161,6 +193,28 @@ impl App {
     /// Discord to see now, so the output window is turned on, and to listed
     /// programs (or to what is recorded), if it was not, and the message says so.
     fn put_on_stage(&mut self, picked: switcher::Picked) {
+        // Picked for instant replay or recording: what that mode captures.
+        if picked.mode > 0 {
+            let target = match &picked.choice {
+                switcher::Choice::Show(kaleido_engine::StagePick::One(kaleido_engine::StageSource::Window(handle))) => Some(Target::Window(*handle)),
+                switcher::Choice::Show(kaleido_engine::StagePick::One(kaleido_engine::StageSource::Display(display))) => Some(Target::Display(*display)),
+                _ => None,
+            };
+            if let Some(target) = target {
+                let state = &mut self.state;
+                if picked.mode == 1 {
+                    state.target = target;
+                    state.pick = None;
+                } else {
+                    state.rec_target = (target != state.target).then_some(target);
+                }
+                state.changed = true;
+                let which = if picked.mode == 1 { "Instant replay" } else { "Recording" };
+                state.say(format!("{which} captures {}", picked.name), false);
+                self.carry_out();
+            }
+            return;
+        }
         let state = &mut self.state;
         let was = (state.get("stage.on"), state.get("stage.show"));
         let wanted = if picked.choice == switcher::Choice::Recorded { (1, 0) } else { (1, 1) };
@@ -174,8 +228,11 @@ impl App {
         }
         // The mode first: the engine takes a pick only while it shows listed programs.
         self.carry_out();
-        if let switcher::Choice::Show(pick) = picked.choice {
-            self.engine.send(Command::StageShow(pick));
+        match picked.choice {
+            switcher::Choice::Show(pick) => self.engine.send(Command::StageShow(pick)),
+            // The set: whichever of its windows and screens the user is in.
+            switcher::Choice::Follow(set) => self.engine.send(Command::StageShow(kaleido_engine::StagePick::Follow(set))),
+            switcher::Choice::Recorded => {}
         }
         let turned = match (was, wanted) {
             (now, wanted) if now == wanted => "",
@@ -202,6 +259,9 @@ impl App {
             *self.shared.sounds.lock().unwrap() = state.sounds();
             self.shared.sound.store(state.get("replay.sound") == 1, Relaxed);
             self.shared.clip.store(state.hotkey_clip().as_secs(), Relaxed);
+            self.shared.replay_length.store(state.replay_length().as_secs(), Relaxed);
+            self.shared.stage_hidden.store(state.get("stage.hide") == 1, Relaxed);
+            *self.shared.stage_muted.lock().unwrap() = state.programs("apps.stage.mute");
             *self.shared.keys.lock().unwrap() = state.hotkeys();
             self.shared.auto.store(state.get("rec.auto"), Relaxed);
             *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
@@ -233,11 +293,32 @@ impl App {
         if state.t - self.looked > 2.0 {
             self.looked = state.t;
             state.sources = kaleido_engine::sources();
+            state.outputs = kaleido_engine::sound_outputs();
             state.settle_source();
             state.scan();
             state.free = win::free_space(&state.folder);
         }
         library::take(&self.reader, state, ui.ctx());
+        // What Discord sees, twice a second, off this thread: the window itself is out of sight.
+        if let Some(taken) = self.on_air.as_ref().and_then(|taking| taking.try_recv().ok()) {
+            self.on_air = None;
+            match (taken, &mut state.on_air) {
+                (Some(image), Some(texture)) => texture.set(image, TextureOptions::LINEAR),
+                (Some(image), None) => state.on_air = Some(ui.ctx().load_texture("on-air", image, TextureOptions::LINEAR)),
+                (None, _) => {}
+            }
+        }
+        if self.on_air.is_none() && state.get("stage.on") == 1 && state.t - self.on_air_asked > 0.5 {
+            if let Some(handle) = kaleido_engine::stage_window() {
+                self.on_air_asked = state.t;
+                let (give, take) = std::sync::mpsc::channel();
+                self.on_air = Some(take);
+                std::thread::spawn(move || {
+                    let image = switcher::window_picture(handle, 640).map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba));
+                    let _ = give.send(image);
+                });
+            }
+        }
         suite::take(&mut self.suite, state, ui.ctx());
         if updater::take(&self.updater, state) {
             self.quitting = true;
@@ -267,9 +348,59 @@ impl App {
                 gone => state.say(format!("Over the storage limit: deleted the {gone} oldest files"), false),
             }
         }
+        // A part marked on the display: taken, or given up.
+        if let Some((done, mode)) = self.marking.as_ref().and_then(|(marking, mode)| marking.done().map(|part| ((marking.display, part), *mode))) {
+            self.marking = None;
+            if let (display, Some(part)) = done {
+                let target = Target::Region(display, part);
+                match mode {
+                    1 => state.rec_target = (target != state.target).then_some(target),
+                    _ => {
+                        state.target = target;
+                        state.pick = None;
+                    }
+                }
+                state.changed = true;
+                let which = if mode == 1 { "Recording" } else { "Instant replay" };
+                state.say(format!("{which} captures a part of display {}: {}×{}", display + 1, part[2], part[3]), false);
+            }
+        }
+        // A still of recording's own source, when it is another than instant replay's, once a second.
+        if let Some(taken) = self.rec_still.as_ref().and_then(|taking| taking.try_recv().ok()) {
+            self.rec_still = None;
+            match (taken, &mut state.rec_still) {
+                (Some(image), Some(texture)) => texture.set(image, TextureOptions::LINEAR),
+                (Some(image), None) => state.rec_still = Some(ui.ctx().load_texture("rec-still", image, TextureOptions::LINEAR)),
+                (None, _) => {}
+            }
+        }
+        if self.rec_still.is_none() && state.mode == 1 && !state.records_main() && state.t - self.rec_still_asked > 1.0 {
+            self.rec_still_asked = state.t;
+            let target = state.recorded();
+            let (give, take) = std::sync::mpsc::channel();
+            self.rec_still = Some(take);
+            std::thread::spawn(move || {
+                let picture = match target {
+                    Target::Window(handle) => switcher::window_picture(handle, 960),
+                    Target::Display(display) | Target::Region(display, _) => switcher::screen_picture(display, 960),
+                };
+                let _ = give.send(picture.map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba)));
+            });
+        }
         if state.countdown.is_some_and(|at| state.t >= at) {
             state.countdown = None;
             self.engine.send(Command::Record(true));
+        }
+
+        // The window's content scales with the window, as a picture does: the
+        // wall is laid out for 1600 × 1180 points and always shows whole.
+        let ctx = ui.ctx().clone();
+        let zoom = ctx.zoom_factor();
+        let size = ctx.content_rect().size() * zoom;
+        let design = if state.side == 0 { wall::design(state.mode) } else { wall::DESIGN };
+        let wanted = (size.x / design.x).min(size.y / design.y).clamp(0.5, 2.0);
+        if (wanted - zoom).abs() > 0.005 {
+            ctx.set_zoom_factor(wanted);
         }
 
         draw(ui, state);
@@ -345,6 +476,18 @@ impl App {
                     }
                 }
                 Action::Bookmark => self.engine.send(Command::Bookmark),
+                Action::MarkPart(display, mode) => {
+                    if self.marking.is_none() {
+                        let now = match if mode == 1 { state.recorded() } else { state.target } {
+                            Target::Region(of, part) if of == display => Some(part),
+                            _ => None,
+                        };
+                        self.marking = region::start(display, now).map(|marking| (marking, mode));
+                        if self.marking.is_none() {
+                            state.say("That display is not there any more", true);
+                        }
+                    }
+                }
                 Action::Stream => self.engine.send(Command::Stream(if state.snap.streaming.is_some() { None } else { state.stream_to() })),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
                 Action::AddToSuite(path) => {
@@ -474,7 +617,7 @@ fn main() -> eframe::Result {
     // "--hidden" is how Windows starts us at sign-in: straight to the tray.
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
-    let viewport = ViewportBuilder::default().with_inner_size([1280.0, 800.0]).with_min_inner_size([1080.0, 700.0]).with_icon(icon).with_visible(!hidden);
+    let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
     eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
@@ -534,8 +677,7 @@ mod shots {
             if !std::mem::replace(&mut ready, true) {
                 return kit::install(ui.ctx());
             }
-            // Page 3 is Hotkeys.
-            settings::page(ui, 3, &mut shown.borrow_mut());
+            settings::page(ui, settings::page_at("Hotkeys"), &mut shown.borrow_mut());
         });
         harness.run_steps(2);
         let held = Modifiers::CTRL | Modifiers::SHIFT;
@@ -550,15 +692,15 @@ mod shots {
         state.borrow_mut().binding = Some("key.record");
         harness.key_press_modifiers(held, Key::F7);
         harness.run_steps(2);
-        assert_eq!(state.borrow().keys["key.record"], "Alt + F9", "keys that already save a clip cannot also record");
+        assert_eq!(state.borrow().keys["key.record"], "Alt + R", "keys that already save a clip cannot also record");
         harness.key_press(Key::Q);
         harness.run_steps(2);
-        assert_eq!(state.borrow().keys["key.record"], "Alt + F9", "a bare letter is not a hotkey");
+        assert_eq!(state.borrow().keys["key.record"], "Alt + R", "a bare letter is not a hotkey");
         assert_eq!(state.borrow().binding, Some("key.record"), "still waiting for keys that can be used");
         harness.key_press(Key::Escape);
         harness.run_steps(2);
         assert!(state.borrow().binding.is_none());
-        assert_eq!(state.borrow().keys["key.record"], "Alt + F9");
+        assert_eq!(state.borrow().keys["key.record"], "Alt + R");
     }
 
     /// A part of the display is marked by dragging on the preview, and Enter
@@ -583,7 +725,11 @@ mod shots {
             draw(ui, state);
         });
         harness.run_steps(2);
-        // The picture is 874 points wide and starts at 13, 58: 2.196 display pixels to the point.
+        // While marking, the whole picture shows in the preview's tile, as large as fits.
+        let tile = wall::preview_rect(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))).shrink(1.0);
+        let shown = Rect::from_center_size(tile.center(), vec2(320.0, 180.0) * (tile.width() / 320.0).min(tile.height() / 180.0));
+        let scale = 1920.0 / shown.width();
+        let want = [(200.0 - shown.left()) * scale, (200.0 - shown.top()) * scale, 300.0 * scale, 200.0 * scale].map(|v| v as u32);
         harness.hover_at(pos2(200.0, 200.0));
         harness.drag_at(pos2(200.0, 200.0));
         harness.run_steps(2);
@@ -592,8 +738,8 @@ mod shots {
         harness.drop_at(pos2(500.0, 400.0));
         harness.run_steps(2);
         let part = state.borrow().pick.as_ref().and_then(|pick| pick.part).expect("nothing was marked");
-        for (got, want) in part.into_iter().zip([410, 311, 659, 439]) {
-            assert!(got % 2 == 0 && got.abs_diff(want) <= 8, "{part:?}");
+        for (got, want) in part.into_iter().zip(want) {
+            assert!(got % 2 == 0 && got.abs_diff(want) <= 8, "{part:?} against {want}");
         }
         harness.key_press(Key::Enter);
         harness.run_steps(2);
@@ -608,8 +754,11 @@ mod shots {
         assert_eq!(state.borrow().target, Target::Region(0, part));
     }
 
-    /// Renders the window off screen to `target/shots/studio.png` from made-up
-    /// engine state, so the look can be checked without a display or an encoder.
+    /// Renders the window off screen from made-up engine state, so the look can
+    /// be checked without a display or an encoder: the wall to
+    /// `target/shots/wall.png`, with the Audio tile open to `wall-audio.png`,
+    /// every option to `every-option.png`, and the wall on a smaller window,
+    /// in four columns, to `wall-small.png`.
     #[test]
     fn render_window() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -642,28 +791,55 @@ mod shots {
             // Whatever the engine reports beyond this is left at its default.
             ..Default::default()
         };
-        // Show the page with the most on it: audio, with a track per program and one left out.
+        // Audio, with a track per program and one left out.
         state.tab = 2;
         state.set("audio.tracks", 2);
         state.words.insert("apps.leave", "spotify".into());
-        let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
-            step += 1;
-            // New fonts only apply from the next pass, and text in a family that
-            // is not registered yet panics: spend the first pass installing them.
-            if step == 1 {
-                return kit::install(ui.ctx());
-            }
-            if state.preview.is_none() {
-                // A stand-in for the screen: a plain gradient.
-                let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
-                let picture = ColorImage::new([320, 180], pixels.collect());
-                state.preview = Some(ui.ctx().load_texture("preview", picture, TextureOptions::LINEAR));
-            }
-            draw(ui, &mut state);
-        });
-        harness.run_steps(4);
-        harness.render().unwrap().save(out.join("studio.png")).unwrap();
+        state.set("audio.mic", 1);
+        state.set("stage.on", 1);
+        state.words.insert("alert.p1", r"C:\Pictures\gg.png".into());
+        state.words.insert("sound.p1", r"C:\Sounds\airhorn.wav".into());
+        let state = std::cell::RefCell::new(state);
+        let shot = |size: Vec2, name: &str| {
+            let mut step = 0;
+            let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+                let state = &mut *state.borrow_mut();
+                step += 1;
+                // New fonts only apply from the next pass, and text in a family that
+                // is not registered yet panics: spend the first pass installing them.
+                // Each render is a new context, so the preview is loaded into each.
+                if step == 1 {
+                    state.preview = None;
+                    return kit::install(ui.ctx());
+                }
+                if state.preview.is_none() {
+                    // A stand-in for the screen: a plain gradient.
+                    let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
+                    let picture = ColorImage::new([320, 180], pixels.collect());
+                    state.preview = Some(ui.ctx().load_texture("preview", picture, TextureOptions::LINEAR));
+                }
+                draw(ui, state);
+                state.actions.clear();
+            });
+            harness.run_steps(4);
+            harness.render().unwrap().save(out.join(name)).unwrap();
+        };
+        shot(wall::design(0), "wall.png");
+        state.borrow_mut().mode = 1;
+        state.borrow_mut().set("rec.size", 4);
+        shot(wall::design(1), "wall-record.png");
+        state.borrow_mut().mode = 2;
+        shot(wall::design(2), "wall-output.png");
+        state.borrow_mut().mode = 0;
+        state.borrow_mut().open = Some(wall::T::Audio);
+        shot(vec2(1600.0, 1000.0), "wall-audio.png");
+        state.borrow_mut().open = None;
+        state.borrow_mut().side = 2;
+        shot(vec2(1600.0, 1000.0), "every-option.png");
+        state.borrow_mut().side = 3;
+        shot(vec2(1600.0, 1000.0), "editor.png");
+        state.borrow_mut().side = 0;
+        shot(vec2(1280.0, 800.0), "wall-small.png");
     }
     /// The Video page with two sources recorded beside the main one, one of
     /// which the graphics card gave no encoder, to `target/shots/video.png`.
@@ -767,17 +943,21 @@ mod shots {
         harness.render().unwrap().save(out.join("library.png")).unwrap();
     }
 
-    /// The overlay, off screen, to `target/shots/overlay.png`. The same panel is
-    /// also painted on the CPU, as the overlay's window paints it, to
-    /// `overlay-cpu.png`: the two must look the same.
+    /// The overlay over a 1920 × 1080 display, off screen. What egui draws is
+    /// painted on the CPU, as the overlay's window paints it, and on the GPU: the
+    /// two must look the same. The CPU's, with the dim under it, goes to
+    /// `target/shots/overlay.png`; with the replay tile's menu open to
+    /// `overlay-menu.png`; with nothing running to `overlay-idle.png`.
     #[test]
     fn render_overlay() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
         std::fs::create_dir_all(&out).unwrap();
         let view = overlay::sample();
+        let size = vec2(1920.0, 1080.0);
+        let picture = |painted: &overlay::Painted| image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied()));
         let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(overlay::SIZE).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+        let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.0).wgpu().build_ui(|ui| {
             step += 1;
             if step == 1 {
                 return kit::install(ui.ctx());
@@ -786,32 +966,31 @@ mod shots {
         });
         harness.run_steps(4);
         let gpu = harness.render().unwrap();
-        gpu.save(out.join("overlay.png")).unwrap();
         drop(harness);
-
-        let painted = overlay::Painter::new().paint(&view, Vec::new(), 1.5);
-        let cpu = image::RgbaImage::from_fn(painted.width as u32, painted.height as u32, |x, y| image::Rgba(painted.pixels[y as usize * painted.width + x as usize].to_srgba_unmultiplied()));
-        cpu.save(out.join("overlay-cpu.png")).unwrap();
-        // And with nothing running, to `overlay-idle.png`.
+        let cpu = picture(&overlay::Painter::new().paint_panel(&view, size, Vec::new(), 1.0));
+        picture(&overlay::Painter::new().paint(&view, size, Vec::new(), 1.0)).save(out.join("overlay.png")).unwrap();
+        let replay = overlay::layout(Rect::from_min_size(Pos2::ZERO, size)).tiles[0].center();
+        let mut menu = overlay::Painter::new();
+        menu.paint(&view, size, vec![eframe::egui::Event::PointerMoved(replay)], 1.0);
+        menu.paint(&view, size, vec![eframe::egui::Event::PointerButton { pos: replay, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 1.0);
+        menu.paint(&view, size, vec![eframe::egui::Event::PointerButton { pos: replay, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 1.0);
+        picture(&menu.paint(&view, size, vec![eframe::egui::Event::PointerGone], 1.0)).save(out.join("overlay-menu.png")).unwrap();
         let idle = overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, current: None, problem: Some("A protected screen is showing".into()), ..view.clone() };
-        let painted_idle = overlay::Painter::new().paint(&idle, Vec::new(), 1.5);
-        image::RgbaImage::from_fn(painted_idle.width as u32, painted_idle.height as u32, |x, y| image::Rgba(painted_idle.pixels[y as usize * painted_idle.width + x as usize].to_srgba_unmultiplied())).save(out.join("overlay-idle.png")).unwrap();
+        picture(&overlay::Painter::new().paint(&idle, size, Vec::new(), 1.0)).save(out.join("overlay-idle.png")).unwrap();
         assert_eq!(gpu.dimensions(), cpu.dimensions());
-        // Inside the rounded corners, colour by colour: the two may part only
-        // where edges are smoothed.
-        let (wide, high) = cpu.dimensions();
-        let (mut total, mut far) = (0u64, 0u64);
-        for y in 16..high - 16 {
-            for x in 16..wide - 16 {
-                let (a, b) = (gpu.get_pixel(x, y), cpu.get_pixel(x, y));
-                let off = (0..3).map(|i| a[i].abs_diff(b[i]) as u64).max().unwrap();
-                total += off;
-                far += (off > 48) as u64;
+        // Where both painted something solid, colour by colour: the two may part only where edges are smoothed.
+        let (mut total, mut far, mut count) = (0u64, 0u64, 0u64);
+        for (a, b) in gpu.pixels().zip(cpu.pixels()) {
+            if a[3] < 250 || b[3] < 250 {
+                continue;
             }
+            let off = (0..3).map(|i| a[i].abs_diff(b[i]) as u64).max().unwrap();
+            total += off;
+            far += (off > 48) as u64;
+            count += 1;
         }
-        let count = ((wide - 32) * (high - 32)) as u64;
         println!("CPU against GPU: {:.2} apart on average, {far} of {count} pixels far apart", total as f64 / count as f64);
-        assert!(total as f64 / (count as f64) < 2.0 && far * 200 < count, "the CPU painting does not match the GPU's");
+        assert!(count > 10_000 && total as f64 / (count as f64) < 2.0 && far * 200 < count, "the CPU painting does not match the GPU's");
     }
 
     /// The output window's switcher, painted on the CPU as its window paints
@@ -844,23 +1023,32 @@ mod shots {
         model.step(2);
         let hint = "Let go of Win to show it · O and P move · A click shows one at once; + then another, two · Esc closes";
         let count = model.entries.len();
-        let visible = fits(2560.0 * 0.94, count);
-        let shot = painter.paint_with(size(visible, count), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        let wide = 2560.0 * 0.94;
+        let visible = fits(wide, count);
+        let shot = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&shot, "switcher.png");
         assert_eq!(shot.pixels[0].a(), 0, "the corners are rounded off");
         // Discord marked with +, the pointer on Screen 1.
         model.marked = Some(3);
-        let screen = pos2(12.0 + 6.0 * (150.0 + kit::GAP) + 75.0, 12.0 + 26.0 + 8.0 + 50.0);
-        painter.paint_with(size(visible, count), vec![eframe::egui::Event::PointerMoved(screen)], 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
-        let pair = painter.paint_with(size(visible, count), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        let screen = cell(columns(wide), 6).center();
+        painter.paint_with(size(wide, visible), vec![eframe::egui::Event::PointerMoved(screen)], 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        let pair = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&pair, "switcher-pair.png");
-        // A display too narrow for every tile: arrows at the ends.
+        // Two windows chosen to follow.
         model.marked = None;
-        let narrow = fits(1280.0 * 0.94 / 1.5, count);
+        model.chosen = vec![2, 4];
+        model.muted = vec!["discord".into(), "chrome".into()];
+        let follow = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
+        save(&follow, "switcher-follow.png");
+        model.chosen.clear();
+        // A display too small for every card: pages.
+        model.marked = None;
+        let narrow_wide = 1280.0 * 0.94 / 1.5;
+        let narrow = fits(narrow_wide, count);
         assert!(narrow < count);
         model.selected = count - 1;
         model.follow(narrow);
-        let scrolled = painter.paint_with(size(narrow, count), vec![eframe::egui::Event::PointerGone], 1.5, &mut |ui| draw(ui, &model, narrow, hint, &lookup));
+        let scrolled = painter.paint_with(size(narrow_wide, narrow), vec![eframe::egui::Event::PointerGone], 1.5, &mut |ui| draw(ui, &model, narrow, hint, &lookup));
         save(&scrolled, "switcher-narrow.png");
         let toast = painter.paint_with(TOAST, Vec::new(), 1.5, &mut |ui| {
             draw_toast(ui, "Kaleido Output: Discord + Fortnite");
@@ -884,7 +1072,7 @@ mod shots {
                 return kit::install(ui.ctx());
             }
             ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, kit::BG);
-            settings::page(ui, 3, &mut state);
+            settings::page(ui, settings::page_at("Output"), &mut state);
         });
         harness.run_steps(4);
         harness.render().unwrap().save(out.join("hotkeys.png")).unwrap();
@@ -900,7 +1088,7 @@ mod shots {
             if !std::mem::replace(&mut ready, true) {
                 return kit::install(ui.ctx());
             }
-            settings::page(ui, 3, &mut shown.borrow_mut());
+            settings::page(ui, settings::page_at("Output"), &mut shown.borrow_mut());
         });
         harness.run_steps(2);
         assert_eq!(state.borrow().switch_keys(), Some(hook::Keys { hold: hook::DEFAULT_HOLD, left: 0x4F, right: 0x50 }), "Win + Alt, O and P by default");

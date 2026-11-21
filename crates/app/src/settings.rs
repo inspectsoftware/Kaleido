@@ -11,6 +11,8 @@ pub enum Ctl {
     Toggle,
     Seg(&'static [&'static str]),
     Drop(&'static [&'static str]),
+    /// Many choices in order, picked along a slider: the value's words show beside it.
+    Steps(&'static [&'static str]),
     /// A hotkey, shown as a key cap with its default. A click, then the new keys, changes it.
     Key(&'static str),
     /// One key on its own (a letter, a digit, a function key), with its
@@ -48,7 +50,7 @@ impl Item {
     pub fn choices(&self) -> usize {
         match self.ctl {
             Ctl::Toggle => 2,
-            Ctl::Seg(options) | Ctl::Drop(options) => options.len(),
+            Ctl::Seg(options) | Ctl::Drop(options) | Ctl::Steps(options) => options.len(),
             Ctl::Key(_) | Ctl::Letter(_) | Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => 1,
         }
     }
@@ -62,40 +64,91 @@ const fn item(key: &'static str, title: &'static str, desc: &'static str, ctl: C
 type Group = (&'static str, &'static [Item]);
 
 pub const PAGES: &[(&str, &[Group])] = &[
-    ("Video", &[
+    ("Instant replay", &[
         ("", &[
+            item("replay.on", "Instant replay", "Keeps the last minutes in memory · nothing is written until you clip", Ctl::Toggle, 1),
+            item("replay.length", "Replay length", "How much is kept, from 15 seconds to an hour: finely at first, in bigger steps as it grows. Short buffers stay in memory. Long ones go to temporary files", Ctl::Steps(&crate::state::REPLAY_WORDS), 7),
+            item("replay.hotkey", "The clip hotkey saves", "The Clip button uses the handle under the preview instead", Ctl::Drop(&["Everything kept", "The last 15 seconds", "The last 30 seconds", "The last minute", "The last 2 minutes", "The last 5 minutes"]), 0),
+        ]),
+        ("Picture", &[
             item("video.size", "Output resolution", "Scaled on the GPU before encoding. Sizes above the display's are not offered", Ctl::Drop(&["Source", "2160p", "1440p", "1080p", "720p"]), 0),
             item("video.rate", "Frame rate", "A rate above the display's own records repeated pictures: Windows shows no more than the display does. What is really encoded is under the preview", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
             item("video.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
             item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate: 240 fps takes about two and a half times as much, not four", Ctl::Seg(&["Low", "Medium", "High"]), 2),
             item("video.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
-            item("video.resize", "When the picture changes size", "A game switching resolution, say 2560×1440 to a stretched 1280×960, or a window being resized. Fit and Stretch keep one file at its first size; Stretch fills it, as stretched games look to the player", Ctl::Seg(&["Fit", "Stretch", "New file"]), 0),
-            item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
-            item("video.clicks", "Show mouse clicks", "A ring round the pointer at each click: yellow for the left button, red for the right. On displays; a captured window draws its own pointer", Ctl::Toggle, 0),
-            item("rec.countdown", "Countdown before recording", "For the Record button. The hotkey always starts at once", Ctl::Seg(&["Off", "3 s", "5 s"]), 0),
         ]),
-        ("Recording by itself", &[
-            item("rec.auto", "Start recording for", "A game is a program that fills the screen, other than a browser or a film player. The recording starts when it comes to the front and stops when it ends", Ctl::Seg(&["Nothing", "Games", "Listed programs"]), 0),
-            item("apps.record", "Listed programs", "Names as in Task Manager, without .exe, with commas between", Ctl::Words(""), 0),
-        ]),
-    ]),
-    ("Replay", &[
-        ("", &[
-            item("replay.on", "Instant replay", "Keeps the last minutes in memory · nothing is written until you clip", Ctl::Toggle, 1),
-            item("replay.keep", "Replay length", "Short buffers stay in memory. Long ones go to temporary files", Ctl::Drop(&["15 seconds", "30 seconds", "1 minute", "2 minutes", "5 minutes", "10 minutes", "20 minutes", "30 minutes", "60 minutes"]), 3),
-            item("replay.hotkey", "The clip hotkey saves", "The Clip button uses the handle under the preview instead", Ctl::Drop(&["Everything kept", "The last 15 seconds", "The last 30 seconds", "The last minute", "The last 2 minutes", "The last 5 minutes"]), 0),
+        ("Sound", &[
+            item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
+            item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
+            item("audio.tracks", "Tracks", "Players play the mix; an editor shows every track. Separate adds games and other programs, the microphone, voice chat and music. Per program adds the microphone and a track for each of the first four programs to make sound, named after it", Ctl::Seg(&["One, mixed", "Mix + separate", "Per program"]), 0),
+            item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
         ]),
         ("When a clip is saved", &[
             item("replay.sound", "Play a sound", "Also when a bookmark is set", Ctl::Toggle, 1),
             item("replay.after", "Then", "", Ctl::Seg(&["Nothing", "Show in folder"]), 0),
         ]),
     ]),
-    ("Audio", &[
+    ("Recording", &[
         ("", &[
-            item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
-            item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
-            item("audio.tracks", "Tracks", "Players play the mix; an editor shows every track. Separate adds games and other programs, the microphone, voice chat and music. Per program adds the microphone and a track for each of the first four programs to make sound, named after it", Ctl::Seg(&["One, mixed", "Mix + separate", "Per program"]), 0),
-            item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
+            item("rec.countdown", "Countdown before recording", "For the Record button. The hotkey always starts at once", Ctl::Seg(&["Off", "3 s", "5 s"]), 0),
+        ]),
+        ("Picture", &[
+            item("rec.size", "Output resolution", "Of recordings. Scaled on the GPU before encoding. Sizes above the source's are not offered", Ctl::Drop(&["Source", "2160p", "1440p", "1080p", "720p"]), 0),
+            item("rec.rate", "Frame rate", "A rate above the display's own records repeated pictures: Windows shows no more than the display does. What is really encoded is under the preview", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
+            item("rec.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
+            item("rec.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate: 240 fps takes about two and a half times as much, not four", Ctl::Seg(&["Low", "Medium", "High"]), 2),
+            item("rec.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
+        ]),
+        ("Sound", &[
+            item("rec.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
+            item("rec.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
+            item("rec.tracks", "Tracks", "Players play the mix; an editor shows every track. Separate adds games and other programs, the microphone, voice chat and music. Per program adds the microphone and a track for each of the first four programs to make sound, named after it", Ctl::Seg(&["One, mixed", "Mix + separate", "Per program"]), 0),
+            item("rec.arate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
+        ]),
+        ("Recording by itself", &[
+            item("rec.auto", "Start recording for", "A game is a program that fills the screen, other than a browser or a film player. The recording starts when it comes to the front and stops when it ends", Ctl::Seg(&["Nothing", "Games", "Listed programs"]), 0),
+            item("apps.record", "Listed programs", "Names as in Task Manager, without .exe, with commas between", Ctl::Words(""), 0),
+        ]),
+    ]),
+    ("Output", &[
+        ("", &[
+            item("stage.on", "Output window", "Opens a window named Kaleido Output: share that window in Discord", Ctl::Toggle, 0),
+            item("stage.hide", "Keep it out of sight", "The window sits past the edge of every display, as large as your largest one so Discord gets every pixel, with no taskbar button. Discord still lists it. If Discord shows it black, turn this off: it becomes a window you can see and size, which may sit behind others but not be minimised", Ctl::Toggle, 1),
+            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one. Or what you pick with the switcher (Hotkeys page) or a program's hotkey: a pick turns this to Listed programs", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
+            item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
+        ]),
+        ("Sound for Discord", &[
+            item("stage.sound", "Sound for Discord", "Discord takes the sound of the window it shares from Kaleido: Kaleido plays it the sound you choose here, on an output you do not listen to, so you do not hear it twice. Share Kaleido Output with sound", Ctl::Toggle, 1),
+            item("stage.sound.shown", "The program on show", "The sound of the program the output window shows: a game, Discord, a browser. Nothing of a program on another screen", Ctl::Toggle, 1),
+            item("apps.stage.mute", "Muted for the stream", "Never heard, whatever is on show. Voice chat above all: played back into a stream, whoever is talking would hear themselves. The three dots on a window in the switcher mute or unmute it", Ctl::Words("discord, discordptb, discordcanary, vesktop"), 0),
+            item("apps.stage.sound", "Also heard", "Programs heard whatever is on show, such as music over a game. Names as in Task Manager, without .exe, with commas between", Ctl::Words(""), 0),
+        ]),
+        ("Switching", &[
+            item("switch.hold", "Hold", "While it is held, the two keys below bring up a row of what the output window can show (the program in front, each window, each screen, two side by side) and move along it, as Alt + Tab does; letting go shows the one picked. The game never gets the two keys. With Win alone, O and P are Windows' own shortcuts, so Win + Alt is the default. The overlay and the tray menu open the row for the mouse", Ctl::Seg(&crate::hook::HOLDS), crate::hook::DEFAULT_HOLD),
+            item("key.switch.left", "Move left", "", Ctl::Letter("O"), 0),
+            item("key.switch.right", "Move right", "", Ctl::Letter("P"), 0),
+        ]),
+        ("Programs on keys", &[
+            item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not, and turns on to show listed programs if it was not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
+            item("key.stage1", "Show program 1", "", Ctl::Key("Alt + 1"), 0),
+            item("stage.p2", "Program 2", "", Ctl::Words("fortnite"), 0),
+            item("key.stage2", "Show program 2", "", Ctl::Key("Alt + 2"), 0),
+            item("stage.p3", "Program 3", "", Ctl::Words("spotify"), 0),
+            item("key.stage3", "Show program 3", "", Ctl::Key("Alt + 3"), 0),
+            item("stage.p4", "Program 4", "", Ctl::Words("steam"), 0),
+            item("key.stage4", "Show program 4", "", Ctl::Key("Alt + 4"), 0),
+            item("key.stage0", "Back to the program in front", "", Ctl::Key("Alt + 0"), 0),
+        ]),
+    ]),
+    ("Capture", &[
+        ("", &[
+            item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
+            item("video.clicks", "Show mouse clicks", "A ring round the pointer at each click: yellow for the left button, red for the right. On displays; a captured window draws its own pointer", Ctl::Toggle, 0),
+            item("video.resize", "When the picture changes size", "A game switching resolution, say 2560×1440 to a stretched 1280×960, or a window being resized. Fit and Stretch keep one file at its first size; Stretch fills it, as stretched games look to the player", Ctl::Seg(&["Fit", "Stretch", "New file"]), 0),
+        ]),
+    ]),
+    ("Sound", &[
+        ("Programs", &[
             item("apps.voice", "Voice chat programs", "With Mix + separate, their sound goes on the voice chat track. Names without .exe, with commas between", Ctl::Words("discord, discordptb, discordcanary, vesktop, teamspeak, ts3client_win64, mumble, skype, ms-teams, zoom, slack, telegram"), 0),
             item("apps.music", "Music programs", "Their sound goes on the music track", Ctl::Words("spotify, itunes, applemusic, foobar2000, musicbee, aimp, tidal, deezer, winamp"), 0),
             item("apps.leave", "Leave out", "Programs that are not recorded at all, not even in the mix, whatever the tracks. Names without .exe, with commas between", Ctl::Words(""), 0),
@@ -117,48 +170,25 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Hotkeys", &[
         ("", &[
-            item("key.clip", "Save clip", "How much it saves is set on the Replay page. To change a hotkey, click it and press the new keys", Ctl::Key("Alt + F10"), 0),
-            item("key.record", "Start or stop recording", "", Ctl::Key("Alt + F9"), 0),
-            item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + F8"), 0),
-            item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + F3"), 0),
-            item("key.shot", "Screenshot", "", Ctl::Key("Alt + F1"), 0),
-            item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + F2"), 0),
+            item("key.clip", "Save clip", "How much it saves is set on the Replay page. To change a hotkey, click it and press the new keys", Ctl::Key("Alt + C"), 0),
+            item("key.record", "Start or stop recording", "", Ctl::Key("Alt + R"), 0),
+            item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + T"), 0),
+            item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + B"), 0),
+            item("key.shot", "Screenshot", "", Ctl::Key("Alt + S"), 0),
+            item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + X"), 0),
             item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
-        ]),
-        ("What Discord sees", &[
-            item("switch.hold", "Hold", "While it is held, the two keys below bring up a row of what the output window can show (the program in front, each window, each screen, two side by side) and move along it, as Alt + Tab does; letting go shows the one picked. The game never gets the two keys. With Win alone, O and P are Windows' own shortcuts, so Win + Alt is the default. The overlay and the tray menu open the row for the mouse", Ctl::Seg(&crate::hook::HOLDS), crate::hook::DEFAULT_HOLD),
-            item("key.switch.left", "Move left", "", Ctl::Letter("O"), 0),
-            item("key.switch.right", "Move right", "", Ctl::Letter("P"), 0),
-        ]),
-        ("Output window", &[
-            item("stage.p1", "Program 1", "The output window shows it at its hotkey, whatever you have in front, listed or not, and turns on to show listed programs if it was not. The hotkey again, or the one below, goes back to the program in front. Names as in Task Manager, without .exe", Ctl::Words("discord"), 0),
-            item("key.stage1", "Show program 1", "", Ctl::Key("Ctrl + Alt + 1"), 0),
-            item("stage.p2", "Program 2", "", Ctl::Words("fortnite"), 0),
-            item("key.stage2", "Show program 2", "", Ctl::Key("Ctrl + Alt + 2"), 0),
-            item("stage.p3", "Program 3", "", Ctl::Words("spotify"), 0),
-            item("key.stage3", "Show program 3", "", Ctl::Key("Ctrl + Alt + 3"), 0),
-            item("stage.p4", "Program 4", "", Ctl::Words("steam"), 0),
-            item("key.stage4", "Show program 4", "", Ctl::Key("Ctrl + Alt + 4"), 0),
-            item("key.stage0", "Back to the program in front", "", Ctl::Key("Ctrl + Alt + 0"), 0),
-        ]),
-    ]),
-    ("Discord", &[
-        ("", &[
-            item("stage.on", "Output window", "Opens a window named Kaleido Output: share that window in Discord. It may sit behind other windows or on another display, but not minimised, so it has no minimise button", Ctl::Toggle, 0),
-            item("stage.show", "It shows", "Listed programs: the one you have in front. Turn to one that is not listed, a browser say, and the window goes on showing the last listed one. Or what you pick with the switcher (Hotkeys page) or a program's hotkey: a pick turns this to Listed programs", Ctl::Seg(&["What is recorded", "Listed programs"]), 0),
-            item("apps.stage", "Programs it may show", "Names as in Task Manager, without .exe, with commas between. A name also takes in longer ones it begins: fortnite is FortniteClient-Win64-Shipping", Ctl::Words("discord, fortnite"), 0),
         ]),
     ]),
     ("Alerts", &[
         ("", &[
             item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File(Media::Picture), 0),
-            item("key.alert1", "Show picture 1", "", Ctl::Key("Ctrl + Shift + 1"), 0),
+            item("key.alert1", "Show picture 1", "", Ctl::Key("Alt + 5"), 0),
             item("alert.p2", "Picture 2", "", Ctl::File(Media::Picture), 0),
-            item("key.alert2", "Show picture 2", "", Ctl::Key("Ctrl + Shift + 2"), 0),
+            item("key.alert2", "Show picture 2", "", Ctl::Key("Alt + 6"), 0),
             item("alert.p3", "Picture 3", "", Ctl::File(Media::Picture), 0),
-            item("key.alert3", "Show picture 3", "", Ctl::Key("Ctrl + Shift + 3"), 0),
+            item("key.alert3", "Show picture 3", "", Ctl::Key("Alt + 7"), 0),
             item("alert.p4", "Picture 4", "", Ctl::File(Media::Picture), 0),
-            item("key.alert4", "Show picture 4", "", Ctl::Key("Ctrl + Shift + 4"), 0),
+            item("key.alert4", "Show picture 4", "", Ctl::Key("Alt + 8"), 0),
         ]),
         ("How they show", &[
             item("alert.time", "For", "Another picture's hotkey replaces the one on show", Ctl::Seg(&["3 s", "5 s", "10 s"]), 1),
@@ -167,13 +197,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ]),
         ("Sounds", &[
             item("sound.p1", "Sound 1", "A WAV, MP3 or M4A file played into the video at its hotkey: heard in recordings, instant replay and a live stream, never on your speakers, so only those who watch hear it. For now not in the output window for Discord: Discord takes a shared window's sound from the program it belongs to. Up to a minute of it", Ctl::File(Media::Sound), 0),
-            item("key.sound1", "Play sound 1", "", Ctl::Key("Ctrl + Shift + 5"), 0),
+            item("key.sound1", "Play sound 1", "", Ctl::Key("Ctrl + Alt + 5"), 0),
             item("sound.p2", "Sound 2", "", Ctl::File(Media::Sound), 0),
-            item("key.sound2", "Play sound 2", "", Ctl::Key("Ctrl + Shift + 6"), 0),
+            item("key.sound2", "Play sound 2", "", Ctl::Key("Ctrl + Alt + 6"), 0),
             item("sound.p3", "Sound 3", "", Ctl::File(Media::Sound), 0),
-            item("key.sound3", "Play sound 3", "", Ctl::Key("Ctrl + Shift + 7"), 0),
+            item("key.sound3", "Play sound 3", "", Ctl::Key("Ctrl + Alt + 7"), 0),
             item("sound.p4", "Sound 4", "", Ctl::File(Media::Sound), 0),
-            item("key.sound4", "Play sound 4", "", Ctl::Key("Ctrl + Shift + 8"), 0),
+            item("key.sound4", "Play sound 4", "", Ctl::Key("Ctrl + Alt + 8"), 0),
             item("sound.volume", "Volume", "Against the file as it is. Another sound's hotkey, or the same one again, cuts the one playing short", Ctl::Seg(&["25 %", "50 %", "75 %", "100 %"]), 3),
         ]),
     ]),
@@ -184,7 +214,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("stream.key", "Stream key", "From the service's dashboard. Whoever has it can stream as you. It is kept in Kaleido's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
         ]),
     ]),
-    ("Output", &[
+    ("Files", &[
         ("", &[
             item("out.folder", "Save to", "Recordings, clips and screenshots", Ctl::Folder, 0),
             item("out.games", "A folder for each game or program", "Files are named after the program in front when they start", Ctl::Toggle, 1),
@@ -209,14 +239,36 @@ pub fn shown_pages() -> Vec<usize> {
     (0..PAGES.len()).filter(|&page| !HIDDEN.contains(&PAGES[page].0)).collect()
 }
 
+/// The hotkeys before 0.26, on F-keys and Ctrl, which many keyboards no longer have
+/// or make awkward. A settings file written then holds every one of them; one left
+/// as it was gives way to today's default, one the user changed stays.
+pub const OLD_KEYS: &[(&str, &str)] = &[
+    ("key.clip", "Alt + F10"),
+    ("key.record", "Alt + F9"),
+    ("key.pause", "Alt + F8"),
+    ("key.mark", "Alt + F3"),
+    ("key.shot", "Alt + F1"),
+    ("key.window", "Alt + F2"),
+    ("key.stage1", "Ctrl + Alt + 1"),
+    ("key.stage2", "Ctrl + Alt + 2"),
+    ("key.stage3", "Ctrl + Alt + 3"),
+    ("key.stage4", "Ctrl + Alt + 4"),
+    ("key.stage0", "Ctrl + Alt + 0"),
+    ("key.alert1", "Ctrl + Shift + 1"),
+    ("key.alert2", "Ctrl + Shift + 2"),
+    ("key.alert3", "Ctrl + Shift + 3"),
+    ("key.alert4", "Ctrl + Shift + 4"),
+    ("key.sound1", "Ctrl + Shift + 5"),
+    ("key.sound2", "Ctrl + Shift + 6"),
+    ("key.sound3", "Ctrl + Shift + 7"),
+    ("key.sound4", "Ctrl + Shift + 8"),
+];
+
 pub fn items() -> impl Iterator<Item = &'static Item> {
     PAGES.iter().flat_map(|p| p.1).flat_map(|g| g.1)
 }
 
 pub fn reset(s: &mut State, page: usize) {
-    if PAGES[page].0 == "Video" {
-        s.extras = [None; EXTRAS];
-    }
     for it in PAGES[page].1.iter().flat_map(|g| g.1) {
         match it.ctl {
             Ctl::Key(default) | Ctl::Letter(default) => drop(s.keys.insert(it.key, default.to_owned())),
@@ -229,29 +281,76 @@ pub fn reset(s: &mut State, page: usize) {
 }
 
 pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
-    for (group, items) in PAGES[page].1 {
+    let names: Vec<&str> = PAGES[page].1.iter().map(|(group, _)| *group).collect();
+    groups(ui, page, &names, s);
+}
+
+/// The page with this name, by its place in `PAGES`.
+pub fn page_at(name: &str) -> usize {
+    PAGES.iter().position(|(page, _)| *page == name).unwrap_or_else(|| panic!("no page {name}"))
+}
+
+/// Some of a page's groups, in the page's order. `""` is the group that sits
+/// directly on the page; `ALSO` is the Video page's sources recorded beside the
+/// main one on their own, which otherwise follow its `""` group.
+pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
+    for (group, items) in PAGES[page].1.iter().filter(|(group, _)| which.contains(group)) {
         if group.is_empty() {
             items.iter().for_each(|it| row(ui, it, s));
-            // Right under the tracks and the lists it follows, above the microphone's own settings.
-            let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
-            if PAGES[page].0 == "Audio" && (s.get("audio.tracks") != 0 || leaving) {
-                heard(ui, s, leaving);
-                ui.add_space(10.0);
-            }
-            // Under the main source's own video settings, which they share.
-            if PAGES[page].0 == "Video" {
-                extra_record(ui, s);
-                ui.add_space(10.0);
-            }
+            ui.add_space(6.0);
             continue;
         }
         Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-            ui.painter().text(head.left_center(), Align2::LEFT_CENTER, group, kit::f(13.5), kit::DIM);
+            ui.painter().text(head.left_center(), Align2::LEFT_CENTER, *group, kit::f(13.5), kit::DIM);
             ui.add_space(6.0);
             items.iter().for_each(|it| row(ui, it, s));
         });
         ui.add_space(10.0);
+        // Right under instant replay's sound: which program's sound goes to which track, live.
+        let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
+        if PAGES[page].0 == "Instant replay" && *group == "Sound" && (s.get("audio.tracks") != 0 || leaving) {
+            heard(ui, s, leaving);
+            ui.add_space(10.0);
+        }
+        if *group == "Sound for Discord" {
+            sound_output(ui, s);
+            ui.add_space(10.0);
+        }
+    }
+    if which.contains(&ALSO) {
+        extra_record(ui, s);
+    }
+}
+
+/// The name `groups` knows the Video page's "Also record" by.
+pub const ALSO: &str = "Also record";
+
+/// Where the sound for Discord is played: an output the user does not listen to.
+fn sound_output(ui: &mut Ui, s: &mut State) {
+    let w = ui.available_width();
+    let quiet = kaleido_engine::quiet_output(&s.outputs).map(|output| output.id.clone());
+    let mut names = vec![match quiet.as_ref().and_then(|id| s.outputs.iter().find(|output| &output.id == id)) {
+        Some(output) => format!("Automatic: {}", output.name),
+        None => "Automatic: none found".to_owned(),
+    }];
+    let listed: Vec<&kaleido_engine::SoundOutput> = s.outputs.iter().filter(|output| !output.default).collect();
+    names.extend(listed.iter().map(|output| output.name.clone()));
+    let at = s.stage_output.as_ref().and_then(|id| listed.iter().position(|output| &output.id == id)).map_or(0, |at| at + 1);
+    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.6 - 46.0)).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let about = if quiet.is_none() && s.stage_output.is_none() { "No output here is plainly not for listening. Install VB-Audio Virtual Cable (free), or pick an output you have turned down" } else { "Not the one you listen to: you would hear the sound twice. Your default output is not offered" };
+    let title = ui.painter().layout("Played on".to_owned(), kit::f(14.5), kit::TEXT, w * 0.38);
+    let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.38);
+    let h = (title.size().y + desc.size().y + 2.0).max(36.0);
+    let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
+    let title_h = title.size().y;
+    ui.painter().galley(r.left_top(), title, kit::TEXT);
+    ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
+    let pick = Rect::from_min_size(pos2(r.right() - w * 0.6, r.top()), vec2(w * 0.6, 36.0));
+    if let Some(i) = kit::dropdown(ui, pick, "sound-output", &names, at) {
+        s.stage_output = (i > 0).then(|| listed[i - 1].id.clone());
+        s.changed = true;
     }
 }
 
@@ -374,7 +473,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
     // Only the choices this PC can do are shown. `offered` leads from what is
     // shown back to the setting's own numbering.
     let options: &[&str] = match it.ctl {
-        Ctl::Seg(options) | Ctl::Drop(options) => options,
+        Ctl::Seg(options) | Ctl::Drop(options) | Ctl::Steps(options) => options,
         _ => &[],
     };
     let offered = s.offered(it.key).unwrap_or_else(|| (0..options.len()).collect());
@@ -388,6 +487,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Toggle => (42.0, 24.0),
         Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
         Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
+        Ctl::Steps(_) => ((avail * 0.5).min(300.0), 30.0),
         Ctl::Key(_) | Ctl::Letter(_) => (kit::chip_w(ui, &keys), 26.0),
         Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => (avail, 36.0),
     };
@@ -415,9 +515,10 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Toggle => kit::toggle(ui, c, it.key, v == 1).then_some(1 - v),
         Ctl::Seg(_) => kit::segmented(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Drop(_) => kit::dropdown(ui, c, it.key, &shown, at).map(|i| offered[i]),
+        Ctl::Steps(_) => kit::steps(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Key(_) => {
             let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, kit::TEXT, if waiting { kit::ACCENT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
             if resp.on_hover_text("Click, then press the new keys. Esc keeps the old ones").clicked() {
                 s.binding = (!waiting).then_some(it.key);
             }
@@ -440,7 +541,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         }
         Ctl::Letter(_) => {
             let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, kit::TEXT, if waiting { kit::ACCENT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
             if resp.on_hover_text("Click, then press the new key. Esc keeps the old one").clicked() {
                 s.binding = (!waiting).then_some(it.key);
             }

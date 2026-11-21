@@ -74,6 +74,9 @@ fn records_clips_and_takes_a_screenshot() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
 
@@ -130,7 +133,8 @@ fn records_clips_and_takes_a_screenshot() {
         // What the library will show for it: its length, its size, its tracks.
         let info = kaleido_engine::probe(&entry.path()).expect("the file cannot be read back");
         println!("  {info:?}");
-        assert_eq!(info.size.1, if entry.path().extension().is_some_and(|e| e == "mp4") { 720 } else { 1080 });
+        // Videos at the height asked for; the screenshot at the display's own.
+        assert_eq!(info.size.1, if entry.path().extension().is_some_and(|e| e == "mp4") { height.unwrap_or(sources()[source].height) } else { sources()[source].height });
         // Video, then the mix, system sound alone and the microphone alone.
         if entry.path().extension().is_some_and(|e| e == "mp4") {
             assert!(info.length > Duration::from_secs(3) && info.audio_tracks == 3, "{info:?}");
@@ -196,6 +200,9 @@ fn child_records_until_killed() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -231,8 +238,13 @@ fn a_killed_recording_still_plays() {
 /// by ffmpeg. The band is that narrow, and that high, so that whatever else the PC
 /// is playing during the test adds next to nothing to it.
 fn tone_level(file: &std::path::Path, track: usize) -> f32 {
-    level_at(file, track, 9000)
+    level_at(file, track, TONE)
 }
+
+/// The test tones, in Hz: soft enough to bear in headphones (the owner found
+/// 9 and 7 kHz shrill), played at 5 % and faded in, and apart from each other.
+const TONE: u32 = 2500;
+const OTHER_TONE: u32 = 2000;
 
 /// The same for a tone at another frequency.
 fn level_at(file: &std::path::Path, track: usize, hertz: u32) -> f32 {
@@ -255,7 +267,7 @@ fn a_program_gets_its_own_track() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-apps");
     let _ = std::fs::remove_dir_all(&folder);
     let mut tone = std::process::Command::new("ffplay")
-        .args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", "sine=frequency=9000", "-volume", "15"])
+        .args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={TONE},afade=t=in:d=0.5"), "-volume", "5"])
         .spawn()
         .expect("ffplay is needed for this test");
     let settings = Settings {
@@ -283,6 +295,9 @@ fn a_program_gets_its_own_track() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -304,7 +319,7 @@ fn a_program_gets_its_own_track() {
     assert!(own > -60.0, "the tone is missing from its own track");
     assert!(mix > -60.0, "the tone is missing from the mix");
     // A leak would put the tone there at the level of its own track. What the
-    // user's own programs play near 9 kHz while this runs is some 20 dB under it.
+    // user's own programs play near the tone while this runs is some 20 dB under it.
     assert!(others < own - 10.0, "the tone leaked into the track for other programs");
 }
 
@@ -355,6 +370,9 @@ fn program_tracks_are_in_the_file_and_named() {
         bitrate: Some(4_000_000),
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(3));
@@ -415,9 +433,9 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
     let copy = folder.join("kaleido-quiet-tone.exe");
     std::fs::copy(&ffplay, &copy).unwrap();
     let play = |program: &std::path::Path, hertz: u32| {
-        std::process::Command::new(program).args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={hertz}"), "-volume", "15"]).current_dir(ffplay.parent().unwrap()).spawn().unwrap()
+        std::process::Command::new(program).args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={hertz},afade=t=in:d=0.5"), "-volume", "5"]).current_dir(ffplay.parent().unwrap()).spawn().unwrap()
     };
-    let mut tones = [play(&ffplay, 9000), play(&copy, 7000)];
+    let mut tones = [play(&ffplay, TONE), play(&copy, OTHER_TONE)];
     let settings = Settings {
         source: Target::Display(0),
         height: Some(720),
@@ -443,6 +461,9 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     // Long enough for both to be found and the tone to take its track before the file starts.
@@ -467,12 +488,12 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
     // The video, the mix, the microphone and four program tracks.
     assert_eq!(streams(&recording).unwrap(), 7);
     assert_eq!(track_names(&recording)[own], "ffplay");
-    let (mix, on_its_track) = (level_at(&recording, 0, 9000), level_at(&recording, own, 9000));
+    let (mix, on_its_track) = (level_at(&recording, 0, TONE), level_at(&recording, own, TONE));
     println!("the tone: mix {mix} dB, its own track {on_its_track} dB");
     assert!(on_its_track > -60.0 && mix > -60.0, "the tone is missing from its track or the mix");
     // Left out, the other tone would be there at the level of the first.
     for track in 0..6 {
-        let left_out = level_at(&recording, track, 7000);
+        let left_out = level_at(&recording, track, OTHER_TONE);
         println!("the left out tone on track {track}: {left_out} dB");
         assert!(left_out < on_its_track - 10.0, "the left out tone is on track {track}");
     }
@@ -516,6 +537,9 @@ fn a_long_replay_buffer_lives_on_disk() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(7));
@@ -574,6 +598,9 @@ fn a_pause_is_left_out_of_the_recording() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -640,6 +667,9 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         bitrate: Some(4_000_000),
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -781,6 +811,9 @@ fn watch_capture_for_twenty_seconds() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     let started = Instant::now();
@@ -844,6 +877,9 @@ fn a_lost_desktop_does_not_end_the_recording() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -913,6 +949,9 @@ fn a_change_of_size_keeps_the_recording_in_one_file() {
         bitrate: None,
         resize: Resize::Fit,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
         left_out: Vec::new(),
         program_tracks: 0,
     };
@@ -1039,6 +1078,9 @@ fn a_window_is_captured_by_itself() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -1128,6 +1170,9 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -1222,6 +1267,9 @@ fn a_picture_of_the_pointer() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(1));
@@ -1273,6 +1321,9 @@ fn a_stream_reaches_a_server() {
         bitrate: Some(6_000_000),
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(1));
@@ -1399,6 +1450,9 @@ fn record_a_sound(folder: &std::path::Path, separate: bool) -> (PathBuf, PathBuf
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -1508,7 +1562,7 @@ fn several_sources_record_and_clip_together() {
     let stand_in = StandIn::open(640, 360);
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-sources");
     let _ = std::fs::remove_dir_all(&folder);
-    let window = ExtraSource { target: Target::Window(stand_in.handle), height: None, fps: 30 };
+    let window = ExtraSource { target: Target::Window(stand_in.handle), height: None, fps: 30, roles: Default::default() };
     let settings = Settings {
         source: Target::Display(0),
         height: Some(720),
@@ -1534,6 +1588,9 @@ fn several_sources_record_and_clip_together() {
         bitrate: None,
         resize: Resize::NewFile,
         extra_sources: vec![window],
+        main_roles: Default::default(),
+        record: None,
+        stage_sound: None,
     };
     let engine = Engine::start(settings.clone());
     watch(&engine, Duration::from_secs(5));
@@ -1600,4 +1657,69 @@ fn several_sources_record_and_clip_together() {
             assert!((sound - length).abs() < 0.5, "{stem}: {sound:.2} s of sound in {length:.2} s of picture");
         }
     }
+}
+
+/// Instant replay and recording each with their own picture: one capture of the
+/// display, two encoders. The clip is replay's size, the recording its own.
+#[test]
+#[ignore = "needs a display and a hardware encoder"]
+fn replay_and_recording_have_their_own_picture() {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-profiles");
+    let _ = std::fs::remove_dir_all(&folder);
+    let settings = Settings {
+        source: Target::Display(0),
+        height: Some(1080),
+        fps: 60,
+        codec: codec(),
+        quality: Quality::Medium,
+        cursor: true,
+        clicks: false,
+        replay: Some(Duration::from_secs(30)),
+        folder: folder.clone(),
+        per_app_folders: false,
+        jpeg_screenshots: false,
+        library_data: None,
+        system_audio: true,
+        microphone: false,
+        separate_audio: false,
+        app_tracks: Vec::new(),
+        program_tracks: 0,
+        left_out: Vec::new(),
+        gain: [1.0, 1.0],
+        audio_kilobits: 160,
+        voice: Default::default(),
+        bitrate: None,
+        resize: Resize::NewFile,
+        extra_sources: Vec::new(),
+        main_roles: Default::default(),
+        record: Some(kaleido_engine::RecordProfile { part: None, whole_or_part: false, height: Some(720), fps: 30, codec: codec(), quality: Quality::Low, bitrate: None, system_audio: true, microphone: false, separate_audio: true, program_tracks: 0, audio_kilobits: 128 }),
+        stage_sound: None,
+    };
+    let engine = Engine::start(settings);
+    watch(&engine, Duration::from_secs(3));
+    engine.send(Command::Record(true));
+    watch(&engine, Duration::from_secs(4));
+    let during = engine.snapshot();
+    engine.send(Command::Record(false));
+    engine.send(Command::SaveClip { last: Duration::from_secs(5) });
+    watch(&engine, Duration::from_secs(3));
+    println!("during: problem {:?}, replay {:?}, recording {:?}, {:.1} fps", during.problem, during.replay, during.recording, during.encoded_fps);
+    let mut events = engine.events();
+    for _ in 0..50 {
+        if events.iter().filter(|event| matches!(event, Event::RecordingSaved(_) | Event::ClipSaved(_))).count() >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        events.extend(engine.events());
+    }
+    println!("events: {events:?}");
+    let recording = events.iter().find_map(|event| if let Event::RecordingSaved(path) = event { Some(path.clone()) } else { None }).expect("no recording");
+    let clip = events.iter().find_map(|event| if let Event::ClipSaved(path) = event { Some(path.clone()) } else { None }).expect("no clip");
+    let (r, c) = (kaleido_engine::probe(&recording).unwrap(), kaleido_engine::probe(&clip).unwrap());
+    println!("recording {r:?}\nclip {c:?}");
+    assert_eq!(r.size.1, 720, "the recording is its own size");
+    assert!((r.fps - 30.0).abs() < 2.0, "and its own rate");
+    assert_eq!(r.audio_tracks, 3, "and its own sound: separate tracks");
+    assert_eq!(c.size.1, 1080, "the clip is instant replay's");
+    assert!(r.length > Duration::from_secs(3));
 }
