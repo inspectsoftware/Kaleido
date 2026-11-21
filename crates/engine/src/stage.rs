@@ -503,7 +503,24 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
     let mut list_before: Option<Vec<String>> = None;
     // What could not all be captured, and when: it is not tried again at every look.
     let mut refused: Option<(Vec<Found>, Instant)> = None;
+    // When whose sound goes with what is shown was last worked out: a display's
+    // windows come and go, so once a second.
+    let mut heard_looked: Option<Instant> = None;
     while !quit.load(Relaxed) {
+        if heard_looked.is_none_or(|when| when.elapsed() >= Duration::from_secs(1)) {
+            heard_looked = Some(Instant::now());
+            let heard: Vec<String> = shown.as_ref().map_or(Vec::new(), |opened| {
+                opened
+                    .found()
+                    .into_iter()
+                    .flat_map(|found| match found {
+                        Found::Window(_, program) => vec![program],
+                        Found::Display(at) => desktop::programs_of(crate::Target::Display(at)),
+                    })
+                    .collect()
+            });
+            *on_show.lock().unwrap() = heard;
+        }
         if looked.elapsed() >= LOOK {
             looked = Instant::now();
             let list = programs.lock().unwrap().clone();
@@ -533,8 +550,7 @@ fn feed(stage: isize, programs: &Mutex<Vec<String>>, pinned: &Mutex<StagePick>, 
                 shown = Shown::open(&want, stage, alerts, tell);
                 let whole = shown.as_ref().is_some_and(|opened| opened.found() == want);
                 refused = (!whole).then(|| (want, Instant::now()));
-                // Whose sound goes with it.
-                *on_show.lock().unwrap() = shown.as_ref().map_or(Vec::new(), |opened| opened.found().into_iter().filter_map(|found| if let Found::Window(_, program) = found { Some(program) } else { None }).collect());
+                heard_looked = None;
             }
             list_before = Some(list);
         }

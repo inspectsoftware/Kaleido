@@ -305,3 +305,21 @@ mod tests {
         assert!(peak > 0.02, "the listed program's sound did not reach Kaleido's own sound");
     }
 }
+
+#[cfg(test)]
+mod on_screens {
+    /// Which programs' sound goes with each display, as the output window would hear it.
+    /// cargo test -p kaleido-engine on_screens -- --ignored --nocapture
+    #[test]
+    #[ignore = "needs this PC's displays"]
+    fn every_display_has_the_programs_on_it() {
+        let count = crate::capture::displays().unwrap().len();
+        let mut any = false;
+        for at in 0..count {
+            let programs = crate::desktop::programs_of(crate::Target::Display(at));
+            println!("display {}: {programs:?}", at + 1);
+            any |= !programs.is_empty();
+        }
+        assert!(any, "no program on any display");
+    }
+}

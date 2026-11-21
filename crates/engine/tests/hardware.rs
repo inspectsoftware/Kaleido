@@ -238,8 +238,13 @@ fn a_killed_recording_still_plays() {
 /// by ffmpeg. The band is that narrow, and that high, so that whatever else the PC
 /// is playing during the test adds next to nothing to it.
 fn tone_level(file: &std::path::Path, track: usize) -> f32 {
-    level_at(file, track, 9000)
+    level_at(file, track, TONE)
 }
+
+/// The test tones, in Hz: soft enough to bear in headphones (the owner found
+/// 9 and 7 kHz shrill), played at 5 % and faded in, and apart from each other.
+const TONE: u32 = 2500;
+const OTHER_TONE: u32 = 2000;
 
 /// The same for a tone at another frequency.
 fn level_at(file: &std::path::Path, track: usize, hertz: u32) -> f32 {
@@ -262,7 +267,7 @@ fn a_program_gets_its_own_track() {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-apps");
     let _ = std::fs::remove_dir_all(&folder);
     let mut tone = std::process::Command::new("ffplay")
-        .args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", "sine=frequency=9000", "-volume", "15"])
+        .args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={TONE},afade=t=in:d=0.5"), "-volume", "5"])
         .spawn()
         .expect("ffplay is needed for this test");
     let settings = Settings {
@@ -314,7 +319,7 @@ fn a_program_gets_its_own_track() {
     assert!(own > -60.0, "the tone is missing from its own track");
     assert!(mix > -60.0, "the tone is missing from the mix");
     // A leak would put the tone there at the level of its own track. What the
-    // user's own programs play near 9 kHz while this runs is some 20 dB under it.
+    // user's own programs play near the tone while this runs is some 20 dB under it.
     assert!(others < own - 10.0, "the tone leaked into the track for other programs");
 }
 
@@ -428,9 +433,9 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
     let copy = folder.join("kaleido-quiet-tone.exe");
     std::fs::copy(&ffplay, &copy).unwrap();
     let play = |program: &std::path::Path, hertz: u32| {
-        std::process::Command::new(program).args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={hertz}"), "-volume", "15"]).current_dir(ffplay.parent().unwrap()).spawn().unwrap()
+        std::process::Command::new(program).args(["-nodisp", "-loglevel", "quiet", "-f", "lavfi", "-i", &format!("sine=frequency={hertz},afade=t=in:d=0.5"), "-volume", "5"]).current_dir(ffplay.parent().unwrap()).spawn().unwrap()
     };
-    let mut tones = [play(&ffplay, 9000), play(&copy, 7000)];
+    let mut tones = [play(&ffplay, TONE), play(&copy, OTHER_TONE)];
     let settings = Settings {
         source: Target::Display(0),
         height: Some(720),
@@ -483,12 +488,12 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
     // The video, the mix, the microphone and four program tracks.
     assert_eq!(streams(&recording).unwrap(), 7);
     assert_eq!(track_names(&recording)[own], "ffplay");
-    let (mix, on_its_track) = (level_at(&recording, 0, 9000), level_at(&recording, own, 9000));
+    let (mix, on_its_track) = (level_at(&recording, 0, TONE), level_at(&recording, own, TONE));
     println!("the tone: mix {mix} dB, its own track {on_its_track} dB");
     assert!(on_its_track > -60.0 && mix > -60.0, "the tone is missing from its track or the mix");
     // Left out, the other tone would be there at the level of the first.
     for track in 0..6 {
-        let left_out = level_at(&recording, track, 7000);
+        let left_out = level_at(&recording, track, OTHER_TONE);
         println!("the left out tone on track {track}: {left_out} dB");
         assert!(left_out < on_its_track - 10.0, "the left out tone is on track {track}");
     }

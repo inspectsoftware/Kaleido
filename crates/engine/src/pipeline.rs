@@ -210,6 +210,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
     let mut feed: Option<StageFeed> = None;
     // The output window's sound, while it has a window and sound is wanted.
     let mut stage_sound: Option<crate::stage_sound::Player> = None;
+    let mut sound_looked = Instant::now();
     // The alert picture on show, for the pipeline and the stage feed to draw.
     let alerts: Board = Board::default();
     // The sound asked for at a hotkey, for the sound thread to mix in.
@@ -362,6 +363,13 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
         if let (Some(player), Some(running)) = (&stage_sound, &feed) {
             let shown = running.on_show.lock().unwrap().clone();
             *player.on_show.lock().unwrap() = shown;
+        }
+        // Showing what is recorded: the sound of what the main source captures, once a second.
+        if let (Some(player), None, StageMode::Recorded) = (&stage_sound, &feed, &stage_mode) {
+            if sound_looked.elapsed() >= Duration::from_secs(1) {
+                sound_looked = Instant::now();
+                *player.on_show.lock().unwrap() = desktop::programs_of(settings.source);
+            }
         }
 
         // A change of source, size, rate or quality needs a new pipeline. It waits

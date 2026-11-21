@@ -140,6 +140,36 @@ pub(crate) fn program_of(handle: isize) -> Option<String> {
     Some(program_path(pid)?.file_stem()?.to_string_lossy().to_lowercase())
 }
 
+/// The programs with a window on the display at `area` (left, top, right,
+/// bottom): the window's middle is on it. Each once, in small letters.
+pub(crate) fn programs_on(area: [i32; 4]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (handle, ..) in windows() {
+        let mut at = RECT::default();
+        unsafe {
+            if DwmGetWindowAttribute(HWND(handle as _), DWMWA_EXTENDED_FRAME_BOUNDS, &mut at as *mut _ as _, size_of::<RECT>() as u32).is_err() && GetWindowRect(HWND(handle as _), &mut at).is_err() {
+                continue;
+            }
+        }
+        let (x, y) = ((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+        if x >= area[0] && x < area[2] && y >= area[1] && y < area[3] {
+            if let Some(program) = program_of(handle).filter(|program| !found.contains(program)) {
+                found.push(program);
+            }
+        }
+    }
+    found
+}
+
+/// The programs whose sound goes with a source: a window's own program, or
+/// every program with a window on the display (or the part of it).
+pub(crate) fn programs_of(target: crate::Target) -> Vec<String> {
+    match target {
+        crate::Target::Window(handle) => program_of(handle).into_iter().collect(),
+        crate::Target::Display(at) | crate::Target::Region(at, _) => crate::capture::displays().ok().and_then(|all| all.get(at).map(|display| display.area)).map(programs_on).unwrap_or_default(),
+    }
+}
+
 /// A window that can be shown, as the output window's switcher lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenWindow {
