@@ -66,6 +66,8 @@ pub struct Shared {
     pub stage_hidden: Arc<AtomicBool>,
     /// The user chose Quit in the tray menu, or Windows is closing us.
     pub quit: Arc<AtomicBool>,
+    /// The user chose "Check for updates" in the tray menu.
+    pub check_update: Arc<AtomicBool>,
     /// Set by the window to end the thread.
     pub stop: Arc<AtomicBool>,
     /// The hotkeys, in the order of what they set off (see `State::hotkeys`):
@@ -315,6 +317,10 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                                 }
                             }
                             MENU_QUIT => shared.quit.store(true, Relaxed),
+                            MENU_UPDATE => {
+                                shared.check_update.store(true, Relaxed);
+                                shared.show.store(true, Relaxed);
+                            }
                             CHOOSE => choose_open = true,
                             action => act(action),
                         }
@@ -461,6 +467,7 @@ const MENU_TOGGLE_REPLAY: usize = 104;
 const MENU_TOGGLE_MIC: usize = 105;
 const MENU_OVERLAY: usize = 106;
 const MENU_FOLDER: usize = 107;
+const MENU_UPDATE: usize = 108;
 
 /// Shows the tray menu at the pointer and returns what was picked: a hotkey
 /// action number, `CHOOSE`, one of `MENU_*`, or 0 for nothing.
@@ -505,7 +512,7 @@ unsafe fn menu(
         let _ = AppendMenuW(menu, MF_STRING, CHOOSE, &label("Choose what Discord sees", switch));
         let _ = AppendMenuW(menu, MF_STRING, MENU_FOLDER, w!("Open recordings folder"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-
+        let _ = AppendMenuW(menu, MF_STRING, MENU_UPDATE, w!("Check for updates"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_QUIT, w!("Quit"));
 
         let mut at = POINT::default();

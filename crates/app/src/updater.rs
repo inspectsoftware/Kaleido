@@ -62,7 +62,6 @@ impl UpdateState {
 }
 
 pub enum UpdateAsk {
-    #[allow(dead_code)]
     Check { manual: bool },
     Install(UpdateInfo),
 }
@@ -81,7 +80,7 @@ pub struct UpdateWorker {
 }
 
 /// Spawns the background auto-updater thread. Runs an initial check shortly after
-/// startup and periodic background checks every 30 minutes.
+/// startup and periodic background checks every 10 minutes.
 pub fn start(wake: impl Fn() + Send + Sync + 'static) -> UpdateWorker {
     let (tx, rx_in) = channel::<UpdateAsk>();
     let (tx_out, rx) = channel::<UpdateFound>();
@@ -95,7 +94,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> UpdateWorker {
                 let wait = next_auto.saturating_duration_since(std::time::Instant::now());
                 match rx_in.recv_timeout(wait) {
                     Ok(UpdateAsk::Check { manual }) => {
-                        next_auto = std::time::Instant::now() + Duration::from_secs(30 * 60);
+                        next_auto = std::time::Instant::now() + Duration::from_secs(10 * 60);
                         match check_for_update() {
                             Ok(Some(info)) => {
                                 let _ = tx_out.send(UpdateFound::Available { info, manual });
@@ -130,7 +129,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> UpdateWorker {
                         }
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        next_auto = std::time::Instant::now() + Duration::from_secs(30 * 60);
+                        next_auto = std::time::Instant::now() + Duration::from_secs(10 * 60);
                         if let Ok(Some(info)) = check_for_update() {
                             let _ = tx_out.send(UpdateFound::Available { info, manual: false });
                             wake();

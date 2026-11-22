@@ -145,7 +145,15 @@ impl App {
             self.quitting = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
+        if updater::take(&self.updater, &mut self.state) {
+            self.quitting = true;
+            self.shut_down();
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        let manual = self.shared.check_update.swap(false, Relaxed);
         if self.shared.show.swap(false, Relaxed) {
+            let _ = self.updater.tx.send(updater::UpdateAsk::Check { manual });
             match self.shared.show_view.swap(0, Relaxed) {
                 0 => {}
                 view => self.state.side = view - 1,
@@ -320,12 +328,6 @@ impl App {
             }
         }
         suite::take(&mut self.suite, state, ui.ctx());
-        if updater::take(&self.updater, state) {
-            self.quitting = true;
-            self.shut_down();
-            ui.ctx().send_viewport_cmd(ViewportCommand::Close);
-            return;
-        }
 
         for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
             match event {
