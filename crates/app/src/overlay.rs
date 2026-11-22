@@ -20,7 +20,7 @@ use crate::{
     kit::{f, install, mmss, sb, bold},
     raster,
     switcher::Choice,
-    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, RED, SOFT, TXT, al, caps, dot, edge, glow, glyph, grad, ico as w_ico, keys, keys_w, num, num_w, put, rrect, text, vquad, wid},
+    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, RED, SOFT, TXT, al, caps, dot, edge, glow, glyph, ico as w_ico, keys, keys_w, num, num_w, put, rrect, text, vquad, wid},
 };
 use eframe::egui::{self, *};
 use kaleido_engine::{Snapshot, StagePick, StageSource};
@@ -248,8 +248,7 @@ pub fn menu_kinds(view: &View, tile: usize) -> Vec<bool> {
 /// edge, white when it is the one open or pointed at.
 fn glass(p: &egui::Painter, r: Rect, rad: f32, hot: bool) {
     glow(p, r, rad, al(Color32::BLACK, 0.55), 30);
-    let (top, bottom) = if hot { (Color32::from_rgba_unmultiplied(40, 40, 43, 244), Color32::from_rgba_unmultiplied(24, 24, 26, 248)) } else { (Color32::from_rgba_unmultiplied(28, 28, 30, 232), Color32::from_rgba_unmultiplied(15, 15, 16, 238)) };
-    grad(p, r, rad, top, bottom);
+    rrect(p, r, rad, if hot { Color32::from_rgba_unmultiplied(32, 32, 35, 246) } else { Color32::from_rgba_unmultiplied(22, 22, 24, 235) });
     p.line_segment([r.left_top() + vec2(rad, 1.0), r.right_top() + vec2(-rad, 1.0)], Stroke::new(1.0, al(Color32::WHITE, if hot { 0.16 } else { 0.08 })));
     edge(p, r, rad, if hot { al(LIT, 0.9) } else { al(Color32::WHITE, 0.1) }, if hot { 1.5 } else { 1.0 });
 }
@@ -446,7 +445,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
         // The menu takes the clicks between its rows, so they do not reach the dim.
         ui.interact(m, Id::NULL.with("overlay-menu-back"), Sense::click());
         glow(&p, m, 14.0, al(Color32::BLACK, 0.85), 40);
-        grad(&p, m, 14.0, Color32::from_rgba_unmultiplied(30, 30, 32, 250), Color32::from_rgba_unmultiplied(19, 19, 20, 252));
+        rrect(&p, m, 14.0, Color32::from_rgba_unmultiplied(30, 30, 32, 250));
         edge(&p, m, 14.0, al(Color32::WHITE, 0.14), 1.0);
         let nx = r.center().x;
         p.add(Shape::convex_polygon(vec![pos2(nx - 9.0, m.top() + 0.5), pos2(nx, m.top() - 8.0), pos2(nx + 9.0, m.top() + 0.5)], Color32::from_rgb(30, 30, 32), Stroke::NONE));
@@ -463,8 +462,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
             let resp = ui.interact(at, Id::NULL.with(("overlay-row", i, k)), Sense::click());
             let hot = resp.hovered() && enabled;
             if hot || marked {
-                rrect(&p, at, 9.0, al(Color32::WHITE, if hot { 0.09 } else { 0.05 }));
-                rrect(&p, Rect::from_min_size(pos2(at.left(), at.top() + 12.0), vec2(2.5, ROW_H - 24.0)), 1.25, LIT);
+                rrect(&p, at, 6.0, al(Color32::WHITE, if hot { 0.09 } else { 0.05 }));
             }
             let colour = if enabled { TXT } else { FNT };
             glyph(&p, pos2(at.left() + 22.0, at.center().y), Align2::CENTER_CENTER, g, 14.0, if !enabled { FNT } else if hot { LIT } else { SOFT });

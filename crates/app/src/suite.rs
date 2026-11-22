@@ -531,12 +531,12 @@ fn project_tabs_bar(ui: &mut Ui, r: Rect, s: &mut State) {
         let bg = if is_active {
             RAISED
         } else if tab_resp.hovered() {
-            Color32::from_rgb(52, 52, 52)
+            LIFTED
         } else {
             INSET
         };
         let p = ui.painter();
-        p.rect_filled(tab_r, 4.0, bg);
+        p.rect_filled(tab_r, R - 3.0, bg);
         if is_active {
             p.hline((tab_r.left() + 4.0)..=(tab_r.right() - 4.0), tab_r.bottom() - 1.0, Stroke::new(2.0, LIT));
         }
@@ -644,7 +644,7 @@ fn media_bin(ui: &mut Ui, r: Rect, s: &mut State) {
     let mut remove_id = None;
     let mut double_clicked_id = None;
     let mut drag_started_id = None;
-    ScrollArea::vertical().id_salt("suite-media-scroll").auto_shrink(false).show(&mut child, |ui| {
+    let faded = ScrollArea::vertical().id_salt("suite-media-scroll").auto_shrink(false).show(&mut child, |ui| {
         for asset in &s.suite.project().media {
             let (row_r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click_and_drag());
             let over = ui.rect_contains_pointer(row_r);
@@ -655,7 +655,7 @@ fn media_bin(ui: &mut Ui, r: Rect, s: &mut State) {
             let thumb_r = Rect::from_min_size(row_r.min + vec2(4.0, 4.0), vec2(74.0, 46.0));
             p.rect_filled(thumb_r, 3.0, if asset.kind == MediaKind::Audio { Color32::from_rgb(28, 48, 44) } else { Color32::BLACK });
             match &asset.thumb {
-                Some(tex) => drop(picture(ui, thumb_r, tex)),
+                Some(tex) => drop(picture(ui, thumb_r, tex, 3.0)),
                 None => {
                     let glyph = match asset.kind {
                         MediaKind::Photo => ico::CAMERA,
@@ -694,6 +694,7 @@ fn media_bin(ui: &mut Ui, r: Rect, s: &mut State) {
             }
         }
     });
+    fade_scroll(child.painter(), &faded, PANEL);
     if let Some(id) = drag_started_id {
         s.suite.dragging_asset = Some(id);
     }
@@ -726,7 +727,7 @@ fn preview_panel(ui: &mut Ui, r: Rect, s: &mut State) {
         let text = p.layout(why.to_owned(), f(13.0), DIM, (view.width() * 0.7).min(460.0));
         p.galley(view.center() - text.size() / 2.0, text, DIM);
     } else if let Some(tex) = &s.suite.preview {
-        let shown = picture(ui, view.shrink(2.0), tex);
+        let shown = picture(ui, view.shrink(2.0), tex, 0.0);
         // Allow dragging selected text overlay directly inside the preview.
         if let Some(Selection::Text(tid)) = s.suite.project().selected {
             let drag_resp = ui.interact(shown, ui.scope_id().with("suite-text-drag"), Sense::drag());
@@ -835,7 +836,7 @@ fn video_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
     let Some(clip) = s.suite.project_mut().video_clips.iter_mut().find(|c| c.id == id) else { return };
     let mut child = ui.new_child(UiBuilder::new().max_rect(body));
     child.spacing_mut().item_spacing.y = 4.0;
-    ScrollArea::vertical().id_salt("suite-insp-scroll").auto_shrink(false).show(&mut child, |ui| {
+    let faded = ScrollArea::vertical().id_salt("suite-insp-scroll").auto_shrink(false).show(&mut child, |ui| {
         ui.set_max_width((body.width() - 12.0).max(120.0));
         if tab == InspectorTab::Effects {
             dirty |= toggle_row(ui, "fx-gray", "Grayscale (B&W)", &mut clip.effects.grayscale);
@@ -882,6 +883,7 @@ fn video_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
             }
         }
     });
+    fade_scroll(child.painter(), &faded, PANEL);
 
     if dirty {
         s.suite.mark_dirty();
@@ -897,7 +899,7 @@ fn text_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
     let Some(tc) = s.suite.project_mut().text_clips.iter_mut().find(|c| c.id == id) else { return };
     let mut child = ui.new_child(UiBuilder::new().max_rect(body));
     child.spacing_mut().item_spacing.y = 6.0;
-    ScrollArea::vertical().id_salt("suite-text-insp").auto_shrink(false).show(&mut child, |ui| {
+    let faded = ScrollArea::vertical().id_salt("suite-text-insp").auto_shrink(false).show(&mut child, |ui| {
         ui.set_max_width((body.width() - 12.0).max(120.0));
         let (lbl, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
         ui.painter().text(lbl.left_center(), Align2::LEFT_CENTER, "Text", f(12.0), DIM);
@@ -976,6 +978,7 @@ fn text_inspector(ui: &mut Ui, inner: Rect, s: &mut State, id: u64) {
         dirty |= slider_row(ui, "tx-x", "Position X", &mut tc.overlay.x, 0.05, 0.95, |v| format!("{:.0}%", v * 100.0));
         dirty |= slider_row(ui, "tx-y", "Position Y", &mut tc.overlay.y, 0.05, 0.95, |v| format!("{:.0}%", v * 100.0));
     });
+    fade_scroll(child.painter(), &faded, PANEL);
     if dirty {
         s.suite.mark_dirty();
     }
@@ -1100,7 +1103,7 @@ fn timeline_panel(ui: &mut Ui, r: Rect, s: &mut State) {
         let lane_y = |idx: usize| canvas.top() + ruler_h + 4.0 + idx as f32 * (track_h + 2.0);
         for idx in 0..3 {
             let y = lane_y(idx);
-            p.rect_filled(Rect::from_min_size(pos2(canvas.left(), y), vec2(canvas.width(), track_h)), 2.0, Color32::from_rgb(24, 24, 24));
+            p.rect_filled(Rect::from_min_size(pos2(canvas.left(), y), vec2(canvas.width(), track_h)), 2.0, Color32::from_rgb(24, 24, 26));
         }
 
         // Draw T1 Text clips.
@@ -1406,8 +1409,8 @@ fn library_picker_modal(ui: &mut Ui, full: Rect, s: &mut State) {
     Area::new(ui.scope_id().with("suite-lib-picker")).order(Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
         ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(160));
         let modal = Rect::from_center_size(full.center(), vec2(full.width().min(680.0), full.height().min(520.0)));
-        card(ui, modal, PANEL);
-        ui.painter().rect_stroke(modal, R, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        card(ui, modal, MODAL);
+        outline(ui.painter(), modal, R, 1.0, BORDER_HI);
         let inner = modal.shrink(14.0);
 
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 30.0));
@@ -1438,20 +1441,20 @@ fn library_picker_modal(ui: &mut Ui, full: Rect, s: &mut State) {
 
         let mut list_ui = ui.new_child(UiBuilder::new().max_rect(list_r));
         list_ui.spacing_mut().item_spacing.y = 5.0;
-        ScrollArea::vertical().id_salt("suite-lib-pick-scroll").auto_shrink(false).show(&mut list_ui, |ui| {
+        let faded = ScrollArea::vertical().id_salt("suite-lib-pick-scroll").auto_shrink(false).show(&mut list_ui, |ui| {
             if items.is_empty() {
                 ui.painter().text(list_r.center(), Align2::CENTER_CENTER, "No Library files found", f(13.0), FAINT);
             }
             for (idx, item) in items.iter().enumerate() {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-                card(ui, row, INSET);
+                card(ui, row, RAISED);
 
                 // Thumbnail preview (or fallback icon while loading).
                 let thumb_r = Rect::from_min_size(row.min + vec2(6.0, 6.0), vec2(78.0, 44.0));
                 ui.painter().rect_filled(thumb_r, 3.0, Color32::BLACK);
                 let detail = s.details.get(&item.path);
                 if let Some(tex) = detail.and_then(|d| d.thumb.as_ref()) {
-                    let _ = picture(ui, thumb_r, tex);
+                    let _ = picture(ui, thumb_r, tex, 2.0);
                 } else {
                     let kind = if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO };
                     ui.painter().text(thumb_r.center(), Align2::CENTER_CENTER, kind, icon(15.0), FAINT);
@@ -1490,6 +1493,7 @@ fn library_picker_modal(ui: &mut Ui, full: Rect, s: &mut State) {
                 }
             }
         });
+        fade_scroll(list_ui.painter(), &faded, MODAL);
 
         for path in thumb_asks {
             if let Some(d) = s.details.get_mut(&path) {
@@ -1514,8 +1518,8 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
     Area::new(ui.scope_id().with("suite-export-modal")).order(Order::Foreground).fixed_pos(full.min).show(ui.ctx(), |ui| {
         ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(170));
         let modal = Rect::from_center_size(full.center(), vec2(490.0, 640.0f32.min(full.height() - 24.0)));
-        card(ui, modal, PANEL);
-        ui.painter().rect_stroke(modal, R, Stroke::new(1.0, LINE), StrokeKind::Inside);
+        card(ui, modal, MODAL);
+        outline(ui.painter(), modal, R, 1.0, BORDER_HI);
         let inner = modal.shrink(18.0);
         let exporting = s.suite.export_progress.is_some();
 
@@ -1538,7 +1542,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
         let field_w = |row: Rect| (row.width() - label_w).max(120.0);
         let src_size = s.suite.source_size();
 
-        ScrollArea::vertical().id_salt("suite-export-scroll").auto_shrink(false).show(&mut child, |ui| {
+        let faded = ScrollArea::vertical().id_salt("suite-export-scroll").auto_shrink(false).show(&mut child, |ui| {
             // Export timeline.
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
             ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Export timeline", f(13.0), DIM);
@@ -1560,7 +1564,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             card(ui, path_r, SUNK);
             let out_str = s.suite.project().export.output_path().display().to_string().replace('\\', "/");
             ui.painter().text(path_r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, elide_front(ui, &out_str, f(12.5), path_r.width() - 18.0), f(12.5), TEXT);
-            card(ui, pick_r, INSET);
+            card(ui, pick_r, RAISED);
             if icon_button(ui, pick_r, "exp-folder", ico::FOLDER).on_hover_text("Choose export folder").clicked() {
                 s.actions.push(Action::PickExportFolder);
             }
@@ -1683,6 +1687,7 @@ fn export_modal(ui: &mut Ui, full: Rect, s: &mut State) {
                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Video disabled — timeline audio will export as 48 kHz stereo WAV.", f(12.0), DIM);
             }
         });
+        fade_scroll(child.painter(), &faded, MODAL);
 
         // Footer: optional error message, progress bar or estimated size + Cancel / Export buttons.
         if let Some(err) = &s.suite.export_error {

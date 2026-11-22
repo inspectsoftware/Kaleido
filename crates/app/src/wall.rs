@@ -28,10 +28,9 @@ use std::{hash::Hash, sync::Arc, time::SystemTime};
 
 const BG: Color32 = kit::BG;
 pub(crate) const BG_TOP: Color32 = Color32::from_rgb(12, 12, 13);
-pub(crate) const TILE_T: Color32 = Color32::from_rgb(20, 20, 21);
-pub(crate) const TILE_B: Color32 = Color32::from_rgb(15, 15, 16);
-pub(crate) const EDGE: Color32 = Color32::from_rgb(34, 34, 36);
-pub(crate) const EDGE_HI: Color32 = Color32::from_rgb(54, 54, 57);
+pub(crate) const TILE: Color32 = kit::PANEL;
+pub(crate) const EDGE: Color32 = kit::BORDER;
+pub(crate) const EDGE_HI: Color32 = kit::BORDER_HI;
 pub(crate) const WELL: Color32 = Color32::from_rgb(9, 9, 10);
 pub(crate) const CHIP: Color32 = Color32::from_rgb(28, 28, 30);
 pub(crate) const CAP: Color32 = Color32::from_rgb(40, 40, 43);
@@ -48,9 +47,6 @@ pub(crate) const RED: Color32 = kit::ACCENT;
 pub(crate) const INK: Color32 = kit::INK;
 
 const R_TILE: f32 = 12.0;
-/// The size the window's content is laid out for, in points: the whole wall
-/// in six columns. A window of another size shows it larger or smaller.
-pub const DESIGN: Vec2 = vec2(1600.0, 1180.0);
 /// The header's height, above the wall.
 const HEAD: f32 = 72.0;
 /// The wall's margin, the gap between tiles and the height of a row of them.
@@ -163,36 +159,6 @@ pub(crate) fn elide(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {
 
 // ---------------------------------------------------------------- shapes
 
-/// A rounded rectangle's outline, clockwise.
-pub(crate) fn rr(r: Rect, rad: f32) -> Vec<Pos2> {
-    let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0);
-    let mut out = Vec::new();
-    let corners = [(r.right_top() + vec2(-rad, rad), -0.25), (r.right_bottom() + vec2(-rad, -rad), 0.0), (r.left_bottom() + vec2(rad, -rad), 0.25), (r.left_top() + vec2(rad, rad), 0.5)];
-    for (c, start) in corners {
-        for i in 0..=8 {
-            let a = (start + i as f32 / 8.0 * 0.25) * std::f32::consts::TAU;
-            out.push(c + vec2(a.cos(), a.sin()) * rad);
-        }
-    }
-    out
-}
-
-/// A rounded rectangle filled top to bottom from one colour to another.
-pub(crate) fn grad(p: &Painter, r: Rect, rad: f32, top: Color32, bottom: Color32) {
-    let pts = rr(r, rad);
-    let mut mesh = Mesh::default();
-    let at = |y: f32| mixc(top, bottom, ((y - r.top()) / r.height()).clamp(0.0, 1.0));
-    mesh.colored_vertex(r.center(), at(r.center().y));
-    for q in &pts {
-        mesh.colored_vertex(*q, at(q.y));
-    }
-    let n = pts.len() as u32;
-    for i in 0..n {
-        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
-    }
-    p.add(Shape::mesh(mesh));
-}
-
 /// A plain rectangle with a colour at each corner: top left, top right, bottom right, bottom left.
 pub(crate) fn quad(p: &Painter, r: Rect, c: [Color32; 4]) {
     let mut mesh = Mesh::default();
@@ -213,7 +179,7 @@ pub(crate) fn glow(p: &Painter, r: Rect, rad: f32, c: Color32, blur: u8) {
 }
 
 pub(crate) fn edge(p: &Painter, r: Rect, rad: f32, c: Color32, w: f32) {
-    p.rect_stroke(r, rad, Stroke::new(w, c), StrokeKind::Inside);
+    kit::outline(p, r, rad, w, c);
 }
 
 pub(crate) fn rrect(p: &Painter, r: Rect, rad: f32, c: Color32) {
@@ -513,11 +479,11 @@ pub(crate) fn avatar(p: &Painter, r: Rect, name: &str) {
             glyph(p, c, Align2::CENTER_CENTER, ico::GAME, s * 0.55, DIM);
         }
         _ if lower.starts_with("display") || lower.starts_with("screen") || lower.starts_with("part of") => {
-            grad(p, r, s * 0.22, Color32::from_rgb(58, 58, 62), Color32::from_rgb(30, 30, 33));
+            rrect(p, r, s * 0.22, Color32::from_rgb(58, 58, 62));
             glyph(p, c, Align2::CENTER_CENTER, ico::MONITOR, s * 0.5, TXT);
         }
         _ => {
-            grad(p, r, s * 0.22, Color32::from_rgb(66, 66, 70), Color32::from_rgb(32, 32, 35));
+            rrect(p, r, s * 0.22, Color32::from_rgb(66, 66, 70));
             edge(p, r, s * 0.22, al(Color32::WHITE, 0.08), 1.0);
             let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
             text(p, c + vec2(0.0, s * 0.02), Align2::CENTER_CENTER, &letter, bold(s * 0.56), Color32::WHITE);
@@ -801,86 +767,63 @@ pub fn preview_rect(full: Rect) -> Rect {
     Rect::from_min_size(pos2(full.left() + M, full.top() + HEAD), vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP))
 }
 
-/// The header: the name; the views (studio, library, editor); the three
-/// modes, each with how it is doing; saving a clip and every setting at the right.
+/// The header: the name and the three modes, each with how it is doing, on
+/// the left; the views (Studio, Library, Suite) in the middle; saving a clip,
+/// which works from every view, and every setting on the right.
 fn header(ui: &Ui, r: Rect, s: &mut State) {
     let y = r.center().y;
     logo(ui, pos2(r.left() + 36.0, y), 30.0);
     put(ui.painter(), pos2(r.left() + 62.0, y), Align2::LEFT_CENTER, galley(ui.painter(), "KALEIDO", bold(16.0), TXT, 3.2, VariationCoords::default()));
     let p = ui.painter().clone();
 
-    let views = [(ico::MONITOR, "Studio", 0), (ico::CUT, "Library", 1), (kit::ico::FILM, "Editor", 3)];
-    let widths: Vec<f32> = views.iter().map(|(_, name, _)| wid(&p, name, sb(13.0)) + 50.0).collect();
-    let nav = Rect::from_min_size(pos2(r.left() + 196.0, y - 20.0), vec2(widths.iter().sum::<f32>() + 8.0, 40.0));
-    rrect(&p, nav, 20.0, WELL);
-    edge(&p, nav, 20.0, EDGE, 1.0);
-    let mut x = nav.left() + 4.0;
-    for ((g, name, side), w) in views.into_iter().zip(widths) {
-        let b = Rect::from_min_size(pos2(x, y - 16.0), vec2(w, 32.0));
-        let resp = hit(ui, b, ("side", side));
-        let picked = s.side == side;
-        if picked {
-            rrect(&p, b, 16.0, LIT);
-        } else if resp.hovered() {
-            rrect(&p, b, 16.0, CHIP);
-        }
-        let fg = if picked { INK } else if resp.hovered() { TXT } else { DIM };
-        glyph(&p, pos2(b.left() + 20.0, y), Align2::CENTER_CENTER, g, 13.0, fg);
-        text(&p, pos2(b.left() + 34.0, y), Align2::LEFT_CENTER, name, sb(13.0), fg);
-        if resp.clicked() {
-            (s.side, s.open) = (side, None);
-        }
-        x = b.right();
-    }
-
     let rec = s.snap.recording.map_or(0, |d| d.as_secs() as u32);
-    let tabs: [(&str, &str, String, Color32); 3] = [
+    let modes: [(&str, &str, String, bool); 3] = [
         (ico::REPLAY, "Instant replay", match s.snap.replay {
             Some(_) => kit::mmss(s.kept() as u32),
             None if on(s, "replay.on") => "Starting".into(),
             None => "Off".into(),
-        }, if s.snap.replay.is_some() { LIT } else { FNT }),
+        }, false),
         (ico::VIDEO, "Recording", match (s.snap.recording, s.countdown) {
             (Some(_), _) if s.snap.paused => format!("Paused {}", kit::mmss(rec)),
             (Some(_), _) => kit::mmss(rec),
             (None, Some(at)) => format!("in {}", (at - s.t).ceil().max(1.0) as u32),
             (None, None) => "Ready".into(),
-        }, if s.snap.recording.is_some() { RED } else { FNT }),
-        (ico::SHARE, "Output", if on(s, "stage.on") { "On air".into() } else { "Off".into() }, if on(s, "stage.on") { LIT } else { FNT }),
+        }, s.snap.recording.is_some()),
+        (ico::SHARE, "Output", if on(s, "stage.on") { "On air".into() } else { "Off".into() }, false),
     ];
-    let mut x = nav.right() + 16.0;
-    for (i, (g, name, status, colour)) in tabs.iter().enumerate() {
+    let mut x = r.left() + 196.0;
+    for (i, (g, name, status, recording)) in modes.iter().enumerate() {
         let is_time = status.chars().all(|c| c.is_ascii_digit() || c == ':');
         let status_w = if is_time { num_w(&p, status, 17.0, 600.0) } else { wid(&p, status, sb(13.0)) };
-        let tab = Rect::from_min_size(pos2(x, y - 20.0), vec2(caps_w(&p, name, 11.5) + status_w + 66.0, 40.0));
-        let resp = hit(ui, tab, ("mode", i));
+        let pill = Rect::from_min_size(pos2(x, y - 19.0), vec2(status_w + 54.0, 38.0));
+        let resp = hit(ui, pill, ("mode", i));
         let picked = s.side == 0 && s.mode == i;
-        grad(&p, tab, 20.0, if picked { Color32::from_rgb(40, 40, 43) } else if resp.hovered() { Color32::from_rgb(28, 28, 30) } else { Color32::from_rgb(20, 20, 22) }, Color32::from_rgb(15, 15, 16));
-        edge(&p, tab, 20.0, if picked { al(LIT, 0.8) } else if resp.hovered() { al(LIT, 0.35) } else { EDGE_HI }, if picked { 1.5 } else { 1.0 });
-        let gc = pos2(tab.left() + 21.0, y);
-        if *colour == RED {
+        rrect(&p, pill, 19.0, if picked { kit::LIFTED } else if resp.hovered() { CHIP } else { Color32::from_rgb(20, 20, 22) });
+        edge(&p, pill, 19.0, if picked { al(LIT, 0.8) } else if resp.hovered() { kit::BORDER_HOT } else { EDGE_HI }, if picked { 1.5 } else { 1.0 });
+        let gc = pos2(pill.left() + 20.0, y);
+        if *recording {
             glow(&p, Rect::from_center_size(gc, vec2(8.0, 8.0)), 4.0, al(RED, 0.6), 8);
             dot(&p, gc, 5.0, RED);
         } else {
             glyph(&p, gc, Align2::CENTER_CENTER, g, 14.0, if picked { LIT } else { DIM });
         }
-        let kr = caps(&p, pos2(tab.left() + 36.0, y), Align2::LEFT_CENTER, name, 11.5, if picked { TXT } else { DIM });
+        let at = pos2(pill.left() + 36.0, y);
         if is_time {
-            num(&p, pos2(kr.right() + 10.0, y + 1.0), Align2::LEFT_CENTER, status, 17.0, TXT, 600.0);
+            num(&p, at + vec2(0.0, 1.0), Align2::LEFT_CENTER, status, 17.0, TXT, 600.0);
         } else {
-            text(&p, pos2(kr.right() + 10.0, y), Align2::LEFT_CENTER, status, sb(13.0), if *colour == FNT { DIM } else { TXT });
+            text(&p, at, Align2::LEFT_CENTER, status, sb(13.0), if picked { TXT } else { DIM });
         }
-        if resp.clicked() {
+        if resp.on_hover_text(*name).clicked() {
             (s.mode, s.side, s.open) = (i, 0, None);
         }
-        x = tab.right() + 10.0;
+        x = pill.right() + 8.0;
     }
 
     let gear = Rect::from_center_size(pos2(r.right() - M - 19.0, y), vec2(38.0, 38.0));
     let resp = hit(ui, gear, ("side", 2));
     let picked = s.side == 2;
-    rrect(&p, gear, 19.0, if picked { Color32::from_rgb(40, 40, 43) } else if resp.hovered() { CHIP } else { Color32::from_rgb(18, 18, 20) });
-    edge(&p, gear, 19.0, if picked || resp.hovered() { al(LIT, 0.8) } else { EDGE_HI }, 1.0);
+    rrect(&p, gear, 19.0, if picked { kit::LIFTED } else if resp.hovered() { CHIP } else { Color32::from_rgb(20, 20, 22) });
+    edge(&p, gear, 19.0, if picked { al(LIT, 0.8) } else if resp.hovered() { kit::BORDER_HOT } else { EDGE_HI }, 1.0);
     glyph(&p, gear.center(), Align2::CENTER_CENTER, ico::SETTINGS, 14.0, if picked || resp.hovered() { LIT } else { DIM });
     if resp.on_hover_text("Settings").clicked() {
         (s.side, s.open) = (if picked { 0 } else { 2 }, None);
@@ -909,12 +852,34 @@ fn header(ui: &Ui, r: Rect, s: &mut State) {
         }
     }
 
-    // The overlay's key, as room allows.
-    let right = save.left() - 10.0;
+    let views = [(ico::MONITOR, "Studio", 0), (ico::CUT, "Library", 1), (kit::ico::FILM, "Suite", 3)];
+    let widths: Vec<f32> = views.iter().map(|(_, name, _)| wid(&p, name, sb(13.0)) + 50.0).collect();
+    let nav = Rect::from_center_size(pos2(r.center().x, y), vec2(widths.iter().sum::<f32>() + 8.0, 40.0));
+    rrect(&p, nav, 20.0, WELL);
+    edge(&p, nav, 20.0, EDGE, 1.0);
+    let mut at = nav.left() + 4.0;
+    for ((g, name, side), w) in views.into_iter().zip(widths) {
+        let b = Rect::from_min_size(pos2(at, y - 16.0), vec2(w, 32.0));
+        let resp = hit(ui, b, ("side", side));
+        let picked = s.side == side;
+        if picked {
+            rrect(&p, b, 16.0, LIT);
+        } else if resp.hovered() {
+            rrect(&p, b, 16.0, CHIP);
+        }
+        let fg = if picked { INK } else if resp.hovered() { TXT } else { DIM };
+        glyph(&p, pos2(b.left() + 20.0, y), Align2::CENTER_CENTER, g, 13.0, fg);
+        text(&p, pos2(b.left() + 34.0, y), Align2::LEFT_CENTER, name, sb(13.0), fg);
+        if resp.clicked() {
+            (s.side, s.open) = (side, None);
+        }
+        at = b.right();
+    }
+
     let overlay = val(s, "key.overlay");
     let kw = keys_w(&p, &overlay, 11.0) + wid(&p, "Overlay", f(12.5)) + 8.0;
-    if right - kw - 10.0 > x {
-        let kr = keys(&p, pos2(right - 8.0, y), Align2::RIGHT_CENTER, &overlay, 11.0, false);
+    if save.left() - 18.0 - kw > nav.right() + 16.0 {
+        let kr = keys(&p, pos2(save.left() - 18.0, y), Align2::RIGHT_CENTER, &overlay, 11.0, false);
         text(&p, pos2(kr.left() - 8.0, y), Align2::RIGHT_CENTER, "Overlay", f(12.5), DIM);
     }
 }
@@ -1013,6 +978,10 @@ fn tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
     }
 }
 
+fn tile_fill(hot: bool) -> Color32 {
+    if hot { Color32::from_rgb(24, 24, 26) } else { TILE }
+}
+
 /// A tile's frame: its name, and whether it is live (lit) or open (outlined
 /// white, lifted). Returns the body under the header.
 fn frame(p: &Painter, r: Rect, t: T, live: bool, open: bool, hot: bool) -> Rect {
@@ -1020,8 +989,8 @@ fn frame(p: &Painter, r: Rect, t: T, live: bool, open: bool, hot: bool) -> Rect 
     if open {
         glow(p, r, R_TILE, al(Color32::BLACK, 0.9), 26);
     }
-    grad(p, r, R_TILE, if hot { Color32::from_rgb(24, 24, 26) } else { TILE_T }, TILE_B);
-    edge(p, r, R_TILE, if open { al(LIT, 0.55) } else if hot { Color32::from_rgb(78, 78, 82) } else if live { EDGE_HI } else { EDGE }, 1.0);
+    rrect(p, r, R_TILE, tile_fill(hot));
+    edge(p, r, R_TILE, if open { al(LIT, 0.55) } else if hot { kit::BORDER_HOT } else if live { EDGE_HI } else { EDGE }, 1.0);
     glyph(p, pos2(r.left() + 18.0, r.top() + 25.0), Align2::LEFT_CENTER, glyph_s, 15.0, if live || open { LIT } else { DIM });
     caps(p, pos2(r.left() + 42.0, r.top() + 25.0), Align2::LEFT_CENTER, label, 11.5, if open || hot { TXT } else { DIM });
     Rect::from_min_max(r.min + vec2(18.0, 46.0), r.max - vec2(18.0, 16.0))
@@ -1052,11 +1021,12 @@ fn open_tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
         let area = Rect::from_min_size(pos2(b.left(), b.top() - 4.0), vec2(b.width(), b.height() + 8.0));
         let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("open", t)));
         child.set_clip_rect(area.intersect(ui.clip_rect()));
-        ScrollArea::vertical().id_salt(("open-scroll", t)).auto_shrink(false).show(&mut child, |ui| {
+        let faded = ScrollArea::vertical().id_salt(("open-scroll", t)).auto_shrink(false).show(&mut child, |ui| {
             ui.set_width(area.width().min(760.0) - 14.0);
             ui.add_space(4.0);
             sources_editor(ui, s);
         });
+        kit::fade_scroll(child.painter(), &faded, TILE);
         return;
     }
     let columns = contents(t, mode());
@@ -1069,13 +1039,14 @@ fn open_tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
         }
         let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("open", t, i)));
         child.set_clip_rect(area.intersect(ui.clip_rect()));
-        ScrollArea::vertical().id_salt(("open-scroll", t, i)).auto_shrink(false).show(&mut child, |ui| {
+        let faded = ScrollArea::vertical().id_salt(("open-scroll", t, i)).auto_shrink(false).show(&mut child, |ui| {
             ui.set_width(col_w - 14.0);
             ui.add_space(4.0);
             for (page, groups) in column.iter() {
                 settings::groups(ui, settings::page_at(page), groups, s);
             }
         });
+        kit::fade_scroll(child.painter(), &faded, TILE);
     }
 }
 
@@ -1097,7 +1068,7 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
         }
         (None, Some(texture)) => {
             let at = fit(r.shrink(1.0), texture.size_vec2());
-            image(&p, at, if marking { 0.0 } else { R_TILE }, texture.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
+            image(&p, at, if marking { 0.0 } else { R_TILE - 1.0 }, texture.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
             if marking {
                 shown = Some(at);
             }
@@ -1106,9 +1077,9 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
     }
     // Shade at the top and the bottom for what is written over the picture.
     if !marking {
-        let clipped = p.with_clip_rect(r.intersect(p.clip_rect()));
-        vquad(&clipped, Rect::from_min_max(r.min, pos2(r.right(), r.top() + 70.0)), al(Color32::BLACK, 0.7), al(Color32::BLACK, 0.0));
-        vquad(&clipped, Rect::from_min_max(pos2(r.left(), r.bottom() - 110.0), r.max), al(Color32::BLACK, 0.0), al(Color32::BLACK, 0.85));
+        let (top, bottom) = (R_TILE as u8, 0);
+        kit::shade(&p, Rect::from_min_max(r.min, pos2(r.right(), r.top() + 70.0)), CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }, true, 0.7);
+        kit::shade(&p, Rect::from_min_max(pos2(r.left(), r.bottom() - 110.0), r.max), CornerRadius { nw: bottom, ne: bottom, sw: top, se: top }, false, 0.85);
     }
     edge(&p, r, R_TILE, EDGE_HI, 1.0);
 
@@ -1251,7 +1222,7 @@ fn t_replay(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let save = Rect::from_min_max(pos2(b.right() - save_w, b.top()), pos2(b.right(), b.top() + 72.0));
     let resp = hit(ui, save, "save-clip");
     if live {
-        grad(&p, save, 10.0, if resp.hovered() { Color32::WHITE } else { Color32::from_rgb(250, 250, 251) }, if resp.hovered() { Color32::from_rgb(232, 232, 235) } else { Color32::from_rgb(214, 214, 217) });
+        rrect(&p, save, 10.0, if resp.hovered() { Color32::WHITE } else { Color32::from_rgb(250, 250, 251) });
     } else {
         rrect(&p, save, 10.0, CHIP);
         edge(&p, save, 10.0, EDGE_HI, 1.0);
@@ -1573,7 +1544,7 @@ fn t_discord(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     edge(&p, th, 8.0, if live { al(LIT, 0.5) } else { EDGE_HI }, 1.0);
     if live {
         let air = Rect::from_min_size(th.min + vec2(6.0, 6.0), vec2(48.0, 18.0));
-        rrect(&p, air, 9.0, LIT);
+        rrect(&p, air, 3.0, LIT);
         caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 8.5, INK);
     }
     let shows = if s.get("stage.show") == 1 { "Listed programs" } else { "What is recorded" };
@@ -1618,14 +1589,14 @@ fn t_alerts(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         match file_stem(s, key) {
             Some(name) => {
                 let light = i == 0;
-                grad(&p, c, 8.0, if light { Color32::from_rgb(240, 240, 242) } else { Color32::from_rgb(92 - i as u8 * 20, 92 - i as u8 * 20, 96 - i as u8 * 20) }, if light { Color32::from_rgb(196, 196, 200) } else { Color32::from_rgb(40, 40, 43) });
+                rrect(&p, c, 8.0, if light { Color32::from_rgb(240, 240, 242) } else { Color32::from_rgb(92 - i as u8 * 20, 92 - i as u8 * 20, 96 - i as u8 * 20) });
                 edge(&p, c, 8.0, if resp.hovered() { al(LIT, 0.6) } else { al(Color32::WHITE, 0.1) }, 1.0);
                 let word: String = name.chars().filter(|c| c.is_alphanumeric()).take(6).collect::<String>().to_uppercase();
                 num(&p, c.center(), Align2::CENTER_CENTER, &word, (pw * 0.3).min(c.width() / word.len().max(1) as f32 * 1.6), if light { INK } else { Color32::WHITE }, 700.0);
             }
             None => {
                 rrect(&p, c, 8.0, if resp.hovered() { CHIP } else { al(WELL, 0.8) });
-                edge(&p, c.shrink(1.0), 8.0, EDGE_HI, 1.0);
+                edge(&p, c.shrink(1.0), 7.0, EDGE_HI, 1.0);
                 glyph(&p, c.center(), Align2::CENTER_CENTER, ico::ADD, 13.0, if resp.hovered() { TXT } else { FNT });
             }
         }
@@ -1710,11 +1681,14 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         return;
     }
     let n = ((b.width() + 12.0) / 172.0).floor().max(1.0) as usize;
-    let w = (b.width() - (n as f32 - 1.0) * 12.0) / n as f32;
-    for (k, &i) in shown.iter().take(n).enumerate() {
+    let more = shown.len() > n;
+    let peek = if more { 56.0 } else { 0.0 };
+    let w = (b.width() - peek - (n as f32 - 1.0 + more as u8 as f32) * 12.0) / n as f32;
+    let p = p.with_clip_rect(b.expand2(vec2(0.0, 20.0)).intersect(p.clip_rect()));
+    for (k, &i) in shown.iter().take(n + more as usize).enumerate() {
         let it = s.items[i].clone();
         let c = Rect::from_min_size(pos2(b.left() + k as f32 * (w + 12.0), b.top()), vec2(w, b.height() - 20.0));
-        let resp = hit(ui, c.expand2(vec2(0.0, 10.0)), ("file", &it.path));
+        let resp = hit(ui, c.expand2(vec2(0.0, 10.0)).intersect(b.expand2(vec2(0.0, 20.0))), ("file", &it.path));
         match s.thumbnail(&it.path) {
             Some(texture) => image(&p, c, 8.0, texture.id(), cover_uv(c, texture.aspect_ratio())),
             None => {
@@ -1729,14 +1703,14 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
             _ => ("Shot", SOFT),
         };
         let k = Rect::from_min_size(c.min + vec2(6.0, 6.0), vec2(caps_w(&p, kind.0, 8.5) + 12.0, 16.0));
-        rrect(&p, k, 8.0, al(Color32::BLACK, 0.6));
+        rrect(&p, k, 3.0, al(Color32::BLACK, 0.6));
         caps(&p, k.center(), Align2::CENTER_CENTER, kind.0, 8.5, kind.1);
         let secs = s.details.get(&it.path).and_then(|d| d.info.as_ref()).map_or(0, |i| i.length.as_secs());
         if secs > 0 && it.kind != FileKind::Screenshot {
             let d = kit::mmss(secs as u32);
             let dw = num_w(&p, &d, 12.0, 600.0) + 10.0;
             let dr = Rect::from_min_size(pos2(c.right() - 6.0 - dw, c.bottom() - 22.0), vec2(dw, 16.0));
-            rrect(&p, dr, 4.0, al(Color32::BLACK, 0.65));
+            rrect(&p, dr, 3.0, al(Color32::BLACK, 0.65));
             num(&p, dr.center(), Align2::CENTER_CENTER, &d, 12.0, TXT, 600.0);
         }
         if s.favorites.contains(&it.path) {
@@ -1753,6 +1727,10 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
             s.also.clear();
             s.side = 1;
         }
+    }
+    if more {
+        let band = Rect::from_min_max(pos2(b.right() - peek - 12.0, b.top()), pos2(b.right(), b.bottom() + 20.0));
+        kit::fade(&p, band, tile_fill(hot), Align2::RIGHT_CENTER, band.width());
     }
 }
 
@@ -1967,7 +1945,7 @@ fn every_option(ui: &mut Ui, r: Rect, s: &mut State) {
         s.tab = shown[0];
     }
     let list = Rect::from_min_size(r.min, vec2(220.0, r.height()));
-    grad(&p, list, R_TILE, TILE_T, TILE_B);
+    rrect(&p, list, R_TILE, TILE);
     edge(&p, list, R_TILE, EDGE, 1.0);
     caps(&p, list.left_top() + vec2(18.0, 22.0), Align2::LEFT_CENTER, "Settings", 11.0, FNT);
     for (i, &page) in shown.iter().enumerate() {
@@ -1975,7 +1953,7 @@ fn every_option(ui: &mut Ui, r: Rect, s: &mut State) {
         let resp = hit(ui, row, ("page", page));
         let picked = page == s.tab;
         if picked || resp.hovered() {
-            rrect(&p, row, 8.0, if picked { CHIP } else { al(CHIP, 0.6) });
+            rrect(&p, row, R_TILE - 8.0, if picked { CHIP } else { al(CHIP, 0.6) });
         }
         text(&p, row.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, settings::PAGES[page].0, sb(14.0), if picked { TXT } else { DIM });
         if resp.clicked() {
@@ -1984,7 +1962,7 @@ fn every_option(ui: &mut Ui, r: Rect, s: &mut State) {
     }
 
     let panel = Rect::from_min_max(pos2(list.right() + GAP, r.top()), r.max);
-    grad(&p, panel, R_TILE, TILE_T, TILE_B);
+    rrect(&p, panel, R_TILE, TILE);
     edge(&p, panel, R_TILE, EDGE, 1.0);
     let tab = s.tab;
     caps(&p, panel.left_top() + vec2(24.0, 24.0), Align2::LEFT_CENTER, settings::PAGES[tab].0, 11.5, TXT);
@@ -1999,10 +1977,11 @@ fn every_option(ui: &mut Ui, r: Rect, s: &mut State) {
     let width = (panel.width() - 48.0).min(760.0);
     let area = Rect::from_min_size(pos2(panel.left() + 24.0, panel.top() + 50.0), vec2(width + 14.0, panel.height() - 60.0));
     let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("every", tab)));
-    ScrollArea::vertical().id_salt(("every-scroll", tab)).auto_shrink(false).show(&mut child, |ui| {
+    let faded = ScrollArea::vertical().id_salt(("every-scroll", tab)).auto_shrink(false).show(&mut child, |ui| {
         ui.set_width(width);
         settings::page(ui, tab, s);
     });
+    kit::fade_scroll(child.painter(), &faded, TILE);
 }
 
 #[cfg(test)]

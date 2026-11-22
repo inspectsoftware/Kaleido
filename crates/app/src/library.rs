@@ -188,7 +188,7 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
     let p = ui.painter();
     p.rect_filled(view, R - 2.0, Color32::BLACK);
     match (&trim.frame, trim.viewable) {
-        (Some(texture), _) => drop(picture(ui, view.shrink(1.0), texture)),
+        (Some(texture), _) => drop(picture(ui, view.shrink(1.0), texture, R - 1.0)),
         (None, true) => drop(p.text(view.center(), Align2::CENTER_CENTER, "Reading the video", f(13.5), FAINT)),
         (None, false) => {
             let why = "Windows has no decoder for this video on this PC, so there is no picture to show. The part between the two ends is still copied exactly.";
@@ -304,9 +304,9 @@ fn size(bytes: u64) -> String {
 
 /// The file's thumbnail in `r`, or a glyph for its kind while Windows has none.
 fn thumbnail(ui: &Ui, r: Rect, s: &mut State, item: &Item) {
-    ui.painter().rect_filled(r, R - 2.0, Color32::BLACK);
+    ui.painter().rect_filled(r, R - 4.0, Color32::BLACK);
     match s.thumbnail(&item.path) {
-        Some(texture) => drop(picture(ui, r, &texture)),
+        Some(texture) => drop(picture(ui, r, &texture, R - 4.0)),
         None => drop(ui.painter().text(r.center(), Align2::CENTER_CENTER, if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO }, icon(22.0), FAINT)),
     }
 }
@@ -326,7 +326,7 @@ fn cards(ui: &mut Ui, r: Rect, s: &mut State) {
     let h = ((w - 8.0) * 9.0 / 16.0).round() + 54.0;
     let mut child = ui.new_child(UiBuilder::new().max_rect(r));
     child.spacing_mut().item_spacing.y = GAP;
-    ScrollArea::vertical().auto_shrink(false).show_rows(&mut child, h, shown.len().div_ceil(columns), |ui, rows| {
+    let faded = ScrollArea::vertical().auto_shrink(false).show_rows(&mut child, h, shown.len().div_ceil(columns), |ui, rows| {
         for row in rows {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
             for (column, &i) in shown[row * columns..].iter().take(columns).enumerate() {
@@ -334,6 +334,7 @@ fn cards(ui: &mut Ui, r: Rect, s: &mut State) {
             }
         }
     });
+    fade_scroll(child.painter(), &faded, BG);
 }
 
 /// One file: a click picks it, a double click plays it, the star keeps it.

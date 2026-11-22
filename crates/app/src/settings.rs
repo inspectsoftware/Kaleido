@@ -518,7 +518,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         Ctl::Steps(_) => kit::steps(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Key(_) => {
             let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LIFTED } else { kit::RAISED });
             if resp.on_hover_text("Click, then press the new keys. Esc keeps the old ones").clicked() {
                 s.binding = (!waiting).then_some(it.key);
             }
@@ -541,7 +541,7 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         }
         Ctl::Letter(_) => {
             let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LINE } else { kit::RAISED });
+            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LIFTED } else { kit::RAISED });
             if resp.on_hover_text("Click, then press the new key. Esc keeps the old one").clicked() {
                 s.binding = (!waiting).then_some(it.key);
             }

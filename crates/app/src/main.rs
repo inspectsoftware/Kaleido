@@ -394,13 +394,9 @@ impl App {
             self.engine.send(Command::Record(true));
         }
 
-        // The window's content scales with the window, as a picture does: the
-        // wall is laid out for 1600 × 1180 points and always shows whole.
         let ctx = ui.ctx().clone();
         let zoom = ctx.zoom_factor();
-        let size = ctx.content_rect().size() * zoom;
-        let design = if state.side == 0 { wall::design(state.mode) } else { wall::DESIGN };
-        let wanted = (size.x / design.x).min(size.y / design.y).clamp(0.5, 2.0);
+        let wanted = zoom_for(ctx.content_rect().size() * zoom);
         if (wanted - zoom).abs() > 0.005 {
             ctx.set_zoom_factor(wanted);
         }
@@ -623,6 +619,13 @@ fn main() -> eframe::Result {
     eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
+/// The window's content scales with the window, as a picture does, by one
+/// factor for every view and mode: the instant replay wall, the tallest, always shows whole.
+fn zoom_for(window: Vec2) -> f32 {
+    let design = wall::design(0);
+    (window.x / design.x).min(window.y / design.y).clamp(0.5, 2.0)
+}
+
 #[cfg(test)]
 mod shots {
     use super::*;
@@ -756,6 +759,18 @@ mod shots {
         assert_eq!(state.borrow().target, Target::Region(0, part));
     }
 
+    #[test]
+    fn one_zoom_for_every_view() {
+        for window in [vec2(800.0, 600.0), vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(2560.0, 1440.0), vec2(3440.0, 1440.0)] {
+            let zoom = zoom_for(window);
+            let design = wall::design(0);
+            assert!(design.x * zoom <= window.x + 0.5 && design.y * zoom <= window.y + 0.5 || zoom == 0.5, "the wall fits a {window:?} window");
+            for mode in 0..3 {
+                assert!(wall::design(mode).y <= design.y, "mode {mode}'s wall is no taller than instant replay's, so the one zoom shows it whole");
+            }
+        }
+    }
+
     /// Renders the window off screen from made-up engine state, so the look can
     /// be checked without a display or an encoder: the wall to
     /// `target/shots/wall.png`, with the Audio tile open to `wall-audio.png`,
@@ -802,9 +817,9 @@ mod shots {
         state.words.insert("alert.p1", r"C:\Pictures\gg.png".into());
         state.words.insert("sound.p1", r"C:\Sounds\airhorn.wav".into());
         let state = std::cell::RefCell::new(state);
-        let shot = |size: Vec2, name: &str| {
+        let shot_at = |size: Vec2, pixels_per_point: f32, name: &str| {
             let mut step = 0;
-            let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+            let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(pixels_per_point).wgpu().build_ui(|ui| {
                 let state = &mut *state.borrow_mut();
                 step += 1;
                 // New fonts only apply from the next pass, and text in a family that
@@ -826,20 +841,26 @@ mod shots {
             harness.run_steps(4);
             harness.render().unwrap().save(out.join(name)).unwrap();
         };
+        let shot = |size: Vec2, name: &str| shot_at(size, 1.5, name);
         shot(wall::design(0), "wall.png");
+        shot_at(wall::design(0), 0.6, "wall-zoom-small.png");
         state.borrow_mut().mode = 1;
         state.borrow_mut().set("rec.size", 4);
         shot(wall::design(1), "wall-record.png");
         state.borrow_mut().mode = 2;
         shot(wall::design(2), "wall-output.png");
+        shot_at(wall::design(0), 0.6, "wall-output-zoom-small.png");
         state.borrow_mut().mode = 0;
         state.borrow_mut().open = Some(wall::T::Audio);
         shot(vec2(1600.0, 1000.0), "wall-audio.png");
         state.borrow_mut().open = None;
         state.borrow_mut().side = 2;
         shot(vec2(1600.0, 1000.0), "every-option.png");
+        state.borrow_mut().side = 1;
+        shot_at(wall::design(0), 0.6, "library-zoom-small.png");
         state.borrow_mut().side = 3;
-        shot(vec2(1600.0, 1000.0), "editor.png");
+        shot(vec2(1600.0, 1000.0), "suite-view.png");
+        shot_at(wall::design(0), 0.6, "suite-zoom-small.png");
         state.borrow_mut().side = 0;
         shot(vec2(1280.0, 800.0), "wall-small.png");
         shot(vec2(2400.0, 1000.0), "wall-wide.png");

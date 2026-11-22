@@ -355,9 +355,9 @@ fn paint(painter: &mut Painter, part: Option<Part>, w: i32, h: i32, scale: f32, 
                 text(&p, pos2(56.0, full.center().y), Align2::LEFT_CENTER, words, sb(14.0), TXT);
                 let cancel = Rect::from_min_max(pos2(full.right() - 96.0, 8.0), pos2(full.right() - 8.0, full.bottom() - 8.0));
                 let take = Rect::from_min_max(pos2(cancel.left() - 160.0, 8.0), pos2(cancel.left() - 6.0, full.bottom() - 8.0));
-                rrect(&p, take, 8.0, if take_hot { Color32::WHITE } else { LIT });
+                rrect(&p, take, 4.0, if take_hot { Color32::WHITE } else { LIT });
                 text(&p, take.center(), Align2::CENTER_CENTER, "Record this part", sb(13.0), INK);
-                rrect(&p, cancel, 8.0, if cancel_hot { Color32::from_rgb(52, 52, 56) } else { Color32::from_rgb(36, 36, 39) });
+                rrect(&p, cancel, 4.0, if cancel_hot { Color32::from_rgb(52, 52, 56) } else { Color32::from_rgb(36, 36, 39) });
                 text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", sb(13.0), TXT);
             }
             None => {

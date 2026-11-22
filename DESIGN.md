@@ -496,9 +496,10 @@ the left, settings on the right, actions along the top. The owner
 picked it on 2026-11-14 out of three prototype variants. The other two (a clips-first
 Library and a hotkey Overlay) are on branch `prototype/ui-variants`.
 
-The top bar, left to right: the name; the views, Studio · Library · Editor, the one
-on show lit white; the three modes with how each is doing (a click shows that mode's
-tiles in Studio); Save clip, which works from every view; the settings gear. On
+The top bar: on the left the name and the three modes, each a compact pill with how
+it is doing (its name on hover; a click shows that mode's tiles in Studio); in the
+middle the views, Studio · Library · Suite, the one on show lit white; on the right
+the overlay's key, Save clip, which works from every view, and the settings gear. On
 2026-11-22 the owner compared five carbon-fibre finishes for the window (branch
 `prototype/carbon`) and kept Flat: plain charcoal tiles, no texture.
 
@@ -508,22 +509,32 @@ Two references from the owner, both kept in `reference/`:
 - `look.mp4` is how things look: an instrument panel. Where the two disagree on
   appearance, the video wins.
 
-The rules taken from the video, as built in `crates/app/src/kit.rs`:
+The rules as built (concept 07, then the owner's design video of 2026-11-22), in
+`crates/app/src/kit.rs` and `wall.rs`:
 
-- Flat charcoal **tiles** on a near-black page, 3 px apart, 5 px corners, no borders.
-  A tile has its name top left and a small grey note (a unit, a time span) top right.
-- **One colour.** Red-orange means live, recording or selected. Everything else is
-  white and grey.
-- The tile you are operating gets a 1 px red outline.
-- Read-outs are **dot-matrix digits**. Labels are plain sans.
-- A value that slides is a **knob**: dot ring, red tick at the value. A value over
-  time is a **white line chart** with a faint fill, its range at the right.
-- Things you type or drag in sit in darker wells.
+- **One scale.** The window zooms its content by one factor for every view and mode,
+  fitted to the instant replay wall (`zoom_for` in `main.rs`): switching never makes
+  things larger or smaller.
+- **Flat fills, smooth edges.** Surfaces are flat rounded rects, which epaint smooths
+  and snaps to pixels like the outline on them. No mesh fills under an outline: their
+  edges are left jagged, which shows on a small window. Outlines are never thinner
+  than one screen pixel (`kit::outline`). A wash over a picture is a textured rect
+  with the picture's corners (`kit::shade`).
+- **Black, greys and white.** White is what is on or chosen; red is a recording in
+  progress and what went wrong, nothing else.
+- **Alpha borders.** Outlines are white at a low alpha (`kit::BORDER`, `BORDER_HI`,
+  `BORDER_HOT`), so one reads the same on the page, a tile or a picture.
+- **Concentric corners.** A shape inside another has the outer radius minus the gap
+  between them.
+- **Higher is lighter.** Page 6, tile 18, chips 28 to 40, dialogs 26 (`MODAL`) with
+  lighter rows and buttons in them, popups, menus and tooltips 30 (`FLOAT`). Wells,
+  things you type or drag in, are darker than what holds them. No glow for depth.
+- **Masked edges.** A row or list that goes on past what is shown fades out at that
+  edge (`kit::fade`, `kit::fade_scroll`) instead of cutting a card in half.
+- No rail bars: nothing marks a row or a tile with a bar on its edge.
+- Labels in spaced capitals, numbers in Bahnschrift, icons from Segoe MDL2 Assets.
 - The logo is the owner's lens (`crates/app/assets/logo.png`, 1024 px; the icon is
   built from the same set). It is the one place with a full spectrum.
-
-Colours were sampled from the video: page `#111111`, tile `#2F2F2F`, well `#1E1E1E`,
-accent `#ED3A0C`.
 
 ## Not designed yet
 

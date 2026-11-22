@@ -21,7 +21,7 @@
 use crate::{
     kit::{self, bold, f, sb},
     overlay::{Painted, Painter},
-    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, SOFT, TXT, al, caps, caps_w, edge, glow, glyph, grad, ico as w_ico, rrect, text, wid},
+    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, SOFT, TXT, al, caps, caps_w, edge, glow, glyph, ico as w_ico, rrect, text, wid},
 };
 use eframe::egui::{self, *};
 use kaleido_engine::{OpenWindow, StagePick, StageSource, Target};
@@ -571,7 +571,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     if selected {
         glow(&p, r, 14.0, al(LIT, 0.18), 18);
     }
-    grad(&p, r, 14.0, if hot || selected { Color32::from_rgb(34, 34, 37) } else { Color32::from_rgb(24, 24, 26) }, Color32::from_rgb(16, 16, 17));
+    rrect(&p, r, 14.0, if hot || selected { Color32::from_rgb(34, 34, 37) } else { Color32::from_rgb(24, 24, 26) });
     edge(&p, r, 14.0, if selected { LIT } else if hot { al(LIT, 0.4) } else { al(Color32::WHITE, 0.08) }, if selected { 2.0 } else { 1.0 });
     let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(r.width() - 16.0, PICTURE));
     let source = |n: usize| match &entry.choice {
@@ -585,9 +585,9 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         let part = Rect::from_min_size(pic.min + vec2(n as f32 * (part_w + 4.0), 0.0), vec2(part_w, pic.height()));
         let still = source(n).and_then(|source| still_key(model, source)).and_then(|key| icons(&key));
         match still {
-            Some(texture) => crate::wall::image(&p, part, 9.0, texture, crate::wall::cover_uv(part, 16.0 / 9.0)),
+            Some(texture) => crate::wall::image(&p, part, 6.0, texture, crate::wall::cover_uv(part, 16.0 / 9.0)),
             None => {
-                rrect(&p, part, 9.0, Color32::from_rgb(10, 10, 11));
+                rrect(&p, part, 6.0, Color32::from_rgb(10, 10, 11));
                 let big = match entry.looks.get(n) {
                     Some(Look::Front) => Some(w_ico::GAME),
                     Some(Look::Recorded) => Some(w_ico::VIDEO),
@@ -604,7 +604,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
                 }
             }
         }
-        edge(&p, part, 9.0, al(Color32::WHITE, 0.06), 1.0);
+        edge(&p, part, 6.0, al(Color32::WHITE, 0.06), 1.0);
     }
     if parts == 2 {
         let link = pos2(pic.center().x, pic.center().y);

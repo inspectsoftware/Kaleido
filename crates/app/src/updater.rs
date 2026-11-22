@@ -199,14 +199,12 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
         .order(Order::Foreground)
         .fixed_pos(full.min)
         .show(ui.ctx(), |ui| {
-            // Subtle dark backdrop so the centered gray prompt stands out cleanly.
             ui.painter().rect_filled(full, 0.0, Color32::from_black_alpha(150));
 
             let modal_size = vec2(480.0f32.min(full.width() - 32.0), 330.0f32.min(full.height() - 32.0));
             let modal = Rect::from_center_size(full.center(), modal_size);
-            let gray_bg = Color32::from_rgb(56, 56, 60);
-            let well_bg = Color32::from_rgb(42, 42, 46);
-            ui.painter().rect(modal, R, gray_bg, Stroke::new(1.0, Color32::from_rgb(86, 86, 92)), StrokeKind::Inside);
+            ui.painter().rect_filled(modal, R, MODAL);
+            outline(ui.painter(), modal, R, 1.0, BORDER_HI);
 
             let inner = modal.shrink(18.0);
             let busy = s.update.installing;
@@ -245,8 +243,8 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
 
             let foot_h = 36.0;
             let notes_r = Rect::from_min_max(pos2(inner.left(), cl_label_y + 12.0), pos2(inner.right(), inner.bottom() - foot_h - 14.0));
-            ui.painter().rect_filled(notes_r, 6.0, well_bg);
-            ui.painter().rect_stroke(notes_r, 6.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
+            ui.painter().rect_filled(notes_r, 6.0, SUNK);
+            outline(ui.painter(), notes_r, 6.0, 1.0, LINE);
 
             let notes_text = if let Some(err) = &s.update.error {
                 format!("Update failed: {err}")
@@ -263,16 +261,17 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
             };
             let notes_color = if s.update.error.is_some() { ACCENT } else { TEXT };
             let mut n_ui = ui.new_child(UiBuilder::new().max_rect(notes_r.shrink(10.0)));
-            ScrollArea::vertical().id_salt("upd-notes-scroll").auto_shrink(false).show(&mut n_ui, |ui| {
+            let faded = ScrollArea::vertical().id_salt("upd-notes-scroll").auto_shrink(false).show(&mut n_ui, |ui| {
                 ui.add(Label::new(RichText::new(notes_text).font(f(12.5)).color(notes_color)).wrap());
             });
+            fade_scroll(n_ui.painter(), &faded, SUNK);
 
             // Footer: progress bar while installing, or Not Now + Install & Restart buttons.
             let foot = Rect::from_min_max(pos2(inner.left(), inner.bottom() - foot_h), inner.max);
             if busy {
                 let p = s.update.progress.unwrap_or(0.0).clamp(0.0, 1.0);
                 let bar = Rect::from_min_size(pos2(foot.left(), foot.center().y - 4.0), vec2(foot.width(), 8.0));
-                ui.painter().rect_filled(bar, 4.0, well_bg);
+                ui.painter().rect_filled(bar, 4.0, SUNK);
                 ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * p.max(0.05), bar.height())), 4.0, TEXT);
             } else {
                 let mut row = Row(foot);
