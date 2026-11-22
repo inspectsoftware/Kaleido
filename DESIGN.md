@@ -533,8 +533,14 @@ The rules as built (concept 07, then the owner's design video of 2026-11-22), in
   edge (`kit::fade`, `kit::fade_scroll`) instead of cutting a card in half.
 - No rail bars: nothing marks a row or a tile with a bar on its edge.
 - Labels in spaced capitals, numbers in Bahnschrift, icons from Segoe MDL2 Assets.
-- The logo is the owner's lens (`crates/app/assets/logo.png`, 1024 px; the icon is
-  built from the same set). It is the one place with a full spectrum.
+- The logo is a lens with a kaleidoscope in its glass ("Lens mandala", chosen
+  2026-11-22 out of eleven directions on branch `prototype/logo`): a turned metal
+  barrel, a domed front glass, and behind it six-fold mirrored facets of coloured glass
+  round a star glint. Its sources are `reference/logo/logo.svg` (128 px and up) and
+  `logo-small.svg`, a simpler master for 64 px and below. `crates/app/assets` holds
+  them rendered: `logo.png` 1024, `icon.png` 256, `icon-small.png` 64 (the header),
+  and `icon.ico` with each Windows size drawn at its own size. It is the one place
+  with a full spectrum.
 
 ## Not designed yet
 

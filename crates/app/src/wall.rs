@@ -530,9 +530,9 @@ pub(crate) fn logo(ui: &Ui, c: Pos2, side: f32) {
     p.image(texture.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
 }
 
-/// The bundled icon, boxed down to `n` pixels square, so a small logo stays smooth.
+/// The logo's small master, boxed down to `n` pixels square, so a small logo stays smooth.
 fn icon_image(n: usize) -> ColorImage {
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-small.png")).expect("the bundled small logo is a valid PNG");
     let (w, h) = (icon.width as usize, icon.height as usize);
     let k = (w / n).max(1);
     let mut out = Vec::with_capacity(n * n);
