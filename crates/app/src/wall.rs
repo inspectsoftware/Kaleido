@@ -138,6 +138,24 @@ pub(crate) fn num(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: 
     put(p, at, anchor, galley(p, s, kit::din(size), c, 0.0, coords))
 }
 
+/// A number beside an icon or a label: its digits, not its line, are centred on `at.y`.
+pub(crate) fn num_mid(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: Color32, weight: f32) -> Rect {
+    let coords = VariationCoords::new([(b"wght", weight), (b"wdth", 85.0)]);
+    ink_mid(p, at, anchor, galley(p, s, kit::din(size), c, 0.0, coords))
+}
+
+/// An icon centred on `at` by its drawn shape rather than its font's line.
+pub(crate) fn glyph_mid(p: &Painter, at: Pos2, g: &str, size: f32, c: Color32) -> Rect {
+    ink_mid(p, at, Align2::CENTER_CENTER, p.layout_no_wrap(g.to_owned(), kit::icon(size), c))
+}
+
+fn ink_mid(p: &Painter, at: Pos2, anchor: Align2, g: Arc<Galley>) -> Rect {
+    let line = anchor.anchor_size(at, g.size());
+    let ink = g.rows.first().map(|row| row.visuals.mesh_bounds.translate(row.pos.to_vec2()));
+    let dy = ink.filter(|ink| ink.is_positive()).map_or(0.0, |ink| at.y - (line.top() + ink.center().y));
+    put(p, at + vec2(0.0, dy), anchor, g)
+}
+
 pub(crate) fn num_w(p: &Painter, s: &str, size: f32, weight: f32) -> f32 {
     let coords = VariationCoords::new([(b"wght", weight), (b"wdth", 85.0)]);
     galley(p, s, kit::din(size), TXT, 0.0, coords).size().x
@@ -811,11 +829,11 @@ fn header(ui: &Ui, r: Rect, s: &mut State) {
             glow(&p, Rect::from_center_size(gc, vec2(8.0, 8.0)), 4.0, al(RED, 0.6), 8);
             dot(&p, gc, 5.0, RED);
         } else {
-            glyph(&p, gc, Align2::CENTER_CENTER, g, 14.0, if picked { LIT } else { DIM });
+            glyph_mid(&p, gc, g, 14.0, if picked { LIT } else { DIM });
         }
         let at = pos2(pill.left() + 36.0, y);
         if is_time {
-            num(&p, at + vec2(0.0, 1.0), Align2::LEFT_CENTER, status, 17.0, TXT, 600.0);
+            num_mid(&p, at, Align2::LEFT_CENTER, status, 17.0, TXT, 600.0);
         } else {
             text(&p, at, Align2::LEFT_CENTER, status, sb(13.0), if picked { TXT } else { DIM });
         }
@@ -1107,7 +1125,7 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
         dot(&p, pos2(pill.left() + 14.0, pill.center().y), 4.5, col);
         let k = caps(&p, pos2(pill.left() + 25.0, pill.center().y), Align2::LEFT_CENTER, word, 11.0, Color32::WHITE);
         if !time.is_empty() {
-            num(&p, pos2(k.right() + 9.0, pill.center().y + 1.0), Align2::LEFT_CENTER, &time, 16.0, Color32::WHITE, 600.0);
+            num_mid(&p, pos2(k.right() + 9.0, pill.center().y), Align2::LEFT_CENTER, &time, 16.0, Color32::WHITE, 600.0);
         }
         y += 36.0;
     }
@@ -1724,7 +1742,7 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
             let dw = num_w(&p, &d, 12.0, 600.0) + 10.0;
             let dr = Rect::from_min_size(pos2(c.right() - 6.0 - dw, c.bottom() - 22.0), vec2(dw, 16.0));
             rrect(&p, dr, 3.0, al(Color32::BLACK, 0.65));
-            num(&p, dr.center(), Align2::CENTER_CENTER, &d, 12.0, TXT, 600.0);
+            num_mid(&p, dr.center(), Align2::CENTER_CENTER, &d, 12.0, TXT, 600.0);
         }
         if s.favorites.contains(&it.path) {
             glyph(&p, pos2(c.right() - 14.0, c.top() + 14.0), Align2::CENTER_CENTER, ico::STAR, 11.0, SOFT);

@@ -20,7 +20,7 @@ use crate::{
     kit::{f, install, mmss, sb, bold},
     raster,
     switcher::Choice,
-    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, RED, SOFT, TXT, al, caps, dot, edge, glow, glyph, ico as w_ico, keys, keys_w, num, num_w, put, rrect, text, vquad, wid},
+    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, RED, SOFT, TXT, al, caps, dot, edge, glow, glyph, ico as w_ico, keys, keys_w, num, num_mid, num_w, put, rrect, text, vquad, wid},
 };
 use eframe::egui::{self, *};
 use kaleido_engine::{Snapshot, StagePick, StageSource};
@@ -322,7 +322,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
             edge(&p, pill, 15.0, al(Color32::WHITE, 0.14), 1.0);
             dot(&p, pos2(pill.left() + 17.0, ty), 4.5, *colour);
             let k = caps(&p, pos2(pill.left() + 30.0, ty), Align2::LEFT_CENTER, word, 11.0, W_DIM);
-            num(&p, pos2(k.right() + 8.0, ty + 1.0), Align2::LEFT_CENTER, time, 17.0, TXT, 600.0);
+            num_mid(&p, pos2(k.right() + 8.0, ty), Align2::LEFT_CENTER, time, 17.0, TXT, 600.0);
             x = pill.right() + 8.0;
         }
     }
