@@ -944,9 +944,6 @@ fn frame(p: &Painter, r: Rect, t: T, live: bool, open: bool, hot: bool) -> Rect 
         glow(p, r, R_TILE, al(Color32::BLACK, 0.9), 26);
     }
     grad(p, r, R_TILE, if hot { Color32::from_rgb(24, 24, 26) } else { TILE_T }, TILE_B);
-    // A faint wash of white from the top-left corner.
-    let wash = Rect::from_min_size(r.min + vec2(1.0, 1.0), vec2(r.width() * 0.5, 60.0).min(r.size() - vec2(2.0, 2.0)));
-    quad(p, wash, [al(Color32::WHITE, 0.035), al(Color32::WHITE, 0.0), Color32::TRANSPARENT, al(Color32::WHITE, 0.0)]);
     edge(p, r, R_TILE, if open { al(LIT, 0.55) } else if hot { Color32::from_rgb(78, 78, 82) } else if live { EDGE_HI } else { EDGE }, 1.0);
     glyph(p, pos2(r.left() + 18.0, r.top() + 25.0), Align2::LEFT_CENTER, glyph_s, 15.0, if live || open { LIT } else { DIM });
     caps(p, pos2(r.left() + 42.0, r.top() + 25.0), Align2::LEFT_CENTER, label, 11.5, if open || hot { TXT } else { DIM });
