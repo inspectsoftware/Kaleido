@@ -1906,9 +1906,6 @@ fn every_option(ui: &mut Ui, r: Rect, s: &mut State) {
         if picked || resp.hovered() {
             rrect(&p, row, 8.0, if picked { CHIP } else { al(CHIP, 0.6) });
         }
-        if picked {
-            rrect(&p, Rect::from_min_size(row.min + vec2(0.0, 9.0), vec2(3.0, 18.0)), 1.5, LIT);
-        }
         text(&p, row.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, settings::PAGES[page].0, sb(14.0), if picked { TXT } else { DIM });
         if resp.clicked() {
             s.tab = page;

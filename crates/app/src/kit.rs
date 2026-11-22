@@ -194,7 +194,6 @@ pub fn tile(ui: &Ui, r: Rect, name: &str, note: &str, live: bool) -> Rect {
     p.rect_filled(r, 12.0, PANEL);
     let hot = live && ui.rect_contains_pointer(r);
     p.rect_stroke(r, 12.0, Stroke::new(1.0, if hot { Color32::from_rgb(78, 78, 82) } else { Color32::from_rgb(34, 34, 36) }), StrokeKind::Inside);
-    p.rect_filled(Rect::from_min_size(r.min + vec2(0.0, 14.0), vec2(3.0, 16.0)), 1.5, if hot { LIT } else { Color32::from_rgb(54, 54, 57) });
     p.text(r.left_top() + vec2(16.0, 22.0), Align2::LEFT_CENTER, name.to_uppercase(), sb(11.5), DIM);
     p.text(r.right_top() + vec2(-16.0, 22.0), Align2::RIGHT_CENTER, note, sb(11.0), FAINT);
     Rect::from_min_max(r.left_top() + vec2(16.0, 42.0), r.max - vec2(16.0, 14.0))
