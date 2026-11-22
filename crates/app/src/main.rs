@@ -842,6 +842,7 @@ mod shots {
         shot(vec2(1600.0, 1000.0), "editor.png");
         state.borrow_mut().side = 0;
         shot(vec2(1280.0, 800.0), "wall-small.png");
+        shot(vec2(2400.0, 1000.0), "wall-wide.png");
     }
     /// The Video page with two sources recorded beside the main one, one of
     /// which the graphics card gave no encoder, to `target/shots/video.png`.

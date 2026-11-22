@@ -888,16 +888,51 @@ fn wall(ui: &mut Ui, body: Rect, s: &mut State) {
     ScrollArea::vertical().id_salt(("wall", s.mode)).auto_shrink(false).scroll_bar_visibility(bar).show(&mut child, |ui| {
         let (area, _) = ui.allocate_exact_size(vec2(body.width(), height), Sense::hover());
         let cw = (body.width() - 2.0 * M - (cols as f32 - 1.0) * GAP) / cols as f32;
-        for (t, col, row, w, h) in placed {
-            let r = Rect::from_min_size(
-                pos2(area.left() + M + col as f32 * (cw + GAP), area.top() + row as f32 * (ROW + GAP)),
-                vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP),
-            );
+        let mut rects: Vec<(T, Rect)> = placed
+            .into_iter()
+            .map(|(t, col, row, w, h)| {
+                (t, Rect::from_min_size(
+                    pos2(area.left() + M + col as f32 * (cw + GAP), area.top() + row as f32 * (ROW + GAP)),
+                    vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP),
+                ))
+            })
+            .collect();
+        if let Some(picture) = picture(s, mode()) {
+            hug_picture(&mut rects, picture.aspect_ratio());
+        }
+        for (t, r) in rects {
             if ui.is_rect_visible(r) {
                 tile(ui, r, t, s);
             }
         }
     });
+}
+
+/// The preview no wider than its picture: the tiles right beside it take the width it gives up.
+fn hug_picture(rects: &mut [(T, Rect)], aspect: f32) {
+    let Some(at) = rects.iter().position(|(t, _)| *t == T::Preview) else { return };
+    let preview = rects[at].1;
+    let right = preview.left() + preview.height() * aspect;
+    let beside = |r: &Rect| (r.left() - preview.right() - GAP).abs() < 0.5 && r.top() >= preview.top() && r.bottom() <= preview.bottom();
+    if right >= preview.right() || !rects.iter().any(|(_, r)| beside(r)) {
+        return;
+    }
+    for (_, r) in rects.iter_mut() {
+        if beside(r) {
+            r.min.x = right + GAP;
+        }
+    }
+    rects[at].1.max.x = right;
+}
+
+/// Each mode's picture: instant replay's capture, recording's (a still of it when it is
+/// another source), or what the output window shows.
+fn picture(s: &State, m: usize) -> Option<TextureHandle> {
+    match m {
+        1 if !s.records_main() => s.rec_still.clone(),
+        2 => s.on_air.clone().or(s.preview.clone()),
+        _ => s.preview.clone(),
+    }
 }
 
 fn tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
@@ -1011,13 +1046,7 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
     // The picture covers the tile; while a part of it is being marked, all of it shows.
     let mut shown = None;
     let m = mode();
-    // Each mode's picture: instant replay's capture, recording's (a still of it when it is
-    // another source), or what the output window shows.
-    let picture = match m {
-        1 if !s.records_main() => s.rec_still.clone(),
-        2 => s.on_air.clone().or(s.preview.clone()),
-        _ => s.preview.clone(),
-    };
+    let picture = picture(s, m);
     let marking = marking && m == 0;
     match (&s.snap.problem, picture.as_ref()) {
         (Some(problem), _) => {
@@ -1932,4 +1961,25 @@ fn every_option(ui: &mut Ui, r: Rect, s: &mut State) {
         ui.set_width(width);
         settings::page(ui, tab, s);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_is_no_wider_than_its_picture() {
+        let preview = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 540.0));
+        let beside = Rect::from_min_max(pos2(1612.0, 0.0), pos2(2000.0, 172.0));
+        let below = Rect::from_min_max(pos2(0.0, 552.0), pos2(1000.0, 724.0));
+        let mut rects = [(T::Preview, preview), (T::Replay, beside), (T::Library, below)];
+        hug_picture(&mut rects, 16.0 / 9.0);
+        assert_eq!(rects[0].1.right(), 960.0);
+        assert_eq!(rects[1].1.left(), 972.0);
+        assert_eq!(rects[2].1, below);
+
+        let mut alone = [(T::Preview, preview)];
+        hug_picture(&mut alone, 16.0 / 9.0);
+        assert_eq!(alone[0].1, preview, "with nothing beside it to take the width, the preview keeps it");
+    }
 }
