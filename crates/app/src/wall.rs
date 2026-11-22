@@ -272,9 +272,15 @@ fn chip_w(p: &Painter, k: &str, v: &str, kind: Ch) -> f32 {
 
 /// A small value pill, "key value" with the key quieter, that a click acts on.
 fn chip(ui: &Ui, at: Pos2, anchor: Align2, k: &str, v: &str, kind: Ch, salt: impl Hash + std::fmt::Debug) -> Response {
-    let p = ui.painter();
+    chip_in(ui, ui.clip_rect(), at, anchor, k, v, kind, salt)
+}
+
+/// A chip of which only the part inside `clip` shows and takes clicks.
+#[allow(clippy::too_many_arguments)]
+fn chip_in(ui: &Ui, clip: Rect, at: Pos2, anchor: Align2, k: &str, v: &str, kind: Ch, salt: impl Hash + std::fmt::Debug) -> Response {
+    let p = &ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
     let r = anchor.anchor_size(at, vec2(chip_w(p, k, v, kind), 24.0));
-    let resp = hit(ui, r, salt);
+    let resp = hit(ui, r.intersect(clip), salt);
     let (fill, fg) = match kind {
         Ch::Val => (CHIP, TXT),
         Ch::On => (al(LIT, 0.14), mixc(LIT, TXT, 0.45)),
@@ -1664,13 +1670,20 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let count_w = wid(&p, &count, f(12.0));
     text(&p, pos2(r.right() - 18.0, r.top() + 26.0), Align2::RIGHT_CENTER, &count, f(12.0), DIM);
     let mut x = search.right() + 10.0;
+    let limit = r.right() - 30.0 - count_w;
+    let room = Rect::from_min_max(pos2(r.left(), r.top()), pos2(limit, search.bottom() + 4.0));
     for (i, n) in ["All", "Clips", "Recordings", "Screenshots", "Favourites"].iter().enumerate() {
-        let w = chip_w(&p, "", n, if i == s.filter { Ch::On } else { Ch::Val });
-        if x + w > r.right() - 30.0 - count_w {
+        let kind = if i == s.filter { Ch::On } else { Ch::Val };
+        let w = chip_w(&p, "", n, kind);
+        if x + 24.0 > limit {
             break;
         }
-        if chip(ui, pos2(x, search.center().y), Align2::LEFT_CENTER, "", n, if i == s.filter { Ch::On } else { Ch::Val }, ("filter", i)).clicked() {
+        if chip_in(ui, room, pos2(x, search.center().y), Align2::LEFT_CENTER, "", n, kind, ("filter", i)).clicked() {
             s.filter = i;
+        }
+        if x + w > limit {
+            kit::fade(&p, Rect::from_min_max(pos2(limit - 28.0, search.top() - 2.0), pos2(limit, search.bottom() + 2.0)), tile_fill(hot), Align2::RIGHT_CENTER, 28.0);
+            break;
         }
         x += w + 6.0;
     }
