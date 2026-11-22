@@ -801,13 +801,37 @@ pub fn preview_rect(full: Rect) -> Rect {
     Rect::from_min_size(pos2(full.left() + M, full.top() + HEAD), vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP))
 }
 
-/// The header: the name; the three modes, each with how it is doing; the
-/// library and every setting at the right.
+/// The header: the name; the views (studio, library, editor); the three
+/// modes, each with how it is doing; saving a clip and every setting at the right.
 fn header(ui: &Ui, r: Rect, s: &mut State) {
     let y = r.center().y;
     logo(ui, pos2(r.left() + 36.0, y), 30.0);
     put(ui.painter(), pos2(r.left() + 62.0, y), Align2::LEFT_CENTER, galley(ui.painter(), "KALEIDO", bold(16.0), TXT, 3.2, VariationCoords::default()));
     let p = ui.painter().clone();
+
+    let views = [(ico::MONITOR, "Studio", 0), (ico::CUT, "Library", 1), (kit::ico::FILM, "Editor", 3)];
+    let widths: Vec<f32> = views.iter().map(|(_, name, _)| wid(&p, name, sb(13.0)) + 50.0).collect();
+    let nav = Rect::from_min_size(pos2(r.left() + 196.0, y - 20.0), vec2(widths.iter().sum::<f32>() + 8.0, 40.0));
+    rrect(&p, nav, 20.0, WELL);
+    edge(&p, nav, 20.0, EDGE, 1.0);
+    let mut x = nav.left() + 4.0;
+    for ((g, name, side), w) in views.into_iter().zip(widths) {
+        let b = Rect::from_min_size(pos2(x, y - 16.0), vec2(w, 32.0));
+        let resp = hit(ui, b, ("side", side));
+        let picked = s.side == side;
+        if picked {
+            rrect(&p, b, 16.0, LIT);
+        } else if resp.hovered() {
+            rrect(&p, b, 16.0, CHIP);
+        }
+        let fg = if picked { INK } else if resp.hovered() { TXT } else { DIM };
+        glyph(&p, pos2(b.left() + 20.0, y), Align2::CENTER_CENTER, g, 13.0, fg);
+        text(&p, pos2(b.left() + 34.0, y), Align2::LEFT_CENTER, name, sb(13.0), fg);
+        if resp.clicked() {
+            (s.side, s.open) = (side, None);
+        }
+        x = b.right();
+    }
 
     let rec = s.snap.recording.map_or(0, |d| d.as_secs() as u32);
     let tabs: [(&str, &str, String, Color32); 3] = [
@@ -824,7 +848,7 @@ fn header(ui: &Ui, r: Rect, s: &mut State) {
         }, if s.snap.recording.is_some() { RED } else { FNT }),
         (ico::SHARE, "Output", if on(s, "stage.on") { "On air".into() } else { "Off".into() }, if on(s, "stage.on") { LIT } else { FNT }),
     ];
-    let mut x = r.left() + 196.0;
+    let mut x = nav.right() + 16.0;
     for (i, (g, name, status, colour)) in tabs.iter().enumerate() {
         let is_time = status.chars().all(|c| c.is_ascii_digit() || c == ':');
         let status_w = if is_time { num_w(&p, status, 17.0, 600.0) } else { wid(&p, status, sb(13.0)) };
@@ -852,23 +876,41 @@ fn header(ui: &Ui, r: Rect, s: &mut State) {
         x = tab.right() + 10.0;
     }
 
-    // Right: every setting, then the library.
-    let mut right = r.right() - M;
-    for (g, name, side) in [(ico::SETTINGS, "Settings", 2), (ico::CUT, "Library", 1), (kit::ico::FILM, "Editor", 3)] {
-        let w = wid(&p, name, sb(13.0)) + 50.0;
-        let b = Rect::from_min_size(pos2(right - w, y - 18.0), vec2(w, 36.0));
-        let resp = hit(ui, b, ("side", side));
-        let picked = s.side == side;
-        rrect(&p, b, 18.0, if picked { Color32::from_rgb(40, 40, 43) } else if resp.hovered() { CHIP } else { Color32::from_rgb(18, 18, 20) });
-        edge(&p, b, 18.0, if picked { al(LIT, 0.8) } else { EDGE_HI }, 1.0);
-        glyph(&p, pos2(b.left() + 20.0, y), Align2::CENTER_CENTER, g, 13.0, if picked { LIT } else { DIM });
-        text(&p, pos2(b.left() + 34.0, y), Align2::LEFT_CENTER, name, sb(13.0), if picked { TXT } else { DIM });
-        if resp.clicked() {
-            s.side = if picked { 0 } else { side };
-        }
-        right = b.left() - 10.0;
+    let gear = Rect::from_center_size(pos2(r.right() - M - 19.0, y), vec2(38.0, 38.0));
+    let resp = hit(ui, gear, ("side", 2));
+    let picked = s.side == 2;
+    rrect(&p, gear, 19.0, if picked { Color32::from_rgb(40, 40, 43) } else if resp.hovered() { CHIP } else { Color32::from_rgb(18, 18, 20) });
+    edge(&p, gear, 19.0, if picked || resp.hovered() { al(LIT, 0.8) } else { EDGE_HI }, 1.0);
+    glyph(&p, gear.center(), Align2::CENTER_CENTER, ico::SETTINGS, 14.0, if picked || resp.hovered() { LIT } else { DIM });
+    if resp.on_hover_text("Settings").clicked() {
+        (s.side, s.open) = (if picked { 0 } else { 2 }, None);
     }
+
+    let live = s.snap.replay.is_some();
+    let clip_key = val(s, "key.clip");
+    let save_w = wid(&p, "Save clip", sb(13.0)) + keys_w(&p, &clip_key, 10.5) + 66.0;
+    let save = Rect::from_min_size(pos2(gear.left() - 10.0 - save_w, y - 19.0), vec2(save_w, 38.0));
+    let resp = hit(ui, save, "head-save-clip");
+    if live {
+        rrect(&p, save, 19.0, if resp.hovered() { Color32::WHITE } else { LIT });
+    } else {
+        rrect(&p, save, 19.0, CHIP);
+        edge(&p, save, 19.0, EDGE_HI, 1.0);
+    }
+    let ink = if live { INK } else { DIM };
+    glyph(&p, pos2(save.left() + 20.0, y), Align2::CENTER_CENTER, ico::SAVE, 13.0, ink);
+    let tr = text(&p, pos2(save.left() + 34.0, y), Align2::LEFT_CENTER, "Save clip", sb(13.0), ink);
+    keys(&p, pos2(tr.right() + 10.0, y), Align2::LEFT_CENTER, &clip_key, 10.5, false);
+    if resp.clicked() {
+        if live {
+            s.actions.push(Action::Clip);
+        } else {
+            s.say("Instant replay is off: turn it on to keep the last minutes", true);
+        }
+    }
+
     // The overlay's key, as room allows.
+    let right = save.left() - 10.0;
     let overlay = val(s, "key.overlay");
     let kw = keys_w(&p, &overlay, 11.0) + wid(&p, "Overlay", f(12.5)) + 8.0;
     if right - kw - 10.0 > x {

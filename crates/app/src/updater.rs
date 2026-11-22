@@ -273,7 +273,7 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
                 let p = s.update.progress.unwrap_or(0.0).clamp(0.0, 1.0);
                 let bar = Rect::from_min_size(pos2(foot.left(), foot.center().y - 4.0), vec2(foot.width(), 8.0));
                 ui.painter().rect_filled(bar, 4.0, well_bg);
-                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * p.max(0.05), bar.height())), 4.0, ACCENT);
+                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * p.max(0.05), bar.height())), 4.0, TEXT);
             } else {
                 let mut row = Row(foot);
                 if info.download_url.is_some() {

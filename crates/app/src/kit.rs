@@ -408,7 +408,7 @@ pub fn well_button(ui: &Ui, r: Rect, salt: impl Salt, text: &str) -> Response {
     resp
 }
 
-/// A horizontal slider styled as a dark well with an accent fill and white thumb.
+/// A horizontal slider: a dark well with a white fill and thumb.
 /// Returns `Some(new_val)` when dragged or clicked.
 pub fn slider(ui: &Ui, r: Rect, salt: impl Salt, value: f32, lo: f32, hi: f32) -> Option<f32> {
     let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click_and_drag());
@@ -418,7 +418,7 @@ pub fn slider(ui: &Ui, r: Rect, salt: impl Salt, value: f32, lo: f32, hi: f32) -
     let p = ui.painter();
     p.hline(r.x_range(), y, Stroke::new(3.0, SUNK));
     let x = lerp(r.left()..=r.right(), t);
-    p.hline(r.left()..=x, y, Stroke::new(3.0, ACCENT));
+    p.hline(r.left()..=x, y, Stroke::new(3.0, LIT));
     p.circle_filled(pos2(x, y), if resp.hovered() || resp.dragged() { 6.0 } else { 5.0 }, TEXT);
     resp.interact_pointer_pos().map(|pos| {
         let nt = ((pos.x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0);

@@ -492,10 +492,15 @@ Not built: playing with sound inside the window.
 ## Look
 
 The main window is the **Studio** layout: preview and a strip of instrument tiles on
-the left, settings on the right, actions along the top. A switch in the top bar
-swaps everything under it for the library. The owner
+the left, settings on the right, actions along the top. The owner
 picked it on 2026-11-14 out of three prototype variants. The other two (a clips-first
 Library and a hotkey Overlay) are on branch `prototype/ui-variants`.
+
+The top bar, left to right: the name; the views, Studio · Library · Editor, the one
+on show lit white; the three modes with how each is doing (a click shows that mode's
+tiles in Studio); Save clip, which works from every view; the settings gear. On
+2026-11-22 the owner compared five carbon-fibre finishes for the window (branch
+`prototype/carbon`) and kept Flat: plain charcoal tiles, no texture.
 
 Two references from the owner, both kept in `reference/`:
 
