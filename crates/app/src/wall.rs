@@ -948,9 +948,6 @@ fn frame(p: &Painter, r: Rect, t: T, live: bool, open: bool, hot: bool) -> Rect 
     let wash = Rect::from_min_size(r.min + vec2(1.0, 1.0), vec2(r.width() * 0.5, 60.0).min(r.size() - vec2(2.0, 2.0)));
     quad(p, wash, [al(Color32::WHITE, 0.035), al(Color32::WHITE, 0.0), Color32::TRANSPARENT, al(Color32::WHITE, 0.0)]);
     edge(p, r, R_TILE, if open { al(LIT, 0.55) } else if hot { Color32::from_rgb(78, 78, 82) } else if live { EDGE_HI } else { EDGE }, 1.0);
-    p.line_segment([r.left_top() + vec2(R_TILE, 1.0), r.right_top() + vec2(-R_TILE, 1.0)], Stroke::new(1.0, al(Color32::WHITE, 0.05)));
-    // The rail: a short bar, lit when live.
-    rrect(p, Rect::from_min_size(r.min + vec2(0.0, 16.0), vec2(3.0, 18.0)), 1.5, if live || open { LIT } else { EDGE_HI });
     glyph(p, pos2(r.left() + 18.0, r.top() + 25.0), Align2::LEFT_CENTER, glyph_s, 15.0, if live || open { LIT } else { DIM });
     caps(p, pos2(r.left() + 42.0, r.top() + 25.0), Align2::LEFT_CENTER, label, 11.5, if open || hot { TXT } else { DIM });
     Rect::from_min_max(r.min + vec2(18.0, 46.0), r.max - vec2(18.0, 16.0))
@@ -1031,13 +1028,10 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
             p.galley(r.center() - words.size() / 2.0, words, DIM);
         }
         (None, Some(texture)) => {
-            let size = texture.size_vec2();
+            let at = fit(r.shrink(1.0), texture.size_vec2());
+            image(&p, at, if marking { 0.0 } else { R_TILE }, texture.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
             if marking {
-                let at = fit(r.shrink(1.0), size);
-                p.image(texture.id(), at, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
                 shown = Some(at);
-            } else {
-                image(&p, r, R_TILE, texture.id(), cover_uv(r, size.x / size.y));
             }
         }
         (None, None) => drop(text(&p, r.center(), Align2::CENTER_CENTER, "Starting capture", f(14.0), FNT)),
