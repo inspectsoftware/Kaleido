@@ -4,7 +4,6 @@ fn main() {
     // The icon the exe shows in Explorer, the taskbar and the Start menu.
     winresource::WindowsResource::new().set_icon("assets/icon.ico").compile().expect("embed the icon");
 
-    // Embed the current git commit SHA so the auto-updater can detect new commits on main.
     println!("cargo:rerun-if-changed=../../.git/HEAD");
     let sha = Command::new("git")
         .args(["rev-parse", "--short=7", "HEAD"])
