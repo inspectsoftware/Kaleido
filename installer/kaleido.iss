@@ -1,7 +1,10 @@
 ; Builds %USERPROFILE%\Downloads\Kaleido-<version>-setup.exe from the release build.
+; It is compiled with ISCC.exe from Inno Setup 6. tools\release.ps1 runs these steps;
+; by hand they are:
 ;
 ;   cargo build --release -p kaleido
-;   "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\kaleido.iss
+;   powershell -ExecutionPolicy Bypass -File tools\third-party-notices.ps1
+;   ISCC.exe installer\kaleido.iss
 ;
 ; The version is read from [workspace.package] in Cargo.toml, so that file is the
 ; only place it is written.
@@ -35,6 +38,7 @@ UninstallDisplayIcon={app}\Kaleido.exe
 
 [Files]
 Source: "..\target\release\kaleido.exe"; DestDir: "{app}"; DestName: "Kaleido.exe"; Flags: ignoreversion
+Source: "third-party\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 ; What a Glassview install left. Setup closes Glassview first if it is running.
 [InstallDelete]
