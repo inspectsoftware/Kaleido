@@ -1,8 +1,11 @@
 [package]
 name = "kaleido-engine"
 version.workspace = true
-edition = "2024"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Kaleido: capture, encode, the replay buffer and writing files"
 
 [dependencies]

@@ -1,7 +1,9 @@
-﻿# Kaleido requirements
+# Kaleido requirements
 
-The owner's product requirements, received 2026-11-14, with the state of each item.
-`DESIGN.md` says how things are built; this file says what must exist.
+Kaleido's feature list: the product requirements its owner set out on 2026-11-14,
+with the state of each item. `DESIGN.md` says how things are built; this file says
+what must exist. Where an item says it was checked or measured, that was on the
+development laptop: an NVIDIA GPU and an AMD integrated GPU, Windows 10 LTSC 21H2.
 
 Marks: `[x]` done and checked, `[~]` partly there (the note says what is missing),
 `[ ]` not started. Update a mark in the same change that lands the feature.
@@ -56,13 +58,13 @@ wait until the engine is competitive.
       by the rule above. Not yet tried with a real fullscreen game
 - [~] Borderless fullscreen capture: works through monitor capture; no per-game source
 - [~] Exclusive fullscreen capture: expected to work through monitor capture; not tested
-- [~] Multiple monitor capture: the main source and up to two more, displays or
-      windows (Video page, "Also record"), each recorded to a file of its own with the
-      same sound, on the GPU that drives it, at its own size and frame rate. Not in
-      one picture. Tested here with one display and a window; three displays and
+- [~] Multiple monitor capture: the main source and up to four more, displays or
+      windows (the Sources tile, "Also captured"), each recorded to a file of its own
+      with the same sound, on the GPU that drives it, at its own size and frame rate.
+      Not in one picture. Tested with one display and a window; three displays and
       NVIDIA's limit on encoders running at once not yet tried
-- [x] Region/area capture: a part of a display, marked by dragging on the preview and
-      recorded at its own size
+- [x] Region/area capture: a part of a display, marked by dragging on the display
+      itself, and recorded at its own size
 - [ ] Webcam capture
 - [ ] Capture card input
 - [x] Browser/window capture: as any other window
@@ -97,8 +99,8 @@ wait until the engine is competitive.
 - [x] Configurable replay duration: 15 s to 60 min, on a slider in 43 steps: every 15 s to 2:30,
       every 30 s to 10 min, every minute to 20, every 5 minutes to the hour
 - [x] Save replay without stopping the buffer
-- [x] Manual bookmarks during recording: Alt+F3 or the flag button. Kept with the
-      recording and shown on the trim view's track
+- [x] Manual bookmarks during recording: Alt + B (by default) or the bookmark
+      button. Kept with the recording and shown on the trim view's track
 - [~] Automatic recording when a game launches: a setting. A game is a program that
       fills its display, other than a browser or a film player; the recording starts
       when it comes to the front and stops when it ends. The deciding is tested; a
@@ -147,8 +149,8 @@ wait until the engine is competitive.
 | Feature | Required options | State |
 |---|---|---|
 | Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 2160p, 1440p, 1080p, 720p; only sizes below the display's are offered |
-| Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, on any display (the owner asked for 240 to be there). Above the display's own rate the extra frames are repeats, which the setting says. Measured here: 240 fps holds at 720p on the NVIDIA GPU and runs at 215 to 240 at 1080p; the AMD integrated GPU's encoder reaches about 200 at 720p |
-| Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU here; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Kaleido's own thumbnails and trimming work without |
+| Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, on any display (the owner asked for 240 to be there). Above the display's own rate the extra frames are repeats, which the setting says. Measured: 240 fps holds at 720p on the NVIDIA GPU and runs at 215 to 240 at 1080p; the AMD integrated GPU's encoder reaches about 200 at 720p |
+| Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Kaleido's own thumbnails and trimming work without |
 | Container | MP4, MKV, MOV | `[~]` MP4 |
 | Bitrate | Custom and automatic | `[x]` automatic from quality, size and frame rate, or a set rate from 6 to 100 Mb/s, which the encoder treats as a ceiling |
 | Color | SDR, HDR10 where supported | `[~]` SDR |
@@ -171,7 +173,7 @@ wait until the engine is competitive.
       buffer (in temporary files of its own when long), and the clip hotkey saves the
       same moments of every source, one file each under one time stamp, with the
       source's name after it. A source the graphics card gives no encoder says so and
-      the others go on. Checked with a display and a window on this laptop, not on
+      the others go on. Checked with a display and a window, not on
       three 2K displays
 - [x] Replay bookmarks: a clip carries every bookmark it reaches back to
 - [ ] Automatic replay segmentation
@@ -199,8 +201,8 @@ on separate tracks.
 - [x] Microphone capture
 - [x] Application-specific audio capture: each program's sound is captured on its own
       and sorted onto tracks by program name, or given a track of its own. The lists
-      of voice chat and music programs are on the Audio page
-- [x] Leaving programs out: a list on the Audio page of programs that are recorded on
+      of voice chat and music programs are on the Sound page
+- [x] Leaving programs out: a list on the Sound page of programs that are recorded on
       no track and not in the mix, whatever the tracks ("do not record Spotify")
 - [~] Multiple simultaneous audio devices: system output plus one microphone
 - [~] Independent audio tracks: optional, two ways. Mix + separate: track 1 everything
@@ -240,10 +242,14 @@ edited without every source mixed together for good.
 
 ## 2.4 Streaming
 
+The streaming items below are built in the engine, but the Stream settings page is
+hidden in the app for now (`settings::HIDDEN`), so they cannot be reached. The pictures
+and sounds on hotkeys are not affected: they have their own Alerts page.
+
 Not needed at launch. Do not rebuild all of OBS before the recording engine is
 competitive. Begun in 0.23.0, once the engine's own list was nearly done: one stream
-over RTMP, sent from the same encoder as the recording. Checked against a server on
-this PC (ffmpeg), not yet against Twitch or YouTube themselves.
+over RTMP, sent from the same encoder as the recording. Checked against a local server
+(ffmpeg), not yet against Twitch or YouTube themselves.
 
 - [~] Twitch integration: its address is built in; the user pastes the stream key.
       No sign-in, title or chat

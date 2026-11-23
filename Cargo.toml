@@ -3,9 +3,14 @@ resolver = "3"
 members = ["crates/app", "crates/engine"]
 
 [workspace.package]
-# The installer takes its version and file name from this line. Raise it for every
-# feature or bugfix: see CLAUDE.md.
+# The installer and the updater take the version from this line. tools/release.ps1
+# sets it when a release is cut: see CONTRIBUTING.md.
 version = "0.31.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+repository = "https://github.com/inspectsoftware/Kaleido"
+publish = false
 
 # Debug builds of the app, optimised builds of everything else. Unoptimised, egui
 # and the PNG encoder are several times slower, and the engine's pixel loops take

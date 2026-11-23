@@ -1,2 +1,13 @@
 /target
 /installers
+
+/.vscode/
+/.idea/
+/.vs/
+Thumbs.db
+desktop.ini
+*.log
+
+/.claude/settings.local.json
+/.claude/worktrees/
+CLAUDE.local.md

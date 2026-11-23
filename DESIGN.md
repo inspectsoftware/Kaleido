@@ -9,7 +9,7 @@ and what is built so far.
 
 | Term | Meaning |
 |---|---|
-| Source | Something that can be captured: a display, a part of one, a window. One is the main source; up to two more can be recorded beside it. |
+| Source | Something that can be captured: a display, a part of one, a window. One is the main source; up to four more can be recorded beside it. |
 | Frame | One captured picture, held as a GPU texture. |
 | Packet | A piece of encoded video or audio, with a timestamp and a keyframe flag. |
 | Recording | Packets written to a file as they are produced. |
@@ -19,10 +19,10 @@ and what is built so far.
 ## The pipeline
 
 ```
-Display ─► capture ─► scale + convert (GPU) ─► H.264 encoder ─┐
-                │                                             ├─► packets ─┬─► recording file
-                └─► preview (small CPU copy) ─► window        │            └─► replay buffer ─► clip file
-System sound + microphone ─► mix ─► AAC encoder ──────────────┘
+Display ─► capture ─► scale + convert (GPU) ─► H.264 / HEVC / AV1 encoder ─┐
+                │                                                          ├─► packets ─┬─► recording file
+                └─► preview (small CPU copy) ─► window                     │            └─► replay buffer ─► clip file
+System sound + microphone ─► mix ─► AAC encoder ───────────────────────────┘
 ```
 
 Two rules shape everything else:
@@ -32,7 +32,7 @@ Two rules shape everything else:
 2. **Encode once.** Recording and replay read the same packets. Saving a clip writes
    packets that already exist to a file: no second encode, no frame-rate hit.
 
-With extra sources (`Settings::extra_sources`, at most two in the window), each one
+With extra sources (`Settings::extra_sources`, at most four in the window), each one
 is a second, smaller copy of the top row, on a thread of its own:
 
 ```
@@ -117,6 +117,7 @@ holds up capture.
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
 | Live stream | `rtmp.rs` | One more taker of the encoder's packets: RTMP to a streaming service, on a thread of its own. It skips to the next keyframe when the network falls two seconds behind and makes a lost connection again. H.264 and the first sound track only. |
 | Stage | `stage.rs` | The output window, "Kaleido Output", for Discord's screen share to pick up. The engine loop owns the window, so it outlives a pipeline and a share goes on when capture starts again; each pipeline draws into it with a flip-model swap chain on the capture device, through the video processor, letterboxed to the window's size. Or, with listed programs, a feed of its own (`StageFeed`, its own thread and device) captures the window of the listed program in front, looked for ten times a second; another program in front leaves the last listed one on show, so a browser is never shared by accident. A pick (`Command::StageShow(StagePick)`) shows something else whatever is in front: a program (listed or not, by its window nearest the front), a window, a display, or two of them side by side; `StagePick::Front` hands back to the program in front. What is wanted is looked for at the same pace (`wanted`, unit tested): a part already on show stays, a program's window stays its while it is open, and two windows of one program can stand side by side. Two parts are captured on one device, on the graphics card of the first display among them (Desktop Duplication takes no other); a display that Duplication refuses (the main source already duplicates it, or it is on another card) is captured with Windows Graphics Capture instead. Each is converted into its own half of the back buffer (`places`, unit tested; `Converter::place_in` limits a converter to its half, so the second does not paint over the first) and fitted there with black bars; alerts are laid over the whole. What cannot be captured is said once and not tried again for five seconds. A minimised window gives no pictures, so a pinned program that is minimised is not found. Present never waits: a picture the window is not ready for is left out. No minimise or close button, because a minimised window gives Discord nothing. Discord does not list windows of a process running as administrator. |
+| Output sound | `stage_sound.rs` | What Discord hears when it shares the output window with sound. Discord takes a shared window's sound from the program that owns it, so Kaleido plays it: the program on show and the programs the user lists, each captured with process loopback, on an output the user does not listen to, so it is not heard twice. |
 | Alerts | `alert.rs` | A picture at a hotkey (PNG, JPEG, BMP or GIF), laid over the frame on the GPU right after the pointer, so it is in recordings, instant replay and the output window but never on the user's screen. The file is read on a thread of its own (Windows' imaging component); a GIF's frames are put together as browsers do (disposal, delays under 20 ms shown at 100 ms), kept at most 1080 px on the long side and 400 frames, and turned into textures as each is first shown. The pipeline and the stage feed each draw it with a `Drawer` of their own device. |
 | Sounds | `sound.rs` | A sound at a hotkey (`Command::Sound`: WAV, MP3, M4A, whatever Windows decodes), mixed into what is recorded and never played: nothing in Kaleido opens an output device for it, so the user does not hear it and whoever watches the recording does. The file is decoded on a thread of its own by Media Foundation's source reader to 48 kHz stereo (Windows resamples; where it will not, `fit` does by straight lines), at most a minute of it, and left on a `Deck` that outlives pipelines. The sound thread takes it up and lays it on its own timeline at the moment it was asked for, or at the first frame not yet mixed when decoding took longer (`Player`, plain logic, unit tested). It goes into the mix, and with separate tracks also into the system sound track ("System sound", "Games and other programs"), where it would be had it been played out loud like any program's sound; it has no track of its own, so a file's tracks stay what the layout says, and with tracks per program it is in the mix only. One plays at a time: a new one cuts the one playing short, so hotkeys pressed in a hurry never stack loud sounds onto the mix. Asked for while nothing is encoded, it is refused with a message: there is nothing to play it into. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
@@ -141,16 +142,17 @@ default output there, which is how test runs stay out of the user's own files.
 
 The default hotkeys are Alt + one key (Alt + R records, Alt + C saves a clip, Alt + 1 to 4 pick the output window's programs), so they need no F row, and none holds Shift, which with Alt switches the keyboard language. `settings::OLD_KEYS` lists the F-key defaults before 0.26: a settings file holding one unchanged takes today's.
 
-The settings pages: Video, Replay, Audio, Hotkeys, Discord (the output window), Alerts, Output. The Stream page is kept with its settings but not shown (`settings::HIDDEN`): streaming to a service is not wanted for now. The tabs are as wide as their names, and their type gets smaller before a name would be cut.
+The settings pages: Instant replay, Recording, Output (the output window), Capture, Sound, Hotkeys, Alerts, Files. The Stream page is kept with its settings but not shown (`settings::HIDDEN`): streaming to a service is not wanted for now. The tabs are as wide as their names, and their type gets smaller before a name would be cut.
 
 **Every control in the window works.** A setting that is not implemented yet is not
 shown. Waiting for their feature: HDR, presets.
 
-The Video page's "Also record" picks up to two sources to record beside the main one
-(`State::extras`): displays and open windows from `kaleido_engine::sources()`, not
-the main source, each with a size below its own and a frame rate up to its display's
-own (more would only repeat pictures and spend an encoder). Under each, quietly, its
-encoded rate and encoder or why it is not recorded; the top bar has a chip for each.
+The Sources tile, opened, picks under "Also captured" up to four sources to record
+beside the main one (`State::extras`, `state::EXTRAS`): displays and open windows
+from `kaleido_engine::sources()`, not the main source, each with a size below its own
+and a frame rate up to its display's own (more would only repeat pictures and spend
+an encoder). The preview has a quiet chip for each, which says when one is not
+recorded; a click on it opens the Sources tile.
 
 The mark on screen (`mark.rs`) is a small window of the background thread's: above
 everything, let through for clicks, and kept out of capture by Windows
@@ -235,6 +237,34 @@ registered, so the keys reach the window. A recording can start by itself
 (`auto.rs`): the background thread looks once a second at the program in front and
 asks plain, tested logic whether to start or stop.
 
+**Updates** (`updater.rs`). A thread of its own asks GitHub for the latest release of
+`inspectsoftware/Kaleido` three seconds after the start, every ten minutes, each time
+the window is brought up from the tray or by a second launch, and when "Check for
+updates" is chosen in the tray menu. A release whose version is above the running one
+opens a dialog with its notes. "Not Now" passes over that version until a check asked
+for by hand. "Install & Restart" downloads the release's `setup.exe` to
+`%TEMP%\kaleido-update`, refuses a file under 200 KB or one that is not a Windows
+executable, writes a small PowerShell script beside it and starts it hidden, and
+Kaleido quits. The script waits for Kaleido to exit, runs the setup with
+`/VERYSILENT`, starts the installed Kaleido again, and deletes the setup and itself.
+A release with no setup attached offers "Open on GitHub" instead. The requests go
+through WinHTTP with the system's proxy and carry no credentials.
+
+The rest of the app's files:
+
+| File | What it holds |
+|---|---|
+| `main.rs` | The eframe app: starts the engine and the background thread, carries out the window's actions, and the off-screen render tests. |
+| `state.rs` | The window's plain data and the actions it queues. |
+| `settings.rs` | The settings pages, their items and defaults, and drawing them. |
+| `wall.rs` | Studio: the top bar and the wall of tiles. |
+| `studio.rs` | What the preview needs besides its picture: the source picker, marking a part of a display, the encoder's name. |
+| `region.rs` | Marking a part of a display on the display itself: it dims, a drag draws the part, which can be moved and resized before it is taken. Kept out of capture like the overlay. |
+| `kit.rs` | The shared look: colours, fonts and the painted widgets every surface uses. |
+| `background.rs` | The background thread: tray icon and menu, global hotkeys, the save sound, the mark, the overlay and the switcher. |
+| `stage_place.rs` | Where the output window sits: out of sight past the edge of every display, or as a normal window the user sizes. |
+| `win.rs` | The Windows calls the window needs: known folders, the folder picker, opening files, the Recycle Bin, start with Windows. |
+
 ### library (`crates/app/src/library.rs`, built in part)
 
 The second view of the window: every saved file as a card with its thumbnail, a
@@ -269,42 +299,40 @@ are lines in the settings file.
 
 ### suite (`crates/app/src/suite.rs`, `suite_state.rs`, `crates/engine/src/suite_*.rs`, built)
 
-The middle view in the top bar (`Studio` | `Suite` | `Library`): a non-destructive
-photo and video editor built on Kaleido's native Windows engine (Media Foundation,
-Direct3D 11, WIC, GDI, WASAPI).
+The third view of the window (Studio · Library · Suite): a non-destructive photo and
+video editor. Nothing it does changes the files it was given; an edit is a list of
+clips with their settings, and only an export makes a new file.
 
-- **Media bin**: import videos or photos from PC (multi-select) or from Kaleido's
-  Library (via the in-Suite Library picker, or directly from Library cards/details
-  while staying in Library). Drag items from Media onto the timeline (or double-click)
-  to add clips.
-- **Timeline**: three tracks (`T1` Text, `V1` Video/Photo, `A1` Detached Audio) with
-  zoom, playhead scrubbing, clip moving, edge trimming, splitting at the playhead (`S`),
-  detaching audio from video onto `A1`, and deleting (`Del`).
-- **Editing**: per-clip Color Correction (Brightness, Contrast, Saturation, Temperature,
-  Exposure), Effects (Grayscale, Sepia, Vignette, Blur, Sharpen, Fade In/Out), and
-  Text Overlays (editable text, font size, bold, alignment, color, background box,
-  opacity, and drag-to-position on the preview).
-- **Preview & Export**: live composited preview with WASAPI audio playback, quick
-  **Export frame** (PNG), and a full **Export** modal (Timeline name, file name,
-  destination folder, Video toggle, Resolution, Bit rate preset + custom Kbps +
-  CBR/VBR, hardware Codec, Format `mp4`/`mov`/`png`/`jpg`, Frame rate, and `Rec. 709 SDR`
-  color space).
-
-Not built: playing with sound inside the window.
+- `suite_state.rs` is plain data: projects (one tab each), the media bin and a timeline
+  of three tracks (text, video and photo, detached audio), with the edits as plain
+  operations on it (move, trim an edge, split at the playhead, detach audio, delete).
+  Unit tested.
+- `suite.rs` draws it: the media bin (files from the PC, or from the library through a
+  picker or "Add to Suite" on a card), the timeline, the preview, an inspector for
+  colour (brightness, contrast, saturation, temperature, exposure), effects (grayscale,
+  sepia, vignette, blur, sharpen, fades), text and sound, and the export dialog.
+- `suite_fx.rs` in the engine loads pictures and applies colour, effects and text
+  (drawn with GDI). The preview and the export both use it, so what is seen is what is
+  exported.
+- `suite_play.rs` plays the timeline's sound through WASAPI and keeps the clock the
+  preview's pictures follow.
+- `suite_export.rs` renders the timeline offline and writes MP4 or MOV with a hardware
+  encoder, or a still frame as PNG or JPEG.
 
 ## Testing
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p kaleido` draws the real window from made-up engine
-  state, off screen, to `target/shots/studio.png` and `library.png`, and the
-  overlay to `overlay.png`, which the overlay's own CPU painting
-  (`overlay-cpu.png`) must match, and the switcher, painted on the CPU, to
+  state, off screen, to `target/shots/wall.png` (and a picture for each mode and
+  size), `library.png`, `suite.png` and the settings pages, and the overlay, painted
+  on the CPU, to `overlay.png`, which must match egui's own render of it, and the
+  switcher, painted on the CPU, to
   `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,
   `switcher-narrow.png`; the message after a pick, `switcher-toast.png`). The overlay's window is tested off every
   display and without taking the keyboard: clicks are posted to it. Two tests
   marked ignored read real files (the ones the engine's hardware test leaves):
   `cargo test -p kaleido -- --ignored --test-threads=1`.
-- **Streaming** is tested against ffmpeg playing the RTMP server on this PC: it
+- **Streaming** is tested against ffmpeg playing the RTMP server on the same PC: it
   writes down what it is sent, which is then read back. The test also takes the
   server away mid-stream and puts another in its place.
 - **Window capture** is tested on a stand-in window the test makes itself: behind
@@ -315,7 +343,7 @@ Not built: playing with sound inside the window.
   A hardware test uses it; the real causes would disturb the display in use.
 - **Engine on real hardware**:
   `cargo test -p kaleido-engine -- --ignored --test-threads=1`. It
-  records, clips and takes a screenshot on this PC's display, checks 60 fps is held
+  records, clips and takes a screenshot on the PC's display, checks 60 fps is held
   with the preview running, and leaves the files in `target/hardware-test/` for
   ffprobe. Set `KALEIDO_SOURCE=1` to run it on the second display.
 - **Several sources** are tested with the display and the stand-in window as a second
@@ -325,15 +353,19 @@ Not built: playing with sound inside the window.
 
 ## Decisions
 
+Measurements below were made on the development laptop: an NVIDIA GPU and an AMD
+integrated GPU, Windows 10 LTSC 21H2.
+
 1. **GPU path end to end.** Direct3D 11 textures from capture to encoder.
 2. **Encode once, fan out packets.** Stated above.
 3. **Desktop Duplication for displays, Windows Graphics Capture for one window.**
    Graphics Capture draws a yellow border on Windows 10 that only build 20348 and
    later can remove, so displays stay on Duplication. For a single window it is the
    only way that shows the window's own picture whatever covers it.
-4. **Media Foundation hardware encoders.** Proven on this PC with both the NVIDIA and
-   the AMD encoder: one code path, nothing to bundle or license. It exposes fewer
-   tuning options than the vendor SDKs; a direct NVENC adapter can come later.
+4. **Media Foundation hardware encoders.** Proven on the development laptop with both
+   the NVIDIA and the AMD encoder: one code path, nothing to bundle or license. It
+   exposes fewer tuning options than the vendor SDKs; a direct NVENC adapter can come
+   later.
 5. **Fragmented MP4 for recordings**, so a crash leaves a playable file. Kaleido
    writes it itself, so this holds for every codec. Clips are plain MP4, written in
    one go by Windows' writer.
@@ -343,6 +375,8 @@ Not built: playing with sound inside the window.
    already messages in and state out, so it can move to its own process later.
 8. **egui for the window.** The preview, knobs and charts are custom drawing, which
    egui makes direct. MIT licensed.
+9. **A two-second keyframe interval, no B-frames.** That is the grain at which a clip
+   or a recording can start, and it keeps packets in display order.
 10. **Ahead of ordinary programs.** The process runs one priority step above normal
     and the capture, encoder and sound threads highest within it. With every core
     busy at normal priority the encoder's own driver threads starved: 22 s to start
@@ -353,9 +387,9 @@ Not built: playing with sound inside the window.
     replay buffer and the recording never notice. Only a change of size rebuilds
     the pipeline, and then a running recording goes on in a new file.
 12. **A new encoder's first picture is thrown away.** A hardware encoder puts out
-    one picture and then stalls while it sets itself up (0.35 s here, seconds under
-    load). The pipeline drops that picture and forces a keyframe, so files and the
-    replay buffer start where the encoder runs steadily.
+    one picture and then stalls while it sets itself up (0.35 s on the development
+    laptop, seconds under load). The pipeline drops that picture and forces a
+    keyframe, so files and the replay buffer start where the encoder runs steadily.
 13. **Nothing waits for the GPU on the capture thread.** The pointer and click
     rings are drawn there by a shader (`pointer.rs`): through GDI they cost 2 ms a
     frame, half of a frame at 240 fps. Screenshots and thumbnails are copied on
@@ -366,11 +400,9 @@ Not built: playing with sound inside the window.
     picture that only moved the pointer says nothing, and the window says it once
     and keeps a quiet mark. NVIDIA's recorder turns recording and replay off for
     it; here only the video itself is black.
-9. **A two-second keyframe interval, no B-frames.** That is the grain at which a clip
-   or a recording can start, and it keeps packets in display order.
 15. **Several sources: a pipeline each, one sound, files side by side.** Each extra
     source has its own capture, converter and encoder on a thread of its own, on the
-    GPU that drives it; no compositing, since the owner wants each source as a file
+    GPU that drives it; no compositing, since each source is wanted as a file
     of its own, like NVIDIA's instant replay for each. The main source keeps all it
     had (preview, alerts, output window, stream, screenshots); an extra one has the
     pointer and nothing else, so it costs a capture, a conversion and an encode.
@@ -392,12 +424,12 @@ Not built: playing with sound inside the window.
   say when it blacks out a captured window's video. The program it is put down to
   is a guess from the windows on screen; a film playing in a browser behind
   another browser can be put down to the wrong one. It has not been tried with
-  real protected video on this PC.
+  real protected video.
 - The automatic bit rate grows with the frame rate up to 60 fps and with its power
   0.65 above (1080p High: 35 Mb/s at 60, 55 at 120, 86 at 240). A judgment, not a
   measurement of picture quality.
-- 240 fps leaves 4 ms a frame. This PC's NVIDIA encoder holds it at 720p and falls
-  to about 215 at 1080p when the GPU is shared with a game; the AMD integrated
+- 240 fps leaves 4 ms a frame. The development laptop's NVIDIA encoder holds it at
+  720p and falls to about 215 at 1080p when the GPU is shared with a game; the AMD integrated
   GPU's encoder stops near 200.
 - Sound from devices that do not run at 48 kHz is resampled by straight-line
   interpolation.
@@ -492,24 +524,23 @@ Not built: playing with sound inside the window.
 ## Look
 
 The main window is the **Studio** layout: preview and a strip of instrument tiles on
-the left, settings on the right, actions along the top. The owner
-picked it on 2026-11-14 out of three prototype variants. The other two (a clips-first
-Library and a hotkey Overlay) are on branch `prototype/ui-variants`.
+the left, settings on the right, actions along the top. It was picked on 2026-11-14
+out of three prototype variants; the other two were a clips-first library and a
+hotkey overlay.
 
 The top bar: on the left the name and the three modes, each a compact pill with how
 it is doing (its name on hover; a click shows that mode's tiles in Studio); in the
 middle the views, Studio · Library · Suite, the one on show lit white; on the right
 the overlay's key, Save clip, which works from every view, and the settings gear. On
-2026-11-22 the owner compared five carbon-fibre finishes for the window (branch
-`prototype/carbon`) and kept Flat: plain charcoal tiles, no texture.
+2026-11-22 five carbon-fibre finishes for the window were compared, and Flat was
+kept: plain charcoal tiles, no texture.
 
-Two references from the owner, both kept in `reference/`:
+Two design references guided it, and neither is in the current source tree: a screenshot of a
+capture tool's window, for where things go, and a short video of an instrument-panel
+interface (tiles, knobs, live charts), for how things look. Where the two disagreed on
+appearance, the video won.
 
-- `layout.png` is where things go.
-- `look.mp4` is how things look: an instrument panel. Where the two disagree on
-  appearance, the video wins.
-
-The rules as built (concept 07, then the owner's design video of 2026-11-22), in
+The rules as built (concept 07, then the instrument-panel reference of 2026-11-22), in
 `crates/app/src/kit.rs` and `wall.rs`:
 
 - **One scale.** The window zooms its content by one factor for every view and mode,
@@ -534,9 +565,8 @@ The rules as built (concept 07, then the owner's design video of 2026-11-22), in
 - No rail bars: nothing marks a row or a tile with a bar on its edge.
 - Labels in spaced capitals, numbers in Bahnschrift, icons from Segoe MDL2 Assets.
 - The logo is a lens with a kaleidoscope in its glass ("Lens mandala", chosen
-  2026-11-22 out of eleven directions on branch `prototype/logo`): a turned metal
-  barrel, a domed front glass, and behind it six-fold mirrored facets of coloured glass
-  round a star glint. Its sources are `reference/logo/logo.svg` (128 px and up) and
+  2026-11-22 out of eleven directions): a turned metal barrel, a domed front glass,
+  and behind it six-fold mirrored facets of coloured glass round a star glint. Its sources are `reference/logo/logo.svg` (128 px and up) and
   `logo-small.svg`, a simpler master for 64 px and below. `crates/app/assets` holds
   them rendered: `logo.png` 1024, `icon.png` 256, `icon-small.png` 64 (the header),
   and `icon.ico` with each Windows size drawn at its own size. It is the one place
@@ -555,14 +585,20 @@ The rules as built (concept 07, then the owner's design video of 2026-11-22), in
 
 ```
 Kaleido/
+  .cargo/            links the C runtime statically
   crates/engine/     kaleido-engine: capture, encode, replay, files
   crates/app/        kaleido: the window, settings, hotkeys
-  reference/         the owner's two design references
-  installer/         Inno Setup script
-  installers/        one installer per feature or bugfix (see CLAUDE.md)
+  installer/         Inno Setup script, third-party licence notices
+  tools/             release.ps1 (version, tests, build, installer, commit, GitHub Release),
+                     third-party-notices.ps1
+  reference/logo/    the logo's SVG sources
+  docs/              pictures for the README
 ```
+
+Installers are not kept in the repository: `tools/release.ps1` builds them and, with
+`-Publish`, publishes each as a GitHub Release, which is where the updater finds them.
 
 ## What comes next
 
-`REQUIREMENTS.md` is the owner's full list, with the state of every item and the
-order of work.
+`REQUIREMENTS.md` is the project's full feature list, with the state of every item
+and the order of work.
