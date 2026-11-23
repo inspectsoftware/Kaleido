@@ -396,7 +396,7 @@ fn extra_record(ui: &mut Ui, s: &mut State) {
         let w = ui.available_width();
         let (head, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
         ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Also record", kit::f(13.5), kit::DIM);
-        let about = "Up to two more displays or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
+        let about = "Up to four more displays or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
         let about = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w);
         let (text, _) = ui.allocate_exact_size(about.size() + vec2(0.0, 8.0), Sense::hover());
         ui.painter().galley(text.min, about, kit::DIM);
