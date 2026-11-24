@@ -14,6 +14,10 @@ pub struct Auto {
 }
 
 impl Auto {
+    pub fn active(&self) -> bool {
+        self.started_for.is_some()
+    }
+
     /// What to do about recording now: `Some(true)` to start, `Some(false)` to
     /// stop, `None` to leave things as they are.
     ///

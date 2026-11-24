@@ -6,6 +6,7 @@
 //!
 //! In sight, as before: a window with a frame on a display, which the user sizes.
 //! That is there for a Discord that shows a window out of sight as black.
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Foundation::{HWND, RECT},
     System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx},
@@ -15,10 +16,10 @@ use windows::Win32::{
     },
 };
 
-/// What was last done to which window, so each change is made once.
 #[derive(Default)]
 pub struct Placed {
     done: Option<(isize, bool, (i32, i32))>,
+    checked: Option<Instant>,
     taskbar: Option<ITaskbarList>,
 }
 
@@ -32,9 +33,15 @@ fn largest() -> (i32, i32) {
 pub fn keep(placed: &mut Placed, hidden: bool) {
     let Some(handle) = kaleido_engine::stage_window() else {
         placed.done = None;
+        placed.checked = None;
         return;
     };
+    let same = placed.done.is_some_and(|(h, was_hidden, _)| h == handle && was_hidden == hidden);
+    if same && placed.checked.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
+        return;
+    }
     let size = largest();
+    placed.checked = Some(Instant::now());
     if placed.done == Some((handle, hidden, size)) {
         return;
     }

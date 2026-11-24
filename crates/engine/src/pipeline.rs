@@ -60,6 +60,7 @@ pub(crate) struct Shared {
     pub events: Mutex<Vec<Event>>,
     pub preview: Mutex<Option<Arc<Preview>>>,
     pub preview_asked: Mutex<Instant>,
+    pub preview_fps: AtomicU32,
     /// The sound every source's files carry, while it runs. There is one sound
     /// capture, the main source's; the extra sources are handed its packets.
     pub sound: Mutex<Option<Sound>>,
@@ -478,10 +479,9 @@ fn follow_extras(extras: &mut Vec<Extra>, settings: &Settings, shared: &Arc<Shar
 
 /// What the thread that owns a recording's file is sent.
 pub(crate) enum ToFile {
-    /// The video format and each audio track's: sent once, before any packet.
     Formats(Formats),
+    Lead(Vec<replay::Stored>),
     Packet(Packet),
-    /// A bookmark, as the time in the file it falls at.
     Mark(i64),
 }
 
@@ -550,8 +550,14 @@ impl Recording {
         let lead = replay.map_or(Vec::new(), |replay| replay.last(Duration::ZERO));
         if let (Some(formats), false) = (formats, lead.is_empty()) {
             self.started = self.to_file.send(ToFile::Formats(formats)).is_ok();
-            for packet in lead.iter().filter_map(|stored| stored.load().ok()) {
-                self.take(&packet);
+            if self.started {
+                for stored in &lead {
+                    if stored.track == Track::Video {
+                        self.first.get_or_insert(stored.pts);
+                        self.last_end = stored.pts + stored.duration;
+                    }
+                }
+                self.started = self.to_file.send(ToFile::Lead(lead)).is_ok();
             }
         }
     }
@@ -647,6 +653,7 @@ struct Pipeline {
     preview: (ID3D11Texture2D, ID3D11VideoProcessorOutputView),
     preview_size: (u32, u32),
     preview_reader: capture::Readback,
+    thumb_pool: capture::GrabPool,
     /// Drawing into the stage window, while there is one.
     stage: Option<Stage>,
     /// Drawing into it failed; not tried again until it is turned off and on.
@@ -675,6 +682,9 @@ struct Pipeline {
     packets: Vec<Packet>,
     window: Window,
     window_start: Instant,
+    last_publish: Instant,
+    last_flags: (bool, bool, bool, bool, bool),
+    published: bool,
     shown: Snapshot,
     /// There are extra sources: the sound packets of each frame are kept in
     /// `heard` for the engine loop to hand on.
@@ -748,7 +758,6 @@ pub(crate) fn device_manager(device: &ID3D11Device) -> Result<IMFDXGIDeviceManag
     }
 }
 
-/// The textures frames are converted into for the encoder, used in turn.
 pub(crate) fn encoder_ring(device: &ID3D11Device, to_encoder: &Converter, output: (u32, u32)) -> Result<Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>> {
     (0..RING)
         .map(|_| {
@@ -757,6 +766,16 @@ pub(crate) fn encoder_ring(device: &ID3D11Device, to_encoder: &Converter, output
             Ok((texture, view))
         })
         .collect()
+}
+
+pub(crate) fn wait_until(deadline: Instant) {
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left <= Duration::from_millis(1) {
+            break;
+        }
+        std::thread::sleep(left - Duration::from_millis(1));
+    }
 }
 
 impl Pipeline {
@@ -816,6 +835,7 @@ impl Pipeline {
             preview: (preview, preview_view),
             preview_size: small,
             preview_reader,
+            thumb_pool: capture::GrabPool::default(),
             stage: None,
             stage_failed: false,
             alert_drawer,
@@ -834,6 +854,9 @@ impl Pipeline {
             packets: Vec::new(),
             window: Window::default(),
             window_start: Instant::now(),
+            last_publish: Instant::now(),
+            last_flags: (false, false, false, false, false),
+            published: false,
             shown: Snapshot::default(),
             share_sound: false,
             heard: Vec::new(),
@@ -865,31 +888,24 @@ impl Pipeline {
         }
     }
 
-    /// One frame: wait for its moment, then capture, convert, encode, route.
     fn tick(&mut self, settings: &Settings, shared: &Arc<Shared>, stage: Option<&StageWindow>) -> Result<()> {
         let period = Duration::from_secs_f64(1.0 / self.fps as f64);
         let deadline = self.epoch + period.mul_f64(self.tick as f64);
-        // Waiting on the display paces the loop and keeps the newest image at hand.
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            self.capture.poll(left)?;
-            if left < Duration::from_millis(1) {
-                break;
-            }
-        }
+        wait_until(deadline);
+        self.capture.poll(deadline.saturating_duration_since(Instant::now()))?;
 
         let work_started = Instant::now();
         self.capture.compose(settings.cursor, settings.clicks);
         if let Some(drawer) = &mut self.alert_drawer {
-            drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), &self.alerts);
+            if alert::Drawer::active(&self.alerts) {
+                self.capture.before_overlay();
+                drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), &self.alerts);
+            }
         }
         self.show_stage(stage, shared);
-        // Deliver preview frames at the configured capture frame rate while the
-        // Studio window is actively watching (zero readback when hidden or on other tabs).
-        let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_secs(1);
-        if watched {
-            // Collect the picture asked for a tick or two ago, then ask for the
-            // next. Waiting for the GPU here would stall the whole loop.
+        let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_millis(500);
+        let want_fps = shared.preview_fps.load(Relaxed).clamp(1, 30);
+        if watched && self.tick % (self.fps / want_fps).max(1) as u64 == 0 {
             if let Some((width, height, rgba)) = self.preview_reader.collect(&self.capture.context)? {
                 *shared.preview.lock().unwrap() = Some(Arc::new(Preview { serial: self.tick, width, height, rgba }));
             }
@@ -947,7 +963,6 @@ impl Pipeline {
                 // only start when something else flushed, and the encoder would wait.
                 unsafe { self.capture.context.Flush() };
                 let pts = frame as i64 * SECOND / self.enc_fps as i64;
-                // While the encoder warms up it refuses frames; that is not a drop.
                 if !encoder.push(texture, pts, SECOND / self.enc_fps as i64)? && encoder.produced() > 0 {
                     self.shown.dropped += 1;
                 }
@@ -1145,7 +1160,8 @@ impl Pipeline {
 
     fn publish(&mut self, shared: &Shared) {
         let elapsed = self.window_start.elapsed();
-        if elapsed >= Duration::from_millis(500) {
+        let rolled = elapsed >= Duration::from_millis(500);
+        if rolled {
             let window = std::mem::take(&mut self.window);
             self.shown.work_ms = window.work.as_secs_f32() * 1000.0 / window.ticks.max(1) as f32;
             self.shown.megabits = window.bytes as f32 * 8.0 / 1e6 / elapsed.as_secs_f32();
@@ -1157,11 +1173,23 @@ impl Pipeline {
             self.shown.stream_megabits = sent.saturating_sub(self.stream_sent) as f32 * 8.0 / 1e6 / elapsed.as_secs_f32();
             self.stream_sent = sent;
             self.window_start = Instant::now();
-            // A program that takes a track names it, in files started from now on.
             if let (Some((_, audio)), Some(sound)) = (&self.encoder, shared.sound.lock().unwrap().as_mut()) {
                 sound.names = audio.names();
             }
         }
+        let flags = (
+            self.recording.is_some(),
+            self.recording.as_ref().is_some_and(|r| r.paused.is_some()),
+            self.stream.is_some(),
+            self.encoder.is_some(),
+            self.replay.is_some(),
+        );
+        if self.published && !rolled && flags == self.last_flags && self.last_publish.elapsed() < Duration::from_millis(50) {
+            return;
+        }
+        self.published = true;
+        self.last_flags = flags;
+        self.last_publish = Instant::now();
         self.shown.source = self.name.clone();
         self.shown.input = self.part.map_or((self.capture.width, self.capture.height), |[.., width, height]| (width, height));
         self.shown.refresh = self.refresh;
@@ -1171,9 +1199,11 @@ impl Pipeline {
         self.shown.encoder = running.map_or(String::new(), |(encoder, _)| encoder.name.clone());
         self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency() * 1000.0);
         self.shown.levels = running.map_or([0.0; 2], |(_, audio)| [0, 1].map(|i| f32::from_bits(audio.mixer.level[i].load(Relaxed))));
-        self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
+        if rolled || self.shown.audio_apps.is_empty() {
+            self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
+        }
         self.shown.recording = self.recording.as_ref().map(Recording::length);
-        self.shown.paused = self.recording.as_ref().is_some_and(|r| r.paused.is_some());
+        self.shown.paused = flags.1;
         self.shown.streaming = self.stream.as_ref().map(|(stream, ..)| stream.since.elapsed());
         self.shown.stream_live = self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.live.load(Relaxed));
         self.shown.stream_skipped = self.stream.as_ref().map_or(0, |(stream, ..)| stream.health.skipped.load(Relaxed));
@@ -1267,7 +1297,7 @@ impl Pipeline {
     fn thumbnail(&mut self, settings: &Settings) -> Option<capture::Grab> {
         settings.library_data.as_ref()?;
         self.to_preview.convert(&self.preview.1).ok()?;
-        capture::Grab::of(&self.capture.device, &self.capture.context, &self.preview.0).ok()
+        capture::Grab::of_pooled(&self.thumb_pool, &self.capture.device, &self.capture.context, &self.preview.0).ok()
     }
 
     fn screenshot(&mut self, window: bool, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
@@ -1337,19 +1367,18 @@ pub(crate) fn write_clip(path: PathBuf, packets: Vec<replay::Stored>, formats: F
         let formats = formats;
         let written = (|| {
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+            let mut reader = replay::Reader::default();
             // Windows' writer cannot hold AV1: our own writes the clip, in pieces like a recording.
             if formats.video.codec == Codec::Av1 {
                 let mut file = Fmp4::create(&path, &formats.video, &formats.names)?;
                 for stored in &packets {
-                    file.write(&stored.load()?)?;
+                    file.write(&reader.load(stored)?)?;
                 }
                 return Ok(file.finish()?);
             }
             let mut mux = Mux::create(&path, &formats.sink.0, &formats.sink.1)?;
-            // One packet at a time: a long clip from a buffer on disk never
-            // sits in memory whole.
             for stored in &packets {
-                mux.write(&stored.load()?)?;
+                mux.write(&reader.load(stored)?)?;
             }
             mux.finish()
         })();
@@ -1440,6 +1469,15 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: O
                         keep_small(folder, &path, grab);
                     }
                 }
+                (ToFile::Lead(lead), Some(file)) => {
+                    let mut reader = replay::Reader::default();
+                    for stored in &lead {
+                        if let Ok(packet) = reader.load(stored) {
+                            file.write(&packet)?;
+                        }
+                    }
+                }
+                (ToFile::Lead(_), None) => {}
                 (ToFile::Mark(at), _) => marks.push(at),
                 (ToFile::Packet(packet), Some(file)) => file.write(&packet)?,
                 (ToFile::Packet(_), None) => {}

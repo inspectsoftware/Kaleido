@@ -688,32 +688,10 @@ impl State {
 
     /// Lists the output folder and the per-program folders in it, newest first.
     pub fn scan(&mut self) {
-        let inside = |folder: &Path| std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
-        let here = inside(&self.folder);
-        // One level down and no deeper: that is where Kaleido itself puts files.
-        let below = here.iter().filter(|path| path.is_dir()).flat_map(|folder| inside(folder));
-        let mut items: Vec<Item> = here
-            .iter()
-            .cloned()
-            .chain(below)
-            .filter_map(|path| {
-                let meta = path.metadata().ok()?;
-                let ending = path.extension()?.to_str()?.to_owned();
-                let known = matches!(ending.as_str(), "mp4" | "png" | "jpg" | "gif");
-                let stem = path.file_stem()?.to_str()?;
-                // Files made before 0.25, when Kaleido was called Glassview, carry the old name.
-                let name = stem.strip_prefix("Kaleido ").or(stem.strip_prefix("Glassview ")).unwrap_or(stem).to_owned();
-                let app = path.parent().filter(|folder| *folder != self.folder).and_then(|folder| folder.file_name()).map_or(String::new(), |folder| folder.to_string_lossy().into_owned());
-                let kind = match stamp(&name) {
-                    _ if ending != "mp4" => FileKind::Screenshot,
-                    Some(at) if name[..at].trim_end().ends_with("Clip") => FileKind::Clip,
-                    _ => FileKind::Recording,
-                };
-                (known && meta.is_file()).then(|| Item { path, name, app, kind, bytes: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
-            })
-            .collect();
-        items.sort_by_key(|item| std::cmp::Reverse(item.modified));
+        self.apply_scan(scan_folder(&self.folder));
+    }
 
+    pub fn apply_scan(&mut self, items: Vec<Item>) {
         // What was read from a file that has since changed or gone is dropped; the
         // file is read again when the library next shows it.
         let stamps: HashMap<&Path, (SystemTime, u64)> = items.iter().map(|item| (item.path.as_path(), (item.modified, item.bytes))).collect();
@@ -1033,6 +1011,35 @@ pub const SOUNDS: [&str; 4] = ["sound.p1", "sound.p2", "sound.p3", "sound.p4"];
 
 fn programs(list: &str) -> Vec<String> {
     list.split(',').map(|name| name.trim().trim_end_matches(".exe").to_lowercase()).filter(|name| !name.is_empty()).collect()
+}
+
+/// Scans `folder` and one level of subfolders for Kaleido media files, newest first.
+pub fn scan_folder(folder: &Path) -> Vec<Item> {
+    let inside = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
+    let here = inside(folder);
+    let below = here.iter().filter(|path| path.is_dir()).flat_map(|dir| inside(dir));
+    let mut items: Vec<Item> = here
+        .iter()
+        .cloned()
+        .chain(below)
+        .filter_map(|path| {
+            let meta = path.metadata().ok()?;
+            let ending = path.extension()?.to_str()?.to_owned();
+            let known = matches!(ending.as_str(), "mp4" | "png" | "jpg" | "gif");
+            let stem = path.file_stem()?.to_str()?;
+            // Files made before 0.25, when Kaleido was called Glassview, carry the old name.
+            let name = stem.strip_prefix("Kaleido ").or(stem.strip_prefix("Glassview ")).unwrap_or(stem).to_owned();
+            let app = path.parent().filter(|dir| *dir != folder).and_then(|dir| dir.file_name()).map_or(String::new(), |dir| dir.to_string_lossy().into_owned());
+            let kind = match stamp(&name) {
+                _ if ending != "mp4" => FileKind::Screenshot,
+                Some(at) if name[..at].trim_end().ends_with("Clip") => FileKind::Clip,
+                _ => FileKind::Recording,
+            };
+            (known && meta.is_file()).then(|| Item { path, name, app, kind, bytes: meta.len(), modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH) })
+        })
+        .collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.modified));
+    items
 }
 
 /// Whether a file name carries the time stamp Kaleido gives its files, as in

@@ -164,7 +164,7 @@ fn route(layout: &Layout, slots: &mut Slots, program: &str, left_out: &[String],
 /// loopback takes a program together with every program it started, so such a
 /// capture holds the other's sound as well. `parent` walks up the tree; a walk
 /// stops after 64 steps in case the tree Windows reports has a loop.
-fn covering(pids: &[u32], parent: impl Fn(u32) -> Option<u32>) -> Vec<bool> {
+fn covering(pids: &[u32], mut parent: impl FnMut(u32) -> Option<u32>) -> Vec<bool> {
     let mut covers = vec![false; pids.len()];
     for &pid in pids {
         let mut at = pid;
@@ -204,15 +204,18 @@ impl Tree {
     }
 
     fn covering(&self, pids: &[u32]) -> Vec<bool> {
-        covering(pids, |pid| self.parent(pid))
+        let mut times: HashMap<u32, Option<u64>> = HashMap::new();
+        covering(pids, |pid| self.parent(pid, &mut times))
     }
 
-    /// A process's parent, while that is still running. Windows gives a dead
-    /// parent's number to new processes, and one that started after the child
-    /// cannot be its parent.
-    fn parent(&self, pid: u32) -> Option<u32> {
+    fn parent(&self, pid: u32, times: &mut HashMap<u32, Option<u64>>) -> Option<u32> {
         let up = *self.0.get(&pid)?;
-        (up != 0 && started(up)? <= started(pid)?).then_some(up)
+        if up == 0 {
+            return None;
+        }
+        let up_start = *times.entry(up).or_insert_with(|| started(up));
+        let pid_start = *times.entry(pid).or_insert_with(|| started(pid));
+        (up_start? <= pid_start?).then_some(up)
     }
 }
 
@@ -247,13 +250,15 @@ pub struct Mixer {
     stop: AtomicBool,
 }
 
+struct Encoders(Vec<(IMFTransform, u32)>);
+// Media Foundation transforms created in the multithreaded COM apartment may be used on another MTA thread.
+unsafe impl Send for Encoders {}
+
 pub struct Audio {
     pub mixer: Arc<Mixer>,
     thread: Option<JoinHandle<()>>,
-    /// A time and, for each track, the sound from then on.
-    chunks: Receiver<(i64, Vec<Vec<i16>>)>,
-    /// One encoder per track, with the size of its output buffer.
-    encoders: Vec<(IMFTransform, u32)>,
+    packets: Receiver<Result<Packet>>,
+    track_count: usize,
     kind: IMFMediaType,
     layout: Layout,
 }
@@ -270,6 +275,7 @@ impl Audio {
             encoders.push((encoder, size));
             kind = Some(format);
         }
+        let track_count = encoders.len();
         let mixer = Arc::new(Mixer {
             enabled: [AtomicBool::new(true), AtomicBool::new(true)],
             gain: [AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())],
@@ -280,10 +286,10 @@ impl Audio {
             voice: Mutex::new(Default::default()),
             stop: AtomicBool::new(false),
         });
-        let (sender, chunks) = channel();
-        let for_thread = (mixer.clone(), layout.clone());
-        let thread = std::thread::Builder::new().name("kaleido-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1, sounds)).ok();
-        Ok(Self { mixer, thread, chunks, encoders, kind: kind.unwrap(), layout })
+        let (sender, packets) = channel();
+        let for_thread = (mixer.clone(), layout.clone(), Encoders(encoders));
+        let thread = std::thread::Builder::new().name("kaleido-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1, sounds, for_thread.2)).ok();
+        Ok(Self { mixer, thread, packets, track_count, kind: kind.unwrap(), layout })
     }
 
     /// What each track holds, in track order, as of now: a file takes the
@@ -294,55 +300,85 @@ impl Audio {
 
     /// The format of each audio track, in track order, for the file writer.
     pub fn stream_types(&self) -> Vec<IMFMediaType> {
-        vec![self.kind.clone(); self.encoders.len()]
+        vec![self.kind.clone(); self.track_count]
     }
 
-    /// Encodes the sound gathered since the last call.
+    /// Collects the encoded audio packets gathered since the last call.
     pub fn poll(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
-        while let Ok((pts, tracks)) = self.chunks.try_recv() {
-            for (track, (pcm, (encoder, output_size))) in tracks.iter().zip(&self.encoders).enumerate() {
-                unsafe {
-                    let bytes = std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2);
-                    let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
-                    let mut target = std::ptr::null_mut();
-                    buffer.Lock(&mut target, None, None)?;
-                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
-                    buffer.Unlock()?;
-                    buffer.SetCurrentLength(bytes.len() as u32)?;
-                    let sample = MFCreateSample()?;
-                    sample.AddBuffer(&buffer)?;
-                    sample.SetSampleTime(pts)?;
-                    sample.SetSampleDuration(pcm.len() as i64 / 2 * SECOND / RATE as i64)?;
-                    encoder.ProcessInput(0, &sample, 0)?;
-                    drain(encoder, *output_size, track as u8, packets)?;
-                }
-            }
+        for item in self.packets.try_iter() {
+            packets.push(item?);
         }
         Ok(())
     }
 }
 
-/// Takes every finished packet out of one track's encoder.
-unsafe fn drain(encoder: &IMFTransform, output_size: u32, track: u8, packets: &mut Vec<Packet>) -> Result<()> {
+struct AacTrack {
+    encoder: IMFTransform,
+    out_sample: IMFSample,
+    out_buffer: IMFMediaBuffer,
+}
+
+struct AacPool {
+    tracks: Vec<AacTrack>,
+}
+
+impl AacPool {
+    fn new(encoders: Vec<(IMFTransform, u32)>) -> Result<Self> {
+        let mut tracks = Vec::with_capacity(encoders.len());
+        unsafe {
+            for (encoder, output_size) in encoders {
+                let out_buffer = MFCreateMemoryBuffer(output_size.max(8192))?;
+                let out_sample = MFCreateSample()?;
+                out_sample.AddBuffer(&out_buffer)?;
+                tracks.push(AacTrack { encoder, out_sample, out_buffer });
+            }
+        }
+        Ok(Self { tracks })
+    }
+
+    fn encode(&mut self, track: usize, pts: i64, pcm: &[i16], sender: &Sender<Result<Packet>>) -> Result<bool> {
+        unsafe {
+            let bytes = std::slice::from_raw_parts(pcm.as_ptr() as *const u8, pcm.len() * 2);
+            let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
+            let mut target = std::ptr::null_mut();
+            buffer.Lock(&mut target, None, None)?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target, bytes.len());
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(bytes.len() as u32)?;
+            // The encoder keeps the input sample until it has a whole AAC frame, so each call needs its own.
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(pts)?;
+            sample.SetSampleDuration(pcm.len() as i64 / 2 * SECOND / RATE as i64)?;
+            let slot = &self.tracks[track];
+            slot.encoder.ProcessInput(0, &sample, 0)?;
+            drain(slot, track as u8, sender)
+        }
+    }
+}
+
+unsafe fn drain(slot: &AacTrack, track: u8, sender: &Sender<Result<Packet>>) -> Result<bool> {
     unsafe {
         loop {
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&MFCreateMemoryBuffer(output_size.max(8192))?)?;
-            let mut buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(Some(sample)), dwStatus: 0, pEvents: ManuallyDrop::new(None) };
+            slot.out_buffer.SetCurrentLength(0)?;
+            let mut buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(Some(slot.out_sample.clone())), dwStatus: 0, pEvents: ManuallyDrop::new(None) };
             let mut status = 0;
-            let result = encoder.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
+            let result = slot.encoder.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
             let sample = ManuallyDrop::take(&mut buffer.pSample);
             ManuallyDrop::drop(&mut buffer.pEvents);
             match result {
                 Ok(()) => {}
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(true),
                 Err(e) => return Err(e),
             }
-            let Some(sample) = sample else { return Ok(()) };
+            let Some(sample) = sample else { return Ok(true) };
             let data = crate::encode::bytes(&sample)?;
             // One AAC packet is always 1024 samples.
             let duration = sample.GetSampleDuration().unwrap_or(1024 * SECOND / RATE as i64);
-            packets.push(Packet { track: Track::Audio(track), pts: sample.GetSampleTime()?, duration, key: true, data: data.into() });
+            let packet = Packet { track: Track::Audio(track), pts: sample.GetSampleTime()?, duration, key: true, data: data.into() };
+            if sender.send(Ok(packet)).is_err() {
+                return Ok(false);
+            }
         }
     }
 }
@@ -629,15 +665,21 @@ pub(crate) fn program(pid: u32) -> String {
 /// stamped on the video's clock. A track never has holes: where a device or a
 /// program gave nothing in time (nothing was playing, it was unplugged, it
 /// closed) there is silence.
-fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>)>, layout: Layout, sounds: Deck) {
+fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, layout: Layout, sounds: Deck, encoders: Encoders) {
     crate::desktop::ahead_of_others();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    let mut aac = match AacPool::new(encoders.0) {
+        Ok(pool) => pool,
+        Err(e) => {
+            let _ = packets.send(Err(e));
+            return;
+        }
+    };
     let devices: Option<IMMDeviceEnumerator> = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
     let mut lines = [Line::default(), Line::default()];
     let mut apps: Vec<App> = Vec::new();
-    // Programs whose sound Windows would not hand over. Not asked again.
     let mut refused: Vec<u32> = Vec::new();
     let mut left_out: Vec<String> = Vec::new();
     let mut fresh = VecDeque::new();
@@ -647,10 +689,13 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
     let mut sent: u64 = 0;
     let mut treatment = crate::voice::Processor::default();
     let mut player = Player::default();
+    let mut heard: [Vec<[f32; 2]>; 2] = [Vec::new(), Vec::new()];
+    let mut rest: Vec<[f32; 2]> = Vec::new();
+    let mut tracks: Vec<Vec<[f32; 2]>> = vec![Vec::new(); layout.tracks()];
+    let mut pcm_buf: Vec<i16> = Vec::new();
+    let mut own: Vec<Vec<[f32; 2]>> = Vec::new();
     while !mixer.stop.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
-        // Once a second: retry a device that is missing or was unplugged, and
-        // see which programs have started or stopped making sound.
         if let (Some(devices), true) = (&devices, Instant::now() >= retry) {
             for (which, line) in lines.iter_mut().enumerate() {
                 if line.input.is_none() {
@@ -658,8 +703,6 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
                 }
             }
             left_out = mixer.left_out.lock().unwrap().clone();
-            // Programs are captured one by one only where that is needed: for
-            // tracks of their own, or to leave some out.
             if matches!(layout, Layout::Mixed | Layout::Separate) && left_out.is_empty() {
                 apps.clear();
             } else {
@@ -675,7 +718,6 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
                         Err(_) => refused.push(pid),
                     }
                 }
-                // A lone program cannot hold another's sound; that saves asking Windows for the tree.
                 let pids: Vec<u32> = apps.iter().map(|app| app.pid).collect();
                 let covers = if pids.len() > 1 { Tree::now().covering(&pids) } else { vec![false; pids.len()] };
                 for (app, covers) in apps.iter_mut().zip(covers) {
@@ -702,9 +744,9 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
         if frames == 0 {
             continue;
         }
-        // Each input after its switch and gain; an input that is off is silence.
-        let mut heard = [vec![[0f32; 2]; frames], vec![[0f32; 2]; frames]];
         for (which, line) in lines.iter_mut().enumerate() {
+            heard[which].clear();
+            heard[which].resize(frames, [0f32; 2]);
             let on = mixer.enabled[which].load(Relaxed);
             let gain = f32::from_bits(mixer.gain[which].load(Relaxed));
             let mut peak = 0f32;
@@ -717,43 +759,47 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
             }
             mixer.level[which].store(peak.to_bits(), Relaxed);
         }
-        // The microphone's treatment, and the meter shows what comes out of it.
-        let voice = *mixer.voice.lock().unwrap();
-        let open = voice.key.is_none_or(|(key, mutes)| (unsafe { GetAsyncKeyState(key as i32) } < 0) != mutes);
-        treatment.run(&voice, open, &mut heard[MICROPHONE]);
-        let peak = heard[MICROPHONE].iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
-        mixer.level[MICROPHONE].store(peak.to_bits(), Relaxed);
-        // Each program's own sound, after the switch and gain of system sound.
+        if mixer.enabled[MICROPHONE].load(Relaxed) {
+            let voice = *mixer.voice.lock().unwrap();
+            let open = voice.key.is_none_or(|(key, mutes)| (unsafe { GetAsyncKeyState(key as i32) } < 0) != mutes);
+            treatment.run(&voice, open, &mut heard[MICROPHONE]);
+            let peak = heard[MICROPHONE].iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
+            mixer.level[MICROPHONE].store(peak.to_bits(), Relaxed);
+        } else {
+            mixer.level[MICROPHONE].store(0, Relaxed);
+        }
         let on = mixer.enabled[SYSTEM].load(Relaxed);
         let gain = f32::from_bits(mixer.gain[SYSTEM].load(Relaxed));
-        let mut own = Vec::with_capacity(apps.len());
+        own.resize_with(apps.len(), Vec::new);
+        own.truncate(apps.len());
         let mut slots = mixer.slots.lock().unwrap();
-        for app in &mut apps {
+        for (app, sound) in apps.iter_mut().zip(&mut own) {
+            sound.clear();
+            sound.reserve(frames);
             let mut loud = false;
-            let sound: Vec<[f32; 2]> = (0..frames as u64)
-                .map(|i| {
-                    let frame = app.line.at(sent + i);
-                    loud |= frame[0].abs().max(frame[1].abs()) > AUDIBLE;
-                    if on && !app.covers { [frame[0] * gain, frame[1] * gain] } else { [0.0; 2] }
-                })
-                .collect();
+            for i in 0..frames as u64 {
+                let frame = app.line.at(sent + i);
+                loud |= frame[0].abs().max(frame[1].abs()) > AUDIBLE;
+                sound.push(if on && !app.covers { [frame[0] * gain, frame[1] * gain] } else { [0.0; 2] });
+            }
             app.heard = route(&layout, &mut slots, &app.name, &left_out, loud && !app.covers);
-            own.push(sound);
         }
         drop(slots);
         let add = |into: &mut [[f32; 2]], sound: &[[f32; 2]]| into.iter_mut().zip(sound).for_each(|(into, frame)| *into = [into[0] + frame[0], into[1] + frame[1]]);
-        // What the PC plays holds a program that was left out. While one is
-        // playing, system sound is put together from the other programs instead.
         if apps.iter().any(|app| app.heard == Heard::LeftOut) {
-            let mut rest = vec![[0f32; 2]; frames];
+            rest.clear();
+            rest.resize(frames, [0f32; 2]);
             for (_, sound) in apps.iter().zip(&own).filter(|(app, _)| app.heard != Heard::LeftOut) {
                 add(&mut rest, sound);
             }
             let peak = rest.iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
             mixer.level[SYSTEM].store(peak.to_bits(), Relaxed);
-            heard[SYSTEM] = rest;
+            std::mem::swap(&mut heard[SYSTEM], &mut rest);
         }
-        let mut tracks = vec![vec![[0f32; 2]; frames]; layout.tracks()];
+        for track in &mut tracks {
+            track.clear();
+            track.resize(frames, [0f32; 2]);
+        }
         for (app, sound) in apps.iter().zip(&own) {
             if let Heard::Track(track) = app.heard {
                 add(&mut tracks[track], sound);
@@ -764,23 +810,17 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
         match &layout {
             Layout::Mixed => {}
             Layout::Separate => {
-                tracks[1] = heard[SYSTEM].clone();
-                tracks[2] = heard[MICROPHONE].clone();
+                tracks[1].copy_from_slice(&heard[SYSTEM]);
+                tracks[2].copy_from_slice(&heard[MICROPHONE]);
             }
             Layout::Apps(_) => {
-                // With no program captured on its own (none is playing, or this
-                // Windows cannot do it), "the others" is simply all system sound.
                 if apps.is_empty() {
-                    tracks[1] = heard[SYSTEM].clone();
+                    tracks[1].copy_from_slice(&heard[SYSTEM]);
                 }
-                tracks[2] = heard[MICROPHONE].clone();
+                tracks[2].copy_from_slice(&heard[MICROPHONE]);
             }
-            Layout::Programs(_) => tracks[1] = heard[MICROPHONE].clone(),
+            Layout::Programs(_) => tracks[1].copy_from_slice(&heard[MICROPHONE]),
         }
-        // A sound asked for at a hotkey goes into the mix, and where there is a
-        // track for system sound, into that too: it is where the sound would be
-        // had Kaleido played it out loud like any program. It has no track of
-        // its own, so a file's set of tracks stays what the layout says.
         player.follow(&sounds, started, sent);
         if player.is_playing() {
             player.mix(&mut tracks[0], sent);
@@ -789,20 +829,36 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, chunks: Sender<(i64, Vec<Vec<i16>>
             }
             player.done(sent + frames as u64);
         }
-        let tracks = tracks.iter().map(|track| pcm(track)).collect();
         let pts = offset + (sent as i64) * SECOND / RATE as i64;
         sent += frames as u64;
-        if chunks.send((pts, tracks)).is_err() {
-            return;
+        for (track, samples) in tracks.iter().enumerate() {
+            pcm_into(samples, &mut pcm_buf);
+            match aac.encode(track, pts, &pcm_buf, &packets) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(e) => {
+                    let _ = packets.send(Err(e));
+                    return;
+                }
+            }
         }
     }
 }
 
-/// A track as the encoder takes it: 16-bit stereo. Sound past full scale, as
-/// loud sources added together can make, is held at full scale: cast without
-/// the clamp it would wrap round to the other side, a loud crack.
+fn pcm_into(track: &[[f32; 2]], out: &mut Vec<i16>) {
+    out.clear();
+    out.reserve(track.len() * 2);
+    for &[l, r] in track {
+        out.push((l.clamp(-1.0, 1.0) * 32767.0) as i16);
+        out.push((r.clamp(-1.0, 1.0) * 32767.0) as i16);
+    }
+}
+
+#[cfg(test)]
 fn pcm(track: &[[f32; 2]]) -> Vec<i16> {
-    track.iter().flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect()
+    let mut out = Vec::new();
+    pcm_into(track, &mut out);
+    out
 }
 
 #[cfg(test)]

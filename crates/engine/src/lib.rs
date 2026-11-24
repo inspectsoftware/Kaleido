@@ -472,6 +472,7 @@ impl Engine {
             events: Mutex::new(Vec::new()),
             preview: Mutex::new(None),
             preview_asked: Mutex::new(Instant::now()),
+            preview_fps: std::sync::atomic::AtomicU32::new(30),
             sound: Mutex::new(None),
             extras: Mutex::new(Vec::new()),
             yield_encoders: Default::default(),
@@ -500,6 +501,13 @@ impl Engine {
     /// The newest preview picture. The engine only makes them while someone
     /// keeps asking, so a hidden window costs nothing.
     pub fn preview(&self) -> Option<Arc<Preview>> {
+        self.preview_at(30)
+    }
+
+    /// The newest preview picture, asking the engine for at most `max_fps`
+    /// preview frames per second (capped at 30).
+    pub fn preview_at(&self, max_fps: u32) -> Option<Arc<Preview>> {
+        self.shared.preview_fps.store(max_fps.clamp(1, 30), std::sync::atomic::Ordering::Relaxed);
         *self.shared.preview_asked.lock().unwrap() = Instant::now();
         self.shared.preview.lock().unwrap().clone()
     }

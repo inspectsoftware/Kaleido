@@ -5,13 +5,12 @@ use std::{
     collections::VecDeque,
     fs::File,
     io,
-    mem::ManuallyDrop,
     os::windows::fs::{FileExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
-        mpsc::{Sender, channel},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}},
+        mpsc::{RecvTimeoutError, Sender, channel},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -21,6 +20,9 @@ use std::{
 pub const SECOND: i64 = 10_000_000;
 /// A file of the on-disk buffer holds about this much time.
 const SEGMENT: i64 = 10 * SECOND;
+const WRITE_BUFFER: usize = 512 * 1024;
+const READ_BUFFER: usize = 512 * 1024;
+const FLUSH_DELAY: Duration = Duration::from_millis(25);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Track {
@@ -64,17 +66,10 @@ impl Stored {
         let data = match &self.data {
             Data::Memory(bytes) => bytes.clone(),
             Data::Disk { segment, offset, length } => {
-                // Another thread writes the file. Give it a moment to get this far.
-                let patience = Instant::now() + Duration::from_secs(5);
-                while segment.written.load(Relaxed) < offset + *length as u64 {
-                    if segment.failed.load(Relaxed) || Instant::now() > patience {
-                        return Err(io::ErrorKind::UnexpectedEof.into());
-                    }
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                let file = segment.wait_until(*offset + *length as u64)?;
                 let (mut bytes, mut read) = (vec![0u8; *length], 0);
                 while read < *length {
-                    match segment.file.seek_read(&mut bytes[read..], offset + read as u64)? {
+                    match file.seek_read(&mut bytes[read..], offset + read as u64)? {
                         0 => return Err(io::ErrorKind::UnexpectedEof.into()),
                         n => read += n,
                     }
@@ -93,51 +88,224 @@ impl Stored {
     }
 }
 
-/// One file of the on-disk buffer. It deletes itself when the last packet that
-/// points into it is gone.
+/// Buffered reader for sequentially loading packets from on-disk replay segments.
+#[derive(Default)]
+pub struct Reader {
+    cached: Option<CachedSegment>,
+}
+
+struct CachedSegment {
+    file: File,
+    segment: Arc<Segment>,
+    offset: u64,
+    data: Vec<u8>,
+}
+
+impl Reader {
+    pub fn load(&mut self, stored: &Stored) -> io::Result<Packet> {
+        let data = match &stored.data {
+            Data::Memory(bytes) => bytes.clone(),
+            Data::Disk { segment, offset, length } => {
+                let end = *offset + *length as u64;
+                let same_segment = self.cached.as_ref().is_some_and(|c| Arc::ptr_eq(&c.segment, segment));
+                if !same_segment {
+                    self.cached = None;
+                }
+                let hit = self.cached.as_ref().is_some_and(|c| *offset >= c.offset && end <= c.offset + c.data.len() as u64);
+                if !hit {
+                    let available = segment.wait_available(end)?;
+                    let file = match self.cached.take() {
+                        Some(c) => c.file,
+                        None => segment.clone_file()?,
+                    };
+                    let want = ((*length).max(READ_BUFFER) as u64).min(available.saturating_sub(*offset)) as usize;
+                    let mut buf = vec![0u8; want];
+                    let mut read = 0;
+                    while read < want {
+                        match file.seek_read(&mut buf[read..], *offset + read as u64)? {
+                            0 => break,
+                            n => read += n,
+                        }
+                    }
+                    if read < *length {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    buf.truncate(read);
+                    self.cached = Some(CachedSegment { file, segment: segment.clone(), offset: *offset, data: buf });
+                }
+                let cached = self.cached.as_ref().unwrap();
+                let rel = (*offset - cached.offset) as usize;
+                Arc::<[u8]>::from(&cached.data[rel..rel + *length])
+            }
+        };
+        Ok(Packet { track: stored.track, pts: stored.pts, duration: stored.duration, key: stored.key, data })
+    }
+}
+
 struct Segment {
-    file: ManuallyDrop<File>,
     path: PathBuf,
-    /// How many of its bytes have reached the file.
+    file: Mutex<Option<File>>,
     written: AtomicU64,
-    /// A write to it went wrong.
     failed: AtomicBool,
+    ready: Condvar,
+}
+
+impl Segment {
+    fn new(path: PathBuf) -> Self {
+        Self { path, file: Mutex::new(None), written: AtomicU64::new(0), failed: AtomicBool::new(false), ready: Condvar::new() }
+    }
+
+    fn wait_available(&self, need: u64) -> io::Result<u64> {
+        let have = self.written.load(Acquire);
+        if have >= need {
+            return Ok(have);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut guard = self.file.lock().unwrap();
+        loop {
+            let have = self.written.load(Acquire);
+            if have >= need {
+                return Ok(have);
+            }
+            if self.failed.load(Acquire) {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let (next, _) = self.ready.wait_timeout(guard, left).unwrap();
+            guard = next;
+        }
+    }
+
+    fn clone_file(&self) -> io::Result<File> {
+        self.file.lock().unwrap().as_ref().ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?.try_clone()
+    }
+
+    fn wait_until(&self, need: u64) -> io::Result<File> {
+        self.wait_available(need)?;
+        self.clone_file()
+    }
 }
 
 impl Drop for Segment {
     fn drop(&mut self) {
         // Windows will not delete a file that is still open.
-        unsafe { ManuallyDrop::drop(&mut self.file) };
+        if let Ok(mut guard) = self.file.lock() {
+            drop(guard.take());
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
-/// One write for the thread that owns the disk: these bytes, at this place in this file.
-type Job = (Arc<Segment>, u64, Arc<[u8]>);
+enum Job {
+    Write(Arc<Segment>, u64, Arc<[u8]>),
+    Flush,
+    Release(Vec<Arc<Segment>>),
+}
 
-/// Where the on-disk buffer is writing now.
 struct Spill {
     folder: PathBuf,
-    /// The open file, how much of it is spoken for, and the time of its first packet.
     current: Option<(Arc<Segment>, u64, i64)>,
     made: u64,
-    /// The writes go to a thread of their own, so a slow disk never holds up capture.
     jobs: Option<Sender<Job>>,
     writer: Option<JoinHandle<()>>,
 }
 
-/// The thread that writes the buffer's files, in order.
-fn write_files(jobs: std::sync::mpsc::Receiver<Job>) {
-    for (segment, offset, data) in jobs {
-        let mut done = 0;
-        while done < data.len() && !segment.failed.load(Relaxed) {
-            match segment.file.seek_write(&data[done..], offset + done as u64) {
-                Ok(wrote) if wrote > 0 => done += wrote,
-                _ => segment.failed.store(true, Relaxed),
+struct Pending {
+    file: Option<File>,
+    segment: Arc<Segment>,
+    start: u64,
+    bytes: Vec<u8>,
+}
+
+fn flush_pending(pending: &mut Option<Pending>) {
+    let Some(p) = pending.as_mut() else { return };
+    if p.bytes.is_empty() {
+        return;
+    }
+    if !p.segment.failed.load(Relaxed) {
+        if p.file.is_none() {
+            // Shared for reading only: nothing else may delete it under us.
+            match File::options().read(true).write(true).create_new(true).share_mode(1).open(&p.segment.path) {
+                Ok(file) => match file.try_clone() {
+                    Ok(shared) => {
+                        *p.segment.file.lock().unwrap() = Some(shared);
+                        p.file = Some(file);
+                    }
+                    Err(_) => {
+                        p.segment.failed.store(true, Release);
+                        let _guard = p.segment.file.lock().unwrap();
+                        p.segment.ready.notify_all();
+                    }
+                },
+                Err(_) => {
+                    p.segment.failed.store(true, Release);
+                    let _guard = p.segment.file.lock().unwrap();
+                    p.segment.ready.notify_all();
+                }
             }
         }
-        segment.written.store(offset + done as u64, Relaxed);
+        if let Some(file) = &p.file {
+            let mut done = 0;
+            while done < p.bytes.len() && !p.segment.failed.load(Relaxed) {
+                match file.seek_write(&p.bytes[done..], p.start + done as u64) {
+                    Ok(wrote) if wrote > 0 => done += wrote,
+                    _ => p.segment.failed.store(true, Release),
+                }
+            }
+            p.start += done as u64;
+            p.segment.written.store(p.start, Release);
+            let _guard = p.segment.file.lock().unwrap();
+            p.segment.ready.notify_all();
+        }
     }
+    p.bytes.clear();
+}
+
+fn write_files(jobs: std::sync::mpsc::Receiver<Job>) {
+    let mut pending: Option<Pending> = None;
+    loop {
+        let has_buffered = pending.as_ref().is_some_and(|p| !p.bytes.is_empty());
+        let job = if has_buffered {
+            match jobs.recv_timeout(FLUSH_DELAY) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => {
+                    flush_pending(&mut pending);
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match jobs.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
+        };
+        match job {
+            Job::Write(segment, offset, data) => {
+                let same = pending.as_ref().is_some_and(|p| Arc::ptr_eq(&p.segment, &segment) && p.start + p.bytes.len() as u64 == offset);
+                if !same {
+                    flush_pending(&mut pending);
+                    let reuse = pending.as_mut().filter(|p| Arc::ptr_eq(&p.segment, &segment));
+                    if let Some(p) = reuse {
+                        p.start = offset;
+                    } else {
+                        pending = Some(Pending { file: None, segment, start: offset, bytes: Vec::with_capacity(WRITE_BUFFER) });
+                    }
+                }
+                let p = pending.as_mut().unwrap();
+                p.bytes.extend_from_slice(&data);
+                if p.bytes.len() >= WRITE_BUFFER {
+                    flush_pending(&mut pending);
+                }
+            }
+            Job::Flush => flush_pending(&mut pending),
+            Job::Release(segments) => drop(segments),
+        }
+    }
+    flush_pending(&mut pending);
 }
 
 pub struct ReplayBuffer {
@@ -187,23 +355,22 @@ impl ReplayBuffer {
         let data = match &mut self.spill {
             None => Data::Memory(packet.data),
             Some(spill) => {
-                if spill.current.as_ref().is_some_and(|(segment, ..)| segment.failed.load(Relaxed)) {
+                if spill.current.as_ref().is_some_and(|(segment, ..)| segment.failed.load(Acquire)) {
                     return Err(io::Error::other("a temporary file could not be written"));
                 }
-                // A new file starts on a keyframe, so a file can be dropped whole.
                 if key && spill.current.as_ref().is_none_or(|(_, _, first)| packet.pts - first >= SEGMENT) {
                     spill.made += 1;
                     let path = spill.folder.join(format!("{:06}.replay", spill.made));
-                    // Shared for reading only: nothing else may delete it under us.
-                    let file = File::options().read(true).write(true).create_new(true).share_mode(1).open(&path)?;
-                    let segment = Segment { file: ManuallyDrop::new(file), path, written: AtomicU64::new(0), failed: AtomicBool::new(false) };
-                    spill.current = Some((Arc::new(segment), 0, packet.pts));
+                    let segment = Arc::new(Segment::new(path));
+                    if let (Some((old, ..)), Some(jobs)) = (spill.current.replace((segment, 0, packet.pts)), &spill.jobs) {
+                        let _ = jobs.send(Job::Release(vec![old]));
+                    }
                 }
                 let (segment, written, _) = spill.current.as_mut().expect("the first packet is a keyframe, which opens a file");
                 let offset = *written;
                 *written += packet.data.len() as u64;
                 if let Some(jobs) = &spill.jobs {
-                    let _ = jobs.send((segment.clone(), offset, packet.data.clone()));
+                    let _ = jobs.send(Job::Write(segment.clone(), offset, packet.data.clone()));
                 }
                 Data::Disk { segment: segment.clone(), offset, length: packet.data.len() }
             }
@@ -227,6 +394,9 @@ impl ReplayBuffer {
     /// before it, or from the oldest one kept if `cut` is further back. Audio
     /// from before that keyframe is left out.
     pub fn since(&self, cut: i64) -> Vec<Stored> {
+        if let Some(jobs) = self.spill.as_ref().and_then(|spill| spill.jobs.as_ref()) {
+            let _ = jobs.send(Job::Flush);
+        }
         let keys = self.packets.iter().enumerate().filter(|(_, p)| p.track == Track::Video && p.key);
         let (start, from) = keys.take_while(|(i, p)| *i == 0 || p.pts <= cut).last().map_or((0, 0), |(i, p)| (i, p.pts));
         self.packets.iter().skip(start).filter(|p| p.track == Track::Video || p.pts >= from).cloned().collect()
@@ -247,17 +417,26 @@ impl ReplayBuffer {
         self.packets.iter().rev().find(|p| p.track == Track::Video).map(|p| p.pts + p.duration)
     }
 
-    /// Drops whole groups of pictures from the front while what is left still
-    /// covers `keep`, or while the buffer is over its budget.
     fn evict(&mut self) {
+        let mut release: Vec<Arc<Segment>> = Vec::new();
         while let Some(end) = self.end() {
             let next_key = self.packets.iter().enumerate().skip(1).find(|(_, p)| p.track == Track::Video && p.key);
-            let Some((index, key_pts)) = next_key.map(|(i, p)| (i, p.pts)) else { return };
+            let Some((index, key_pts)) = next_key.map(|(i, p)| (i, p.pts)) else { break };
             if end - key_pts < self.keep && self.bytes <= self.budget {
-                return;
+                break;
             }
             for packet in self.packets.drain(..index) {
                 self.bytes -= packet.len();
+                if let Data::Disk { segment, .. } = packet.data {
+                    if release.last().is_none_or(|last| !Arc::ptr_eq(last, &segment)) {
+                        release.push(segment);
+                    }
+                }
+            }
+        }
+        if !release.is_empty() {
+            if let Some(jobs) = self.spill.as_ref().and_then(|spill| spill.jobs.as_ref()) {
+                let _ = jobs.send(Job::Release(release));
             }
         }
     }
@@ -393,14 +572,18 @@ mod tests {
         // 25 s kept in 10 s files: three or four files, not the six that were written.
         // The writing thread lets go of a dropped file once it has caught up.
         let patience = Instant::now() + Duration::from_secs(2);
-        while files() > 4 && Instant::now() < patience {
+        while !(3..=4).contains(&files()) && Instant::now() < patience {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!((3..=4).contains(&files()), "{} files on disk", files());
         let clip = buffer.last(Duration::from_secs(5));
         assert_eq!(clip[0].pts, 55 * SECOND);
-        // Frame 550 was filled with the byte 550 % 256.
         assert_eq!(clip[0].load().unwrap().data.as_ref(), &[(550 % 256) as u8; 100][..]);
+        let mut reader = Reader::default();
+        for (idx, stored) in clip.iter().enumerate() {
+            assert_eq!(reader.load(stored).unwrap().data.as_ref(), stored.load().unwrap().data.as_ref(), "packet {idx}");
+        }
+        drop(reader);
 
         // A clip that is still being written keeps its files after the buffer is gone.
         drop(buffer);

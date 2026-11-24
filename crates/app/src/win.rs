@@ -7,7 +7,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{FILETIME, SIZE, SYSTEMTIME},
+        Foundation::{FILETIME, HWND, LPARAM, RECT, SIZE, SYSTEMTIME},
         Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
@@ -15,6 +15,7 @@ use windows::{
             Diagnostics::Debug::MessageBeep,
             Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
+            Threading::GetCurrentThreadId,
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
         UI::{
@@ -22,11 +23,53 @@ use windows::{
                 FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Downloads, FOLDERID_Videos, FOS_ALLOWMULTISELECT, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
                 SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW,
             },
-            WindowsAndMessaging::{MB_OK, SW_SHOWNORMAL},
+            WindowsAndMessaging::{EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, WS_EX_TOOLWINDOW},
         },
     },
-    core::{HSTRING, PCWSTR, PWSTR, w},
+    core::{BOOL, HSTRING, PCWSTR, PWSTR, w},
 };
+
+/// Whether the calling UI thread's main window is completely covered by another
+/// program's foreground window (such as a fullscreen or borderless game).
+pub fn window_occluded() -> bool {
+    unsafe extern "system" fn find_main(window: HWND, out: LPARAM) -> BOOL {
+        unsafe {
+            let tool = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+            if !tool && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
+                *(out.0 as *mut HWND) = window;
+                return false.into();
+            }
+            true.into()
+        }
+    }
+    unsafe {
+        let mut ours = HWND::default();
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(find_main), LPARAM(&mut ours as *mut HWND as isize));
+        if ours.is_invalid() {
+            return false;
+        }
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() || fg == ours {
+            return false;
+        }
+        let mut fg_pid = 0;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == 0 || fg_pid == std::process::id() {
+            return false;
+        }
+        let (mut our_rect, mut fg_rect) = (RECT::default(), RECT::default());
+        if GetWindowRect(ours, &mut our_rect).is_err() || GetWindowRect(fg, &mut fg_rect).is_err() {
+            return false;
+        }
+        rect_covered_by([our_rect.left, our_rect.top, our_rect.right, our_rect.bottom], [fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom])
+    }
+}
+
+fn rect_covered_by(ours: [i32; 4], fg: [i32; 4]) -> bool {
+    // Windows 10/11 normal and maximized windows extend ~7-8 px past their visible edges for DWM borders.
+    const BORDER: i32 = 8;
+    ours[2] > ours[0] && ours[3] > ours[1] && fg[0] <= ours[0] + BORDER && fg[1] <= ours[1] + BORDER && fg[2] >= ours[2] - BORDER && fg[3] >= ours[3] - BORDER
+}
 
 /// Takes a string Windows allocated, and frees it.
 unsafe fn owned(text: PWSTR) -> Option<String> {
@@ -327,6 +370,14 @@ pub fn local(time: SystemTime) -> (u16, u16, u16, u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rect_covered_by_detects_fullscreen_and_border_tolerance() {
+        assert!(rect_covered_by([100, 100, 1500, 900], [0, 0, 1920, 1080]));
+        assert!(rect_covered_by([-8, -8, 1928, 1088], [0, 0, 1920, 1080]));
+        assert!(!rect_covered_by([1920, 0, 3840, 1080], [0, 0, 1920, 1080]));
+        assert!(!rect_covered_by([0, 0, 1920, 1080], [100, 100, 1800, 900]));
+    }
 
     #[test]
     fn windows_is_told_how_to_restart_kaleido() {

@@ -2,20 +2,24 @@
 //! Capture). Frames stay on the GPU: `Capture::frame` is a texture holding the
 //! newest image with the cursor drawn on it.
 use std::{
-    sync::atomic::{AtomicU8, Ordering::Relaxed},
+    sync::{Arc, Mutex, atomic::{AtomicU8, Ordering::Relaxed}},
     time::{Duration, Instant},
 };
 use windows::{
+    Foundation::TypedEventHandler,
     Graphics::{
         Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession},
         DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat},
     },
     Win32::{
-        Foundation::{COLORREF, E_ACCESSDENIED, E_HANDLE, HMODULE, HWND, POINT, RECT},
+        Foundation::{COLORREF, CloseHandle, E_ACCESSDENIED, E_HANDLE, HANDLE, HMODULE, HWND, POINT, RECT},
         UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
-        System::WinRT::{
-            Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
-            Graphics::Capture::IGraphicsCaptureItemInterop,
+        System::{
+            Threading::{CreateEventW, SetEvent, WaitForSingleObject},
+            WinRT::{
+                Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
+                Graphics::Capture::IGraphicsCaptureItemInterop,
+            },
         },
         Graphics::{
             Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1},
@@ -106,20 +110,37 @@ pub fn lose_desktop(for_good: bool) {
     LOSE.store(if for_good { 2 } else { 1 }, Relaxed);
 }
 
-/// One window's pictures, or a whole display's, from Windows Graphics Capture.
+struct EventHandle(HANDLE);
+unsafe impl Send for EventHandle {}
+unsafe impl Sync for EventHandle {}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 struct WindowFeed {
-    /// The window captured; `None` for a display.
     handle: Option<HWND>,
-    /// The display captured instead of a window.
     monitor: Option<HMONITOR>,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
-    /// Whether Windows is drawing the pointer into the pictures.
+    arrived: Option<(Arc<EventHandle>, i64)>,
     cursor: bool,
-    /// A size the window has changed to, and since when it has had it.
     resized: Option<((i32, i32), Instant)>,
-    /// Windows draws its yellow border round the window: this Windows cannot turn it off.
     border: bool,
+}
+
+impl Drop for WindowFeed {
+    fn drop(&mut self) {
+        if let Some((_, token)) = self.arrived.take() {
+            let _ = self.pool.RemoveFrameArrived(token);
+        }
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
 }
 
 /// A Direct3D device on one graphics card, set up for video work from several threads.
@@ -165,6 +186,9 @@ pub struct Capture {
     clean: ID3D11Texture2D,
     /// `clean` plus the cursor: what gets encoded, previewed and saved.
     pub frame: ID3D11Texture2D,
+    clean_synced: bool,
+    frame_dirty: bool,
+    last_cursor: Option<(bool, isize, i32, i32, Option<bool>)>,
     cursor: (HCURSOR, POINT),
     /// The newest mouse click: when, and whether it was the right button.
     clicked: Option<(Instant, bool)>,
@@ -215,12 +239,13 @@ impl Capture {
             let (width, height) = (desc.ModeDesc.Width, desc.ModeDesc.Height);
             let area = output.GetDesc()?.DesktopCoordinates;
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
-            // GDI-compatible so the cursor can be drawn on it with DrawIconEx.
-            let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32)?;
             let pointer = crate::pointer::Pointer::new(&device).ok();
+            // GDI-compatible disables GPU texture compression (DCC), so only request it for the GDI cursor fallback.
+            let frame_misc = if pointer.is_some() { 0 } else { D3D11_RESOURCE_MISC_GDI_COMPATIBLE.0 as u32 };
+            let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, frame_misc)?;
             let mut target = None;
             let _ = device.CreateRenderTargetView(&frame, None, Some(&mut target));
-            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -282,6 +307,15 @@ impl Capture {
             let (width, height) = (size.Width.max(2) as u32, size.Height.max(2) as u32);
             let shared: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>()?)?.cast()?;
             let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&shared, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size)?;
+            let arrived = CreateEventW(None, false, false, None).ok().and_then(|raw| {
+                let event = Arc::new(EventHandle(raw));
+                let signal = event.clone();
+                let handler = TypedEventHandler::new(move |_: windows::core::Ref<Direct3D11CaptureFramePool>, _| {
+                    let _ = SetEvent(signal.0);
+                    Ok(())
+                });
+                pool.FrameArrived(&handler).ok().map(|token| (event, token))
+            });
             let session = pool.CreateCaptureSession(&item)?;
             let border = session.SetIsBorderRequired(false).is_err();
             session.StartCapture()?;
@@ -291,8 +325,8 @@ impl Capture {
             }
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
-            let feed = WindowFeed { handle, monitor, pool, session, cursor: true, resized: None, border };
-            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let feed = WindowFeed { handle, monitor, pool, session, arrived, cursor: true, resized: None, border };
+            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
                 capture.poll(Duration::from_millis(100))?;
@@ -323,13 +357,14 @@ impl Capture {
                 while let Ok(picture) = feed.pool.TryGetNextFrame() {
                     newest = Some(picture);
                 }
+                let took = newest.is_some();
                 if let Some(picture) = newest {
                     let texture: ID3D11Texture2D = picture.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-                    self.context.CopyResource(&self.clean, &texture);
+                    self.context.CopyResource(&self.frame, &texture);
+                    self.clean_synced = false;
+                    self.frame_dirty = false;
+                    self.last_cursor = None;
                     self.seen = true;
-                    // While the window is being dragged to a new size its pictures
-                    // are cut or padded to the old one. Once it has kept a size for a
-                    // second, everything is built again for that size.
                     let size = picture.ContentSize()?;
                     let now = (size.Width, size.Height);
                     if now == (self.width as i32, self.height as i32) {
@@ -337,18 +372,27 @@ impl Capture {
                     } else if feed.resized.is_none_or(|(to, _)| to != now) {
                         feed.resized = Some((now, Instant::now()));
                     }
-                    return Ok(());
                 }
                 if feed.resized.is_some_and(|(_, since)| since.elapsed() > Duration::from_secs(1)) {
                     return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
                 }
+                if took {
+                    return Ok(());
+                }
                 if feed.handle.is_some_and(|window| !IsWindow(Some(window)).as_bool()) {
                     return Err(E_HANDLE.into());
                 }
-                if Instant::now() >= until {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
                     return Ok(());
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                match &feed.arrived {
+                    Some((event, _)) => {
+                        let ms = left.min(Duration::from_millis(50)).as_millis().max(1) as u32;
+                        let _ = WaitForSingleObject(event.0, ms);
+                    }
+                    None => std::thread::sleep(left.min(Duration::from_millis(1))),
+                }
             }
         }
     }
@@ -421,7 +465,10 @@ impl Capture {
                     // A frame with no present time carries no picture: it only moved
                     // the pointer, or it is the empty first frame of a new duplication.
                     if let (true, Some(resource)) = (info.LastPresentTime != 0, resource) {
-                        self.context.CopyResource(&self.clean, &resource.cast::<ID3D11Texture2D>()?);
+                        self.context.CopyResource(&self.frame, &resource.cast::<ID3D11Texture2D>()?);
+                        self.clean_synced = false;
+                        self.frame_dirty = false;
+                        self.last_cursor = None;
                         self.seen = true;
                         self.masked.0 = info.ProtectedContentMaskedOut.as_bool();
                     }
@@ -443,18 +490,32 @@ impl Capture {
         }
     }
 
+    /// Saves the untouched image before another layer draws onto `frame`.
+    pub fn before_overlay(&mut self) {
+        if !self.frame_dirty && !self.clean_synced {
+            unsafe { self.context.CopyResource(&self.clean, &self.frame) };
+            self.clean_synced = true;
+        }
+        self.frame_dirty = true;
+        self.last_cursor = None;
+    }
+
     /// Builds `frame` from the newest desktop image, with the pointer on it.
     ///
     /// With `clicks`, a ring is drawn round the pointer while a mouse button is
     /// down and for a moment after: yellow for the left button, red for the right.
     pub fn compose(&mut self, cursor: bool, clicks: bool) {
         unsafe {
-            self.context.CopyResource(&self.frame, &self.clean);
             // For a window, Windows draws the pointer into the picture itself.
             if let Some(feed) = &mut self.window {
                 if feed.cursor != cursor {
                     feed.cursor = cursor;
                     let _ = feed.session.SetIsCursorCaptureEnabled(cursor);
+                }
+                if self.frame_dirty {
+                    self.context.CopyResource(&self.frame, &self.clean);
+                    self.frame_dirty = false;
+                    self.last_cursor = None;
                 }
                 return;
             }
@@ -462,11 +523,30 @@ impl Capture {
             if clicks && (left || right) {
                 self.clicked = Some((Instant::now(), right && !left));
             }
-            // A click shorter than a frame is still shown: the ring stays a moment.
             let ring = self.clicked.filter(|(at, _)| clicks && at.elapsed() < Duration::from_millis(180));
             let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
-            if GetCursorInfo(&mut info).is_err() || (ring.is_none() && (!cursor || info.flags.0 & CURSOR_SHOWING.0 == 0)) {
+            let got = GetCursorInfo(&mut info).is_ok();
+            let shown = got && cursor && info.flags.0 & CURSOR_SHOWING.0 != 0;
+            let at = POINT { x: info.ptScreenPos.x - self.origin.x, y: info.ptScreenPos.y - self.origin.y };
+            let in_bounds = got && at.x >= -300 && at.y >= -300 && at.x < self.width as i32 + 300 && at.y < self.height as i32 + 300;
+            let will_draw = in_bounds && (ring.is_some() || shown);
+            if !will_draw {
+                if self.frame_dirty {
+                    self.context.CopyResource(&self.frame, &self.clean);
+                    self.frame_dirty = false;
+                    self.last_cursor = None;
+                }
                 return;
+            }
+            let key = (shown, info.hCursor.0 as isize, at.x, at.y, ring.map(|(_, right)| right));
+            if self.frame_dirty && self.last_cursor == Some(key) {
+                return;
+            }
+            if self.frame_dirty {
+                self.context.CopyResource(&self.frame, &self.clean);
+            } else if !self.clean_synced {
+                self.context.CopyResource(&self.clean, &self.frame);
+                self.clean_synced = true;
             }
             if info.hCursor != self.cursor.0 {
                 let mut shape = ICONINFO::default();
@@ -476,22 +556,16 @@ impl Capture {
                     let _ = DeleteObject(shape.hbmColor.into());
                 }
             }
-            let shown = cursor && info.flags.0 & CURSOR_SHOWING.0 != 0;
-            let at = POINT { x: info.ptScreenPos.x - self.origin.x, y: info.ptScreenPos.y - self.origin.y };
-            // Nowhere near this display: nothing of it would show.
-            if at.x < -300 || at.y < -300 || at.x >= self.width as i32 + 300 || at.y >= self.height as i32 + 300 {
-                return;
-            }
+            self.frame_dirty = true;
+            self.last_cursor = Some(key);
             if let (Some(pointer), Some(target)) = (&mut self.pointer, &self.target) {
                 pointer.draw(&self.device, &self.context, target, shown.then_some(info.hCursor), at, ring.map(|(_, right)| right));
                 return;
             }
-            // The slow way, through GDI: a round trip to the GPU for every frame.
             let (x, y) = (at.x - self.cursor.1.x, at.y - self.cursor.1.y);
             let Ok(surface) = self.frame.cast::<IDXGISurface1>() else { return };
             if let Ok(dc) = surface.GetDC(false) {
                 if let Some((_, right)) = ring {
-                    // Colours are blue, green, red here: 0x00BBGGRR.
                     let pen = CreatePen(PS_SOLID, 4, COLORREF(if right { 0x000C_3AED } else { 0x0000_DCFF }));
                     let (old_pen, old_brush) = (SelectObject(dc, pen.into()), SelectObject(dc, GetStockObject(NULL_BRUSH)));
                     let (cx, cy) = (info.ptScreenPos.x - self.origin.x, info.ptScreenPos.y - self.origin.y);
@@ -500,7 +574,7 @@ impl Capture {
                     SelectObject(dc, old_brush);
                     let _ = DeleteObject(pen.into());
                 }
-                if cursor && info.flags.0 & CURSOR_SHOWING.0 != 0 {
+                if shown {
                     let _ = DrawIconEx(dc, x, y, HICON(info.hCursor.0), 0, 0, 0, None, DI_NORMAL);
                 }
                 let _ = surface.ReleaseDC(None);
@@ -564,9 +638,12 @@ fn mapped(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, flags: u32) 
         let (w, h) = (desc.Width as usize, desc.Height as usize);
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
-            let row = std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4);
-            for (out, bgra) in rgba[y * w * 4..][..w * 4].chunks_exact_mut(4).zip(row.chunks_exact(4)) {
-                out.copy_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
+            let src = std::slice::from_raw_parts((map.pData as *const u8).add(y * map.RowPitch as usize), w * 4);
+            let dst = &mut rgba[y * w * 4..][..w * 4];
+            for (out, bgra) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                let px = u32::from_le_bytes([bgra[0], bgra[1], bgra[2], bgra[3]]);
+                let swizzled = (px & 0x0000_FF00) | ((px & 0x00FF_0000) >> 16) | ((px & 0x0000_00FF) << 16) | 0xFF00_0000;
+                out.copy_from_slice(&swizzled.to_le_bytes());
             }
         }
         context.Unmap(staging, 0);
@@ -574,16 +651,36 @@ fn mapped(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, flags: u32) 
     }
 }
 
+struct Staging(ID3D11Texture2D);
+unsafe impl Send for Staging {}
+
+#[derive(Clone, Default)]
+pub struct GrabPool {
+    textures: Arc<Mutex<Vec<Staging>>>,
+}
+
 /// A copy of a texture on its way from the GPU to memory, to be collected on
 /// another thread: waiting for the GPU on the capture thread costs frames (a
 /// screenshot at 240 fps cost five of them).
 pub struct Grab {
     context: ID3D11DeviceContext,
-    staging: ID3D11Texture2D,
+    staging: Option<ID3D11Texture2D>,
+    pool: Option<GrabPool>,
 }
 
 // The device is set up for use from several threads (`device_on`).
 unsafe impl Send for Grab {}
+
+impl Drop for Grab {
+    fn drop(&mut self) {
+        if let (Some(pool), Some(staging)) = (self.pool.take(), self.staging.take()) {
+            let mut list = pool.textures.lock().unwrap();
+            if list.len() < 4 {
+                list.push(Staging(staging));
+            }
+        }
+    }
+}
 
 impl Grab {
     /// Asks the GPU for a copy of `source` as it is now. Does not wait.
@@ -593,16 +690,30 @@ impl Grab {
             context.CopyResource(&staging, source);
             context.Flush();
         }
-        Ok(Self { context: context.clone(), staging })
+        Ok(Self { context: context.clone(), staging: Some(staging), pool: None })
+    }
+
+    /// As `of`, reusing a staging texture from `pool` when one is free.
+    pub fn of_pooled(pool: &GrabPool, device: &ID3D11Device, context: &ID3D11DeviceContext, source: &ID3D11Texture2D) -> Result<Self> {
+        let staging = match pool.textures.lock().unwrap().pop() {
+            Some(Staging(tex)) => tex,
+            None => staging_like(device, source)?,
+        };
+        unsafe {
+            context.CopyResource(&staging, source);
+            context.Flush();
+        }
+        Ok(Self { context: context.clone(), staging: Some(staging), pool: Some(pool.clone()) })
     }
 
     /// Waits for the copy and returns it as tightly packed RGBA rows. It asks
     /// again every millisecond instead of blocking inside the GPU's lock, which
     /// the capture thread needs meanwhile.
     pub fn wait(self) -> Result<(u32, u32, Vec<u8>)> {
+        let staging = self.staging.as_ref().unwrap();
         let patience = Instant::now() + Duration::from_secs(2);
         loop {
-            match mapped(&self.context, &self.staging, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+            match mapped(&self.context, staging, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
                 Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING && Instant::now() < patience => std::thread::sleep(Duration::from_millis(1)),
                 done => return done,
             }

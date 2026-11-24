@@ -184,6 +184,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // listed programs, as the engine's own feed starts again then.
         let current = std::cell::RefCell::new(StagePick::Front);
         let mut placed = crate::stage_place::Placed::default();
+        let mut mark_looked = Instant::now() - Duration::from_secs(1);
         let mut picks_before = false;
         // What hotkeys and clicks picked, to carry out once their messages are handled.
         let chosen = std::cell::RefCell::new(Vec::<Picked>::new());
@@ -243,25 +244,32 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 }
                 registered = wanted;
             }
-            // The mark on screen follows the engine: the time is the recording's own.
             if let Some(mark) = &mut mark {
-                let state = engine.snapshot();
-                let live = state.streaming.filter(|_| state.stream_live);
-                let words = match (shared.mark.load(Relaxed), state.recording, live, state.replay) {
-                    (1 | 2, Some(time), ..) => Some((format!("{} {}:{:02}", if state.paused { "PAUSED" } else { "REC" }, time.as_secs() / 60, time.as_secs() % 60), !state.paused)),
-                    (1 | 2, None, Some(time), _) => Some((format!("LIVE {}:{:02}", time.as_secs() / 60, time.as_secs() % 60), true)),
-                    (2, None, None, Some(_)) => Some(("REPLAY".to_owned(), false)),
-                    _ => None,
-                };
-                mark.set(words.as_ref().map(|(text, red)| (text.as_str(), *red)), shared.mark_corner.load(Relaxed));
+                let setting = shared.mark.load(Relaxed);
+                if setting == 0 {
+                    mark.set(None, 0);
+                } else if mark_looked.elapsed() >= Duration::from_millis(200) {
+                    mark_looked = Instant::now();
+                    let state = engine.snapshot();
+                    let live = state.streaming.filter(|_| state.stream_live);
+                    let words = match (setting, state.recording, live, state.replay) {
+                        (1 | 2, Some(time), ..) => Some((format!("{} {}:{:02}", if state.paused { "PAUSED" } else { "REC" }, time.as_secs() / 60, time.as_secs() % 60), !state.paused)),
+                        (1 | 2, None, Some(time), _) => Some((format!("LIVE {}:{:02}", time.as_secs() / 60, time.as_secs() % 60), true)),
+                        (2, None, None, Some(_)) => Some(("REPLAY".to_owned(), false)),
+                        _ => None,
+                    };
+                    mark.set(words.as_ref().map(|(text, red)| (text.as_str(), *red)), shared.mark_corner.load(Relaxed));
+                }
             }
-            // Once a second: should a recording start or stop by itself?
             if looked.elapsed() >= Duration::from_secs(1) {
                 looked = Instant::now();
-                let (mode, listed) = (shared.auto.load(Relaxed), shared.auto_list.lock().unwrap().clone());
-                let front = kaleido_engine::foreground();
-                if let Some(on) = auto.step(mode, &listed, front.as_ref(), engine.snapshot().recording.is_some(), kaleido_engine::running) {
-                    engine.send(Command::Record(on));
+                let mode = shared.auto.load(Relaxed);
+                if mode != 0 || auto.active() {
+                    let listed = shared.auto_list.lock().unwrap().clone();
+                    let front = kaleido_engine::foreground();
+                    if let Some(on) = auto.step(mode, &listed, front.as_ref(), engine.snapshot().recording.is_some(), kaleido_engine::running) {
+                        engine.send(Command::Record(on));
+                    }
                 }
             }
             let mut message = MSG::default();

@@ -331,6 +331,11 @@ impl Drawer {
         self.target = None;
     }
 
+    /// Whether an alert picture is on show right now.
+    pub fn active(board: &Board) -> bool {
+        board.lock().unwrap().as_ref().is_some_and(|showing| showing.since.elapsed().as_secs_f32() <= showing.alert.seconds)
+    }
+
     /// Draws the picture on show, if there is one and its time is not up, onto
     /// `frame`, which is `size` large.
     pub fn draw(&mut self, context: &ID3D11DeviceContext, frame: &ID3D11Texture2D, size: (u32, u32), board: &Board) {

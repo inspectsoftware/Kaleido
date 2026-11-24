@@ -15,7 +15,7 @@ use windows::{
         Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
         System::{
             Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
-            Threading::{ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread, OpenProcess, SetPriorityClass, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_HIGHEST},
+            Threading::{GetCurrentThread, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority, THREAD_PRIORITY_HIGHEST},
         },
         UI::WindowsAndMessaging::{
             EnumWindows, GW_OWNER, GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_TOOLWINDOW,
@@ -29,7 +29,6 @@ use windows::{
 /// core must not make them late. They do little, so nothing else is held up.
 pub fn ahead_of_others() {
     unsafe {
-        let _ = SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
 }
@@ -199,6 +198,10 @@ pub struct OpenWindow {
 /// and the switcher lists every window each time it opens.
 static NAMES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, String>>> = std::sync::Mutex::new(None);
 
+fn cached_name(path: &Path, stem: &str) -> String {
+    NAMES.lock().unwrap().get_or_insert_default().entry(path.to_path_buf()).or_insert_with(|| product_name(path).unwrap_or_else(|| stem.to_owned())).clone()
+}
+
 /// The windows that can be shown, the one nearest the front first: on screen,
 /// not minimised, not Kaleido's own. Front to back is also most recently
 /// used first, as Alt + Tab lists them.
@@ -210,7 +213,7 @@ pub fn open_windows() -> Vec<OpenWindow> {
             unsafe { GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid)) };
             let path = program_path(pid)?;
             let stem = path.file_stem()?.to_string_lossy().into_owned();
-            let name = NAMES.lock().unwrap().get_or_insert_default().entry(path.clone()).or_insert_with(|| product_name(&path).unwrap_or(stem.clone())).clone();
+            let name = cached_name(&path, &stem);
             Some(OpenWindow { handle, title, program: stem.to_lowercase(), name, path: Some(path) })
         })
         .collect()
@@ -249,7 +252,7 @@ pub(crate) fn foreground_area() -> Option<(Foreground, RECT)> {
         let _ = GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut display);
         let whole = display.rcMonitor;
         let fullscreen = whole.right > whole.left && area.left <= whole.left && area.top <= whole.top && area.right >= whole.right && area.bottom >= whole.bottom;
-        let name = product_name(&path).unwrap_or(stem.clone());
+        let name = cached_name(&path, &stem);
         Some((Foreground { name: file_name(&name), program: stem.to_lowercase(), pid, fullscreen }, area))
     }
 }

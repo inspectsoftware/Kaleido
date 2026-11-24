@@ -311,6 +311,7 @@ pub fn take(worker: &mut SuiteWorker, s: &mut State, ctx: &Context) {
                 s.suite.preview_undecodable = undecodable;
                 let image = ColorImage::from_rgba_unmultiplied([picture.0, picture.1], &picture.2);
                 match &mut s.suite.preview {
+                    Some(tex) if tex.size() == image.size => tex.set_partial([0, 0], image, TextureOptions::LINEAR),
                     Some(tex) => tex.set(image, TextureOptions::LINEAR),
                     None => s.suite.preview = Some(ctx.load_texture("suite-preview", image, TextureOptions::LINEAR)),
                 }

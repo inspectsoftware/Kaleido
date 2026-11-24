@@ -133,9 +133,7 @@ impl Fmp4 {
             Track::Video if self.codec == Codec::Av1 => (0, crate::encode::obus(&packet.data).filter(|(kind, _)| *kind != 2).flat_map(|(_, obu)| obu.iter().copied()).collect()),
             Track::Video => {
                 // In MP4 each unit carries its length instead of a start code.
-                let lengths: Vec<u8> = units(&packet.data).flat_map(|unit| (unit.len() as u32).to_be_bytes().into_iter().chain(unit.iter().copied())).collect();
-                // An encoder that already writes lengths has no start codes to find.
-                (0, if lengths.is_empty() { packet.data.to_vec() } else { lengths })
+                (0, annex_b_to_avcc(&packet.data).unwrap_or_else(|| packet.data.to_vec()))
             }
             Track::Audio(track) => (track as usize + 1, packet.data.to_vec()),
         };
@@ -151,7 +149,7 @@ impl Fmp4 {
             return Ok(());
         }
         self.pieces += 1;
-        let mut moof = Vec::new();
+        let mut moof = Vec::with_capacity(4096);
         // Where in `moof` each track's "my data starts at" number must go.
         let mut offsets = Vec::new();
         boxed(&mut moof, b"moof", |b| {
@@ -189,6 +187,7 @@ impl Fmp4 {
         }
         // One write for the whole piece: either all of it reaches the file or none.
         let mut piece = moof;
+        piece.reserve(8 + payload);
         piece.extend_from_slice(&(payload as u32 + 8).to_be_bytes());
         piece.extend_from_slice(b"mdat");
         for samples in &mut self.waiting {
@@ -447,6 +446,37 @@ fn av1_summary(sequence_header: &[u8]) -> [u8; 4] {
     [0x81, (profile << 5 | level) as u8, (tier << 7) as u8 | 0x0C, 0]
 }
 
+fn annex_b_to_avcc(stream: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut unit_start: Option<usize> = None;
+    let len = stream.len();
+    while i + 2 < len {
+        if stream[i] == 0 && stream[i + 1] == 0 && stream[i + 2] == 1 {
+            if let Some(start) = unit_start {
+                let end = if i > 0 && stream[i - 1] == 0 { i - 1 } else { i };
+                if end > start {
+                    out.extend_from_slice(&((end - start) as u32).to_be_bytes());
+                    out.extend_from_slice(&stream[start..end]);
+                }
+            } else {
+                out.reserve(len + 32);
+            }
+            unit_start = Some(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    if let Some(start) = unit_start {
+        if len > start {
+            out.extend_from_slice(&((len - start) as u32).to_be_bytes());
+            out.extend_from_slice(&stream[start..len]);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// The units of an Annex B stream, without their start codes.
 pub(crate) fn units(stream: &[u8]) -> impl Iterator<Item = &[u8]> {
     let starts: Vec<usize> = stream.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
@@ -558,6 +588,8 @@ mod tests {
     fn units_are_found_behind_both_kinds_of_start_code() {
         let stream = [0, 0, 0, 1, 9, 0xF0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x65];
         assert_eq!(units(&stream).collect::<Vec<_>>(), [&[9, 0xF0][..], &[0x67, 1, 2], &[0x65]]);
+        assert_eq!(annex_b_to_avcc(&stream).unwrap(), [0, 0, 0, 2, 9, 0xF0, 0, 0, 0, 3, 0x67, 1, 2, 0, 0, 0, 1, 0x65]);
+        assert_eq!(annex_b_to_avcc(&[0, 0, 0, 2, 0x65, 1]), None);
         assert_eq!(unescaped(&[1, 0, 0, 3, 0, 0, 3, 1]), [1, 0, 0, 0, 0, 1]);
     }
 }

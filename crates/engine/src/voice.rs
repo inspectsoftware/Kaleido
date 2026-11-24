@@ -1,7 +1,7 @@
 //! What is done to the microphone before it is mixed and recorded: a talk key, a
 //! delay, noise suppression, an equalizer, a noise gate, a compressor and a
 //! limiter. Plain arithmetic on samples, so it is tested without a microphone.
-use std::{collections::VecDeque, time::Duration};
+use std::{collections::VecDeque, sync::OnceLock, time::Duration};
 
 /// Samples a second. All sound in the engine runs at this rate.
 const RATE: f32 = 48_000.0;
@@ -77,45 +77,52 @@ impl Processor {
             self.cleaner.run(most, frames);
         }
         self.tone.run(voice.tone, frames);
+        if voice.gate.is_none() && !voice.compressor && !voice.limiter && delay == 0 && self.held.is_empty() && open && (self.talk - 1.0).abs() < 1e-6 {
+            return;
+        }
+        let need_db = voice.gate.is_some() || voice.compressor;
+        let (s50, s5, s3, s120, s8, s150, s100) = (step(50.0), step(5.0), step(3.0), step(120.0), step(8.0), step(150.0), step(100.0));
+        let (decay50, ceiling, hold) = (1.0 - s50, level(-1.0), (0.2 * RATE) as u32);
+        let open_target = open as u8 as f32;
         for frame in frames {
             if delay > 0 || !self.held.is_empty() {
                 self.held.push_back(*frame);
-                // A delay made shorter drops what was held for the longer one.
                 while self.held.len() > delay + 1 {
                     self.held.pop_front();
                 }
                 *frame = if self.held.len() > delay { self.held.pop_front().unwrap_or_default() } else { [0.0; 2] };
             }
-            let peak = frame[0].abs().max(frame[1].abs());
-            self.loudness = peak.max(self.loudness * (1.0 - step(50.0)));
-            let heard = db(self.loudness);
+            let heard = if need_db {
+                let peak = frame[0].abs().max(frame[1].abs());
+                self.loudness = peak.max(self.loudness * decay50);
+                db(self.loudness)
+            } else {
+                0.0
+            };
 
-            // The talk key fades over a few milliseconds: a hard cut clicks.
-            self.talk += (open as u8 as f32 - self.talk) * step(5.0);
+            self.talk += (open_target - self.talk) * s5;
             let mut gain = self.talk;
             if let Some(threshold) = voice.gate {
-                // Opens at the threshold; shuts once the level has stayed 6 dB under it for 200 ms.
                 if heard > threshold {
                     self.quiet_for = 0;
                 } else if heard < threshold - 6.0 {
                     self.quiet_for = self.quiet_for.saturating_add(1);
                 }
-                let wanted = if self.quiet_for < (0.2 * RATE) as u32 { 1.0 } else { 0.0 };
-                self.gate += (wanted - self.gate) * step(if wanted > self.gate { 3.0 } else { 120.0 });
+                let wanted = if self.quiet_for < hold { 1.0 } else { 0.0 };
+                self.gate += (wanted - self.gate) * if wanted > self.gate { s3 } else { s120 };
                 gain *= self.gate;
             }
             if voice.compressor {
                 let over = (heard + 18.0).max(0.0);
                 let wanted = level(5.0 - over * (2.0 / 3.0));
-                self.squeeze += (wanted - self.squeeze) * step(if wanted < self.squeeze { 8.0 } else { 150.0 });
+                self.squeeze += (wanted - self.squeeze) * if wanted < self.squeeze { s8 } else { s150 };
                 gain *= self.squeeze;
             }
             let mut out = [frame[0] * gain, frame[1] * gain];
             if voice.limiter {
-                // Down at once, to exactly what this sample needs; back up over 100 ms.
-                let (ceiling, peak) = (level(-1.0), out[0].abs().max(out[1].abs()));
+                let peak = out[0].abs().max(out[1].abs());
                 let needed = if peak > ceiling { ceiling / peak } else { 1.0 };
-                self.limit = needed.min(self.limit + (1.0 - self.limit) * step(100.0));
+                self.limit = needed.min(self.limit + (1.0 - self.limit) * s100);
                 out = [out[0] * self.limit, out[1] * self.limit];
             }
             *frame = out;
@@ -127,6 +134,44 @@ impl Processor {
 /// moves on each time: half, so that every sample is seen twice.
 const BLOCK: usize = 512;
 const HOP: usize = BLOCK / 2;
+
+struct FftTables {
+    window: [f32; BLOCK],
+    bitrev: [usize; BLOCK],
+    twiddles: Vec<(f32, f32)>,
+}
+
+fn fft_tables() -> &'static FftTables {
+    static TABLES: OnceLock<FftTables> = OnceLock::new();
+    TABLES.get_or_init(|| {
+        let mut window = [0.0f32; BLOCK];
+        for (i, slot) in window.iter_mut().enumerate() {
+            *slot = (std::f32::consts::PI * (i as f32 + 0.5) / BLOCK as f32).sin();
+        }
+        let mut bitrev = [0usize; BLOCK];
+        let mut j = 0;
+        for slot in &mut bitrev {
+            *slot = j;
+            let mut bit = BLOCK >> 1;
+            while j & bit != 0 {
+                j ^= bit;
+                bit >>= 1;
+            }
+            j |= bit;
+        }
+        let mut twiddles = Vec::with_capacity(BLOCK);
+        let mut size = 2;
+        while size <= BLOCK {
+            let turn = -std::f32::consts::TAU / size as f32;
+            for k in 0..size / 2 {
+                let angle = turn * k as f32;
+                twiddles.push((angle.cos(), angle.sin()));
+            }
+            size *= 2;
+        }
+        FftTables { window, bitrev, twiddles }
+    })
+}
 
 /// Takes steady noise out of a signal. It splits the sound into 257 narrow
 /// bands, keeps for each band a running idea of how loud the noise alone is
@@ -142,29 +187,36 @@ struct Cleaner {
     coming: Vec<[f32; 2]>,
     going: VecDeque<[f32; 2]>,
     /// The second half of the last block's result, which overlaps the next one's first half.
-    tail: [Vec<f32>; 2],
+    tail: [[f32; HOP]; 2],
     /// For each band: its smoothed loudness, the noise floor, and how far it is turned down.
-    loud: Vec<f32>,
-    floor: Vec<f32>,
-    turned: Vec<f32>,
+    loud: [f32; BLOCK / 2 + 1],
+    floor: [f32; BLOCK / 2 + 1],
+    turned: [f32; BLOCK / 2 + 1],
+    scratch: [[(f32, f32); BLOCK]; 2],
     blocks: u32,
 }
 
 impl Default for Cleaner {
     fn default() -> Self {
-        let bands = BLOCK / 2 + 1;
-        // A whole block of silence is on its way out from the start: nothing can
-        // be worked on before a block has come in, and sound is asked for from
-        // the first moment. That is the 11 ms it costs.
-        Self { coming: Vec::new(), going: vec![[0.0; 2]; BLOCK].into(), tail: [vec![0.0; HOP], vec![0.0; HOP]], loud: vec![0.0; bands], floor: vec![0.0; bands], turned: vec![1.0; bands], blocks: 0 }
+        Self {
+            coming: Vec::with_capacity(BLOCK * 2),
+            going: vec![[0.0; 2]; BLOCK].into(),
+            tail: [[0.0; HOP]; 2],
+            loud: [0.0; BLOCK / 2 + 1],
+            floor: [0.0; BLOCK / 2 + 1],
+            turned: [1.0; BLOCK / 2 + 1],
+            scratch: [[(0.0, 0.0); BLOCK]; 2],
+            blocks: 0,
+        }
     }
 }
 
 impl Cleaner {
     fn run(&mut self, most: f32, frames: &mut [[f32; 2]]) {
         self.coming.extend_from_slice(frames);
+        let least = level(-most.abs());
         while self.coming.len() >= BLOCK {
-            self.block(level(-most.abs()));
+            self.block(least);
             self.coming.drain(..HOP);
         }
         for frame in frames {
@@ -172,20 +224,20 @@ impl Cleaner {
         }
     }
 
-    /// Works on the oldest 512 samples and sends the first half of the result on its way.
     fn block(&mut self, least: f32) {
-        // The same gentle fade in and out before and after: two of them overlapped add up to 1.
-        let window = |i: usize| (std::f32::consts::PI * (i as f32 + 0.5) / BLOCK as f32).sin();
-        let mut bands: [Vec<(f32, f32)>; 2] = [0, 1].map(|channel| (0..BLOCK).map(|i| (self.coming[i][channel] * window(i), 0.0)).collect());
-        bands.iter_mut().for_each(|channel| transform(channel, false));
+        let tables = fft_tables();
+        for channel in 0..2 {
+            for i in 0..BLOCK {
+                self.scratch[channel][i] = (self.coming[i][channel] * tables.window[i], 0.0);
+            }
+            transform(&mut self.scratch[channel], false);
+        }
         self.blocks += 1;
         for band in 0..=BLOCK / 2 {
-            let power = bands.iter().map(|channel| channel[band].0.powi(2) + channel[band].1.powi(2)).sum::<f32>() / 2.0;
+            let l = self.scratch[0][band];
+            let r = self.scratch[1][band];
+            let power = (l.0 * l.0 + l.1 * l.1 + r.0 * r.0 + r.1 * r.1) * 0.5;
             self.loud[band] = if self.blocks == 1 { power } else { 0.8 * self.loud[band] + 0.2 * power };
-            // While the band is no louder than about its floor, the floor follows
-            // it: that is noise. While something stands out (a word), the floor
-            // only creeps up (3 dB in about 8 s), so that it catches up with noise
-            // that has grown, but not with speech.
             let floor = self.floor[band];
             self.floor[band] = if self.blocks == 1 {
                 power
@@ -194,67 +246,60 @@ impl Cleaner {
             } else {
                 floor * 1.0005
             };
-            // Turn the band down by the share that is noise, never below the least,
-            // and not faster than the ear forgives. Noise wobbles: counted once, the
-            // bands where it happens to be loud just now would be let through and
-            // heard as a twitter. Counted three times, they are not.
             let wanted = (1.0 - 3.0 * self.floor[band] / self.loud[band].max(1e-12)).max(0.0).sqrt().max(least);
             self.turned[band] = 0.5 * self.turned[band] + 0.5 * wanted;
         }
-        for (channel, bands) in bands.iter_mut().enumerate() {
+        for channel in 0..2 {
+            let bands = &mut self.scratch[channel];
             for band in 0..BLOCK {
-                // The upper half mirrors the lower.
                 let gain = self.turned[band.min(BLOCK - band)];
                 bands[band] = (bands[band].0 * gain, bands[band].1 * gain);
             }
             transform(bands, true);
             for i in 0..HOP {
-                let sample = bands[i].0 * window(i) + self.tail[channel][i];
+                let sample = bands[i].0 * tables.window[i] + self.tail[channel][i];
                 if channel == 0 {
                     self.going.push_back([sample, 0.0]);
                 } else {
                     let at = self.going.len() - HOP + i;
                     self.going[at][1] = sample;
                 }
-                self.tail[channel][i] = bands[i + HOP].0 * window(i + HOP);
+                self.tail[channel][i] = bands[i + HOP].0 * tables.window[i + HOP];
             }
         }
     }
 }
 
-/// The Fourier transform of a block whose length is a power of two, in place:
-/// from samples to bands, or with `back` from bands to samples.
 fn transform(data: &mut [(f32, f32)], back: bool) {
-    let n = data.len();
-    // Put the samples in bit-reversed order, then build up from pairs.
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
+    debug_assert_eq!(data.len(), BLOCK);
+    let tables = fft_tables();
+    for i in 0..BLOCK {
+        let j = tables.bitrev[i];
         if i < j {
             data.swap(i, j);
         }
     }
+    let sign = if back { -1.0 } else { 1.0 };
     let mut size = 2;
-    while size <= n {
-        let turn = std::f32::consts::TAU / size as f32 * if back { 1.0 } else { -1.0 };
-        for start in (0..n).step_by(size) {
-            for k in 0..size / 2 {
-                let (cos, sin) = ((turn * k as f32).cos(), (turn * k as f32).sin());
-                let (a, b) = (data[start + k], data[start + k + size / 2]);
+    let mut tw_offset = 0;
+    while size <= BLOCK {
+        let half = size / 2;
+        let tw = &tables.twiddles[tw_offset..tw_offset + half];
+        for start in (0..BLOCK).step_by(size) {
+            for k in 0..half {
+                let (cos, sin) = (tw[k].0, tw[k].1 * sign);
+                let (a, b) = (data[start + k], data[start + k + half]);
                 let b = (b.0 * cos - b.1 * sin, b.0 * sin + b.1 * cos);
                 data[start + k] = (a.0 + b.0, a.1 + b.1);
-                data[start + k + size / 2] = (a.0 - b.0, a.1 - b.1);
+                data[start + k + half] = (a.0 - b.0, a.1 - b.1);
             }
         }
+        tw_offset += half;
         size *= 2;
     }
     if back {
-        data.iter_mut().for_each(|value| *value = (value.0 / n as f32, value.1 / n as f32));
+        let inv = 1.0 / BLOCK as f32;
+        data.iter_mut().for_each(|value| *value = (value.0 * inv, value.1 * inv));
     }
 }
 

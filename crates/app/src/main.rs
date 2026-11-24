@@ -55,6 +55,21 @@ fn draw(root: &mut Ui, state: &mut State) {
     ui.painter().text(r.left_center() + vec2(32.0, -1.0), Align2::LEFT_CENTER, text, kit::sb(13.5), kit::TEXT);
 }
 
+struct Refresh {
+    sources: Vec<kaleido_engine::Source>,
+    outputs: Vec<kaleido_engine::SoundOutput>,
+    items: Vec<state::Item>,
+    free: Option<u64>,
+}
+
+fn update_texture(slot: &mut Option<TextureHandle>, ctx: &Context, name: &str, image: ColorImage) {
+    match slot {
+        Some(tex) if tex.size() == image.size => tex.set_partial([0, 0], image, TextureOptions::LINEAR),
+        Some(tex) => tex.set(image, TextureOptions::LINEAR),
+        None => *slot = Some(ctx.load_texture(name, image, TextureOptions::LINEAR)),
+    }
+}
+
 struct App {
     state: State,
     engine: Arc<Engine>,
@@ -71,6 +86,9 @@ struct App {
     shown: u64,
     /// When the display list and the output folder were last looked at.
     looked: f64,
+    refresh: Option<std::sync::mpsc::Receiver<Refresh>>,
+    occluded: bool,
+    occluded_checked: f64,
     /// A part of a display being marked on the display itself, and for which mode.
     marking: Option<(region::Marking, usize)>,
     /// A still of recording's own source being taken, and when the last was asked for.
@@ -129,7 +147,7 @@ impl App {
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let suite = suite::worker(move || wake_suite.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, updater, shown: u64::MAX, looked: 0.0, marking: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, updater, shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -287,36 +305,54 @@ impl App {
         }
         let state = &mut self.state;
         state.follow(self.engine.snapshot());
-        if state.side == 0 {
-            if let Some(preview) = self.engine.preview().filter(|p| p.serial != self.shown) {
+        let focused = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));
+        if focused {
+            self.occluded = false;
+        } else if state.t - self.occluded_checked > 0.25 {
+            self.occluded_checked = state.t;
+            self.occluded = win::window_occluded();
+        }
+        let occluded = self.occluded;
+        if state.side == 0 && !occluded {
+            let preview_fps = if focused { 30 } else { 10 };
+            if let Some(preview) = self.engine.preview_at(preview_fps).filter(|p| p.serial != self.shown) {
                 self.shown = preview.serial;
                 let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
-                match &mut state.preview {
-                    Some(texture) => texture.set(image, TextureOptions::LINEAR),
-                    None => state.preview = Some(ui.ctx().load_texture("preview", image, TextureOptions::LINEAR)),
-                }
+                update_texture(&mut state.preview, ui.ctx(), "preview", image);
             }
         }
-        // Displays get plugged in and files get deleted behind our back.
-        if state.t - self.looked > 2.0 {
-            self.looked = state.t;
-            state.sources = kaleido_engine::sources();
-            state.outputs = kaleido_engine::sound_outputs();
+        if let Some(done) = self.refresh.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.refresh = None;
+            state.sources = done.sources;
+            state.outputs = done.outputs;
             state.settle_source();
-            state.scan();
-            state.free = win::free_space(&state.folder);
+            state.apply_scan(done.items);
+            state.free = done.free;
+        }
+        let refresh_interval = if occluded { 6.0 } else { 2.0 };
+        if self.refresh.is_none() && state.t - self.looked > refresh_interval {
+            self.looked = state.t;
+            let folder = state.folder.clone();
+            let (give, take) = std::sync::mpsc::channel();
+            self.refresh = Some(take);
+            std::thread::spawn(move || {
+                let _ = give.send(Refresh {
+                    sources: kaleido_engine::sources(),
+                    outputs: kaleido_engine::sound_outputs(),
+                    items: state::scan_folder(&folder),
+                    free: win::free_space(&folder),
+                });
+            });
         }
         library::take(&self.reader, state, ui.ctx());
-        // What Discord sees, twice a second, off this thread: the window itself is out of sight.
         if let Some(taken) = self.on_air.as_ref().and_then(|taking| taking.try_recv().ok()) {
             self.on_air = None;
-            match (taken, &mut state.on_air) {
-                (Some(image), Some(texture)) => texture.set(image, TextureOptions::LINEAR),
-                (Some(image), None) => state.on_air = Some(ui.ctx().load_texture("on-air", image, TextureOptions::LINEAR)),
-                (None, _) => {}
+            if let Some(image) = taken {
+                update_texture(&mut state.on_air, ui.ctx(), "on-air", image);
             }
         }
-        if self.on_air.is_none() && state.get("stage.on") == 1 && state.t - self.on_air_asked > 0.5 {
+        let on_air_wait = if focused { 0.5 } else { 1.5 };
+        if self.on_air.is_none() && state.side == 0 && !occluded && state.get("stage.on") == 1 && state.t - self.on_air_asked > on_air_wait {
             if let Some(handle) = kaleido_engine::stage_window() {
                 self.on_air_asked = state.t;
                 let (give, take) = std::sync::mpsc::channel();
@@ -367,16 +403,13 @@ impl App {
                 state.say(format!("{which} captures a part of display {}: {}×{}", display + 1, part[2], part[3]), false);
             }
         }
-        // A still of recording's own source, when it is another than instant replay's, once a second.
         if let Some(taken) = self.rec_still.as_ref().and_then(|taking| taking.try_recv().ok()) {
             self.rec_still = None;
-            match (taken, &mut state.rec_still) {
-                (Some(image), Some(texture)) => texture.set(image, TextureOptions::LINEAR),
-                (Some(image), None) => state.rec_still = Some(ui.ctx().load_texture("rec-still", image, TextureOptions::LINEAR)),
-                (None, _) => {}
+            if let Some(image) = taken {
+                update_texture(&mut state.rec_still, ui.ctx(), "rec-still", image);
             }
         }
-        if self.rec_still.is_none() && state.mode == 1 && !state.records_main() && state.t - self.rec_still_asked > 1.0 {
+        if self.rec_still.is_none() && state.side == 0 && state.mode == 1 && !state.records_main() && !occluded && state.t - self.rec_still_asked > 1.0 {
             self.rec_still_asked = state.t;
             let target = state.recorded();
             let (give, take) = std::sync::mpsc::channel();
@@ -561,14 +594,16 @@ impl App {
         // While a new hotkey is being pressed, the old ones must not fire.
         self.shared.keys_paused.store(self.state.binding.is_some(), Relaxed);
 
-        // Match the configured capture frame rate on Studio; 60 Hz on Suite playback; 30 Hz elsewhere.
-        let wait = if self.state.side == 0 {
-            let fps = self.state.snap.fps.clamp(30, 240) as u64;
-            Duration::from_micros(1_000_000 / fps)
+        let wait = if occluded {
+            Duration::from_millis(500)
+        } else if self.state.side == 0 {
+            if focused { Duration::from_millis(33) } else { Duration::from_millis(100) }
         } else if self.state.side == 3 && self.state.suite.playing {
             Duration::from_millis(16)
-        } else {
+        } else if focused {
             Duration::from_millis(33)
+        } else {
+            Duration::from_millis(250)
         };
         ui.ctx().request_repaint_after(wait);
     }
@@ -616,7 +651,11 @@ fn main() -> eframe::Result {
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
-    eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
+    let mut wgpu_options = eframe::WgpuConfiguration::default().with_surface_config(eframe::SurfaceConfig::LOW_LATENCY);
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
+    }
+    eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, wgpu_options, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
 /// The window's content scales with the window, as a picture does, by one

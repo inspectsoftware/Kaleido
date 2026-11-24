@@ -306,17 +306,11 @@ impl Feed {
         Ok(feed)
     }
 
-    /// One frame: wait for its moment, then capture, convert, encode, keep.
     fn tick(&mut self, settings: &Settings, shared: &Shared, state: &Mutex<SourceState>, end: &AtomicI64) -> Result<()> {
         let period = Duration::from_secs_f64(1.0 / self.fps as f64);
         let deadline = self.epoch + period.mul_f64(self.tick as f64);
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            self.capture.poll(left)?;
-            if left < Duration::from_millis(1) {
-                break;
-            }
-        }
+        pipeline::wait_until(deadline);
+        self.capture.poll(deadline.saturating_duration_since(Instant::now()))?;
         let work_started = Instant::now();
         self.capture.compose(settings.cursor, settings.clicks);
         self.encode(settings, shared)?;

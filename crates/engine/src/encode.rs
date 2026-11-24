@@ -6,7 +6,7 @@ use std::{
     mem::ManuallyDrop,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}},
         mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
@@ -87,30 +87,21 @@ pub fn codecs() -> Vec<Codec> {
 /// in 20 s beside a game and a build). A few in line cost nothing but a moment.
 const WAITING: usize = 3;
 
-/// What the encoder's own thread and the engine's thread both touch.
 struct State {
-    /// How many frames the encoder has asked for and not yet been given.
     wanted: u32,
-    /// Frames that arrived before the encoder asked for one, oldest first.
     waiting: VecDeque<(IMFSample, i64)>,
-    /// When each frame still inside the encoder went in, to time the encode.
     sent: VecDeque<(i64, Instant)>,
-    /// Seconds from frame in to packet out, for the newest packet.
-    latency: f32,
-    /// Packets produced so far. Zero means the encoder is still warming up.
-    produced: u64,
-    /// What a player needs before the first frame (SPS and PPS, and VPS for
-    /// HEVC). `None` until the first keyframe has shown it.
     header: Option<Vec<u8>>,
-    /// Why the encoder stopped, if it did.
     failed: Option<Error>,
 }
 
-/// The encoder and the state around it. Every call into the encoder is made
-/// with `state` locked, so the two threads never talk to it at once.
 struct Core {
     transform: IMFTransform,
+    transform_lock: Mutex<()>,
     state: Mutex<State>,
+    latency_bits: AtomicU32,
+    produced: AtomicU64,
+    has_failed: AtomicBool,
     provides_samples: bool,
     output_size: u32,
     codec: Codec,
@@ -210,10 +201,12 @@ impl Encoder {
                 // No B-frames, so packets leave in the order they are shown.
                 let _ = options.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &number(0));
                 let _ = options.SetValue(&CODECAPI_AVLowLatencyMode, &flag(true));
-                // Above 120 fps there are under 8 ms for a frame: ask for the
-                // encoder's fastest work (0 on a scale to 100) rather than its finest.
+                // Above 120 fps there are under 8 ms for a frame: ask for the fastest preset.
+                // For real-time CBR capture at lower rates, avoid heavy driver default presets.
                 if fps > 120 {
                     let _ = options.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &number(0));
+                } else if rate_control == RateControl::Cbr {
+                    let _ = options.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &number(33));
                 }
             }
 
@@ -233,8 +226,19 @@ impl Encoder {
             let events = Events(transform.cast()?);
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            let state = State { wanted: 0, waiting: VecDeque::new(), sent: VecDeque::new(), latency: 0.0, produced: 0, header: None, failed: None };
-            let core = Arc::new(Core { transform, state: Mutex::new(state), provides_samples: info.dwFlags & provides != 0, output_size: info.cbSize, codec, fps });
+            let state = State { wanted: 0, waiting: VecDeque::new(), sent: VecDeque::new(), header: None, failed: None };
+            let core = Arc::new(Core {
+                transform,
+                transform_lock: Mutex::new(()),
+                state: Mutex::new(state),
+                latency_bits: AtomicU32::new(0),
+                produced: AtomicU64::new(0),
+                has_failed: AtomicBool::new(false),
+                provides_samples: info.dwFlags & provides != 0,
+                output_size: info.cbSize,
+                codec,
+                fps,
+            });
             let (sender, packets) = channel();
             let for_thread = core.clone();
             let thread = std::thread::Builder::new().name("kaleido-encoder".into()).spawn(move || listen(for_thread, events, sender)).ok();
@@ -243,39 +247,51 @@ impl Encoder {
         }
     }
 
+    fn surface_buffer(frame: &ID3D11Texture2D) -> Result<IMFMediaBuffer> {
+        unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, frame, 0, false)?;
+            buffer.SetCurrentLength(buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?)?;
+            Ok(buffer)
+        }
+    }
+
     /// Hands a frame to the encoder. If the encoder has not asked for one yet,
     /// the frame waits and goes in the moment it does. Only a few can wait:
     /// returns false when this one pushed the oldest out, which is a dropped
     /// frame for the caller to count.
     pub fn push(&mut self, frame: &ID3D11Texture2D, pts: i64, duration: i64) -> Result<bool> {
+        let buffer = Self::surface_buffer(frame)?;
         let sample = unsafe {
-            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, frame, 0, false)?;
-            buffer.SetCurrentLength(buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts)?;
             sample.SetSampleDuration(duration)?;
             sample
         };
-        let mut state = self.core.state.lock().unwrap();
-        if let Some(why) = state.failed.take() {
-            return Err(why);
+        let (displaced, need_feed) = {
+            let mut state = self.core.state.lock().unwrap();
+            if let Some(why) = state.failed.take() {
+                self.core.has_failed.store(false, Release);
+                return Err(why);
+            }
+            let displaced = state.waiting.len() >= WAITING;
+            if displaced {
+                state.waiting.pop_front();
+            }
+            state.waiting.push_back((sample, pts));
+            (displaced, state.wanted > 0)
+        };
+        if need_feed {
+            self.core.feed()?;
         }
-        let displaced = state.waiting.len() >= WAITING;
-        if displaced {
-            state.waiting.pop_front();
-        }
-        state.waiting.push_back((sample, pts));
-        self.core.feed(&mut state)?;
         Ok(!displaced)
     }
 
     /// Hands a frame to the encoder for offline export, waiting if the queue is
     /// full so no frame is ever dropped.
     pub fn push_sync(&mut self, frame: &ID3D11Texture2D, pts: i64, duration: i64) -> Result<()> {
+        let buffer = Self::surface_buffer(frame)?;
         let sample = unsafe {
-            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, frame, 0, false)?;
-            buffer.SetCurrentLength(buffer.cast::<IMF2DBuffer>()?.GetContiguousLength()?)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
             sample.SetSampleTime(pts)?;
@@ -284,16 +300,24 @@ impl Encoder {
         };
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            {
+            let queued = {
                 let mut state = self.core.state.lock().unwrap();
                 if let Some(why) = state.failed.take() {
+                    self.core.has_failed.store(false, Release);
                     return Err(why);
                 }
                 if state.waiting.len() < WAITING {
-                    state.waiting.push_back((sample, pts));
-                    self.core.feed(&mut state)?;
-                    return Ok(());
+                    state.waiting.push_back((sample.clone(), pts));
+                    Some(state.wanted > 0)
+                } else {
+                    None
                 }
+            };
+            if let Some(need_feed) = queued {
+                if need_feed {
+                    self.core.feed()?;
+                }
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 return Err(Error::from(E_OUTOFMEMORY));
@@ -330,7 +354,7 @@ impl Encoder {
     /// waiting up to two seconds for the next regular one. Best effort.
     pub fn force_keyframe(&self) {
         if let Ok(options) = self.core.transform.cast::<ICodecAPI>() {
-            let _state = self.core.state.lock().unwrap();
+            let _guard = self.core.transform_lock.lock().unwrap();
             unsafe {
                 let _ = options.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &number(1));
             }
@@ -340,17 +364,23 @@ impl Encoder {
     /// Collects the packets finished since the last call. Never waits.
     pub fn poll(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
         packets.extend(self.packets.try_iter());
-        self.core.state.lock().unwrap().failed.take().map_or(Ok(()), Err)
+        if self.core.has_failed.load(Acquire) {
+            if let Some(why) = self.core.state.lock().unwrap().failed.take() {
+                self.core.has_failed.store(false, Release);
+                return Err(why);
+            }
+        }
+        Ok(())
     }
 
     /// Seconds from frame in to packet out, for the newest packet.
     pub fn latency(&self) -> f32 {
-        self.core.state.lock().unwrap().latency
+        f32::from_bits(self.core.latency_bits.load(Relaxed))
     }
 
     /// Packets produced so far. Zero means the encoder is still warming up.
     pub fn produced(&self) -> u64 {
-        self.core.state.lock().unwrap().produced
+        self.core.produced.load(Relaxed)
     }
 
     /// The video as our own file writer needs it described. `None` until the
@@ -392,57 +422,94 @@ impl Drop for Encoder {
 }
 
 impl Core {
-    /// Gives the encoder as many waiting frames as it has asked for.
-    fn feed(&self, state: &mut State) -> Result<()> {
-        while state.wanted > 0 {
-            let Some((sample, pts)) = state.waiting.pop_front() else { break };
+    fn feed(&self) -> Result<()> {
+        let _guard = self.transform_lock.lock().unwrap();
+        loop {
+            let sample = {
+                let mut state = self.state.lock().unwrap();
+                if state.wanted == 0 {
+                    return Ok(());
+                }
+                let Some((sample, pts)) = state.waiting.pop_front() else { return Ok(()) };
+                state.wanted -= 1;
+                state.sent.push_back((pts, Instant::now()));
+                sample
+            };
             unsafe { self.transform.ProcessInput(0, &sample, 0)? };
-            state.wanted -= 1;
-            state.sent.push_back((pts, Instant::now()));
         }
-        Ok(())
     }
 
-    /// Takes one finished packet out of the encoder.
-    fn output(&self, state: &mut State) -> Result<Option<Packet>> {
+    fn output(&self, reusable: &mut Option<(IMFSample, IMFMediaBuffer)>) -> Result<Option<Packet>> {
         unsafe {
-            let mut own = None;
-            if !self.provides_samples {
-                let sample = MFCreateSample()?;
-                sample.AddBuffer(&MFCreateMemoryBuffer(self.output_size.max(1 << 20))?)?;
-                own = Some(sample);
-            }
-            let mut buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(own), dwStatus: 0, pEvents: ManuallyDrop::new(None) };
+            let own = if self.provides_samples {
+                None
+            } else {
+                let (sample, buf) = match reusable.take() {
+                    Some((s, b)) => {
+                        let _ = b.SetCurrentLength(0);
+                        (s, b)
+                    }
+                    None => {
+                        let buf = MFCreateMemoryBuffer(self.output_size.max(1 << 20))?;
+                        let s = MFCreateSample()?;
+                        s.AddBuffer(&buf)?;
+                        (s, buf)
+                    }
+                };
+                Some((sample, buf))
+            };
+            let own_buf = own.as_ref().map(|(_, b)| b.clone());
+            let mut buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: ManuallyDrop::new(own.map(|(s, _)| s)), dwStatus: 0, pEvents: ManuallyDrop::new(None) };
             let mut status = 0;
-            let result = self.transform.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
+            let result = {
+                let _guard = self.transform_lock.lock().unwrap();
+                let res = self.transform.ProcessOutput(0, std::slice::from_mut(&mut buffer), &mut status);
+                if let Err(e) = &res {
+                    if e.code() == MF_E_TRANSFORM_STREAM_CHANGE {
+                        let _ = self.transform.SetOutputType(0, &self.transform.GetOutputAvailableType(0, 0)?, 0);
+                    }
+                }
+                res
+            };
             let sample = ManuallyDrop::take(&mut buffer.pSample);
             ManuallyDrop::drop(&mut buffer.pEvents);
             match result {
                 Ok(()) => {}
-                // The encoder settled on its real output format: accept it and go on.
-                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    self.transform.SetOutputType(0, &self.transform.GetOutputAvailableType(0, 0)?, 0)?;
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE || e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => {
+                    if let (Some(s), Some(b)) = (sample, own_buf) {
+                        *reusable = Some((s, b));
+                    }
                     return Ok(None);
                 }
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
                 Err(e) => return Err(e),
             }
             let Some(sample) = sample else { return Ok(None) };
             let pts = sample.GetSampleTime()?;
             let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-            let data = bytes(&sample)?;
-            while let Some(&(sent_pts, at)) = state.sent.front() {
-                if sent_pts > pts {
-                    break;
-                }
-                state.latency = at.elapsed().as_secs_f32();
-                state.sent.pop_front();
-            }
-            if state.header.is_none() && key {
-                state.header = Some(self.find_header(&data));
-            }
             let duration = sample.GetSampleDuration().unwrap_or(crate::replay::SECOND / self.fps as i64);
-            state.produced += 1;
+            let data = bytes(&sample)?;
+            if let Some(b) = own_buf {
+                *reusable = Some((sample, b));
+            }
+            let need_header = key && self.state.lock().unwrap().header.is_none();
+            let header = need_header.then(|| {
+                let _guard = self.transform_lock.lock().unwrap();
+                self.find_header(&data)
+            });
+            {
+                let mut state = self.state.lock().unwrap();
+                while let Some(&(sent_pts, at)) = state.sent.front() {
+                    if sent_pts > pts {
+                        break;
+                    }
+                    self.latency_bits.store(at.elapsed().as_secs_f32().to_bits(), Relaxed);
+                    state.sent.pop_front();
+                }
+                if state.header.is_none() {
+                    state.header = header;
+                }
+            }
+            self.produced.fetch_add(1, Relaxed);
             Ok(Some(Packet { track: Track::Video, pts, duration, key, data: data.into() }))
         }
     }
@@ -476,21 +543,26 @@ fn listen(core: Arc<Core>, events: Events, packets: Sender<Packet>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    let mut reusable = None;
     loop {
         // Waits until the encoder has something to say. Shutting it down ends the wait.
         let Ok(event) = (unsafe { events.0.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) }) else { return };
         let kind = unsafe { event.GetType() }.unwrap_or(0);
-        let mut state = core.state.lock().unwrap();
         let step = if kind == METransformNeedInput.0 as u32 {
-            state.wanted += 1;
-            core.feed(&mut state)
+            let need_feed = {
+                let mut state = core.state.lock().unwrap();
+                state.wanted += 1;
+                !state.waiting.is_empty()
+            };
+            if need_feed { core.feed() } else { Ok(()) }
         } else if kind == METransformHaveOutput.0 as u32 {
-            core.output(&mut state).map(|packet| drop(packet.map(|packet| packets.send(packet))))
+            core.output(&mut reusable).map(|packet| drop(packet.map(|packet| packets.send(packet))))
         } else {
             Ok(())
         };
         if let Err(why) = step {
-            state.failed = Some(why);
+            core.state.lock().unwrap().failed = Some(why);
+            core.has_failed.store(true, Release);
             return;
         }
     }
