@@ -651,11 +651,7 @@ fn main() -> eframe::Result {
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
-    let mut wgpu_options = eframe::WgpuConfiguration::default().with_surface_config(eframe::SurfaceConfig::LOW_LATENCY);
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
-    }
-    eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, wgpu_options, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
+    eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
 /// The window's content scales with the window, as a picture does, by one
