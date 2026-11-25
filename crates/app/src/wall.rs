@@ -1533,16 +1533,18 @@ fn t_video(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     }
     let on_off = |yes: bool| if yes { Ch::On } else { Ch::Off };
     let (_, clicked) = chips(ui, pos2(b.left(), b.top() + 76.0), b.right(), &[
+        ("", val(s, k("video.rc", "rec.rc")), Ch::Val),
         ("Bit rate", val(s, k("video.bitrate", "rec.bitrate")), Ch::Val),
         ("Size changes", val(s, "video.resize"), Ch::Val),
         ("", "Cursor".into(), on_off(on(s, "video.cursor"))),
         ("", "Clicks".into(), on_off(on(s, "video.clicks"))),
     ], "video");
     match clicked {
-        Some(0) => s.open = Some(T::Video),
-        Some(1) => cycle(s, "video.resize"),
-        Some(2) => s.set("video.cursor", 1 - s.get("video.cursor")),
-        Some(3) => s.set("video.clicks", 1 - s.get("video.clicks")),
+        Some(0) => cycle(s, k("video.rc", "rec.rc")),
+        Some(1) => s.open = Some(T::Video),
+        Some(2) => cycle(s, "video.resize"),
+        Some(3) => s.set("video.cursor", 1 - s.get("video.cursor")),
+        Some(4) => s.set("video.clicks", 1 - s.get("video.clicks")),
         _ => {}
     }
 }

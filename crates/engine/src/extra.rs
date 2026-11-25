@@ -114,10 +114,10 @@ impl Extra {
 }
 
 /// The settings an extra source's capture and encoder are built for.
-type Fixed = (ExtraSource, Codec, Quality, Option<u32>);
+type Fixed = (ExtraSource, Codec, Quality, Option<u32>, crate::RateControl, bool);
 
 fn fixed(settings: &Settings, source: &ExtraSource) -> Fixed {
-    (*source, settings.codec, settings.quality, settings.bitrate)
+    (*source, settings.codec, settings.quality, settings.bitrate, settings.rate_control, settings.cfr)
 }
 
 /// The extra source's thread: it opens its capture, and opens it again when
@@ -371,9 +371,9 @@ impl Feed {
                 let thrifty = (self.bitrate as f64 * codec.thrift()) as u32;
                 settings.bitrate.map_or(thrifty, |set| set.min(thrifty))
             };
-            let started = match Encoder::new(&self.manager, settings.codec, self.output, self.fps, rate(settings.codec)) {
+            let started = match Encoder::new_with_mode(&self.manager, settings.codec, self.output, self.fps, rate(settings.codec), settings.rate_control) {
                 // Every GPU that encodes at all has H.264.
-                Err(_) if settings.codec != Codec::H264 => Encoder::new(&self.manager, Codec::H264, self.output, self.fps, rate(Codec::H264)),
+                Err(_) if settings.codec != Codec::H264 => Encoder::new_with_mode(&self.manager, Codec::H264, self.output, self.fps, rate(Codec::H264), settings.rate_control),
                 other => other,
             };
             match started {

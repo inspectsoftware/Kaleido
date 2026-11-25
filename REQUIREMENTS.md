@@ -152,12 +152,12 @@ wait until the engine is competitive.
 | Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, on any display (the owner asked for 240 to be there). Above the display's own rate the extra frames are repeats, which the setting says. Measured: 240 fps holds at 720p on the NVIDIA GPU and runs at 215 to 240 at 1080p; the AMD integrated GPU's encoder reaches about 200 at 720p |
 | Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Kaleido's own thumbnails and trimming work without |
 | Container | MP4, MKV, MOV | `[~]` MP4 |
-| Bitrate | Custom and automatic | `[x]` automatic from quality, size and frame rate, or a set rate from 6 to 100 Mb/s, which the encoder treats as a ceiling |
+| Bitrate | Custom and automatic | `[x]` VBR, CQP (constant quality) and CBR rate control; automatic bitrate or custom ceiling from 6 to 100 Mb/s |
 | Color | SDR, HDR10 where supported | `[~]` SDR |
 | Scaling | Bilinear, bicubic, Lanczos | `[~]` the GPU's default |
 | Quality | Performance, balanced, quality, lossless | `[~]` Low, Medium, High |
 
-- [ ] Variable and constant frame rate as separate choices
+- [x] Variable and constant frame rate as separate choices: Constant (CFR) repeats missed slots for editor A/V sync; Variable (VFR) skips stalled frames
 
 ## 2.2 Instant Replay
 

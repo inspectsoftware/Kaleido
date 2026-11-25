@@ -168,10 +168,26 @@ pub(crate) fn automatic_bitrate(size: (u32, u32), fps: u32, quality: Quality) ->
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>, Option<crate::RecordProfile>);
+type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>, crate::RateControl, bool, Option<crate::RecordProfile>);
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate, settings.record.clone())
+    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate, settings.rate_control, settings.cfr, settings.record.clone())
+}
+
+/// Frame indices to push for constant frame rate enforcement when advancing from
+/// `prev` to `current`. Capped to `max_fill` duplicates on long stalls.
+pub(crate) fn cfr_frames(prev: Option<u64>, current: u64, cfr: bool, max_fill: u64) -> Vec<u64> {
+    if !cfr {
+        return if prev == Some(current) { Vec::new() } else { vec![current] };
+    }
+    match prev {
+        None => vec![current],
+        Some(p) if current <= p => Vec::new(),
+        Some(p) => {
+            let start = (p + 1).max(current.saturating_sub(max_fill.max(1) - 1));
+            (start..=current).collect()
+        }
+    }
 }
 
 /// Recording's own encoder, when recording has a profile of its own: the
@@ -558,6 +574,8 @@ pub(crate) struct Recording {
     sound_from: i64,
     /// The stream time the file starts at: its first picture's.
     first: Option<i64>,
+    /// Waiting briefly for trailing audio packets up to the last video timestamp before closing.
+    draining: Option<(i64, Instant)>,
 }
 
 impl Recording {
@@ -567,7 +585,21 @@ impl Recording {
         let (to_file, inbox) = channel();
         let (shared, beside) = (shared.clone(), settings.library_data.clone());
         writers.push(std::thread::spawn(move || record(path, inbox, shared, beside, thumbnail, saved, &who)));
-        Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN, first: None }
+        Recording { to_file, started: false, since: Instant::now(), paused: None, paused_total: Duration::ZERO, shift: 0, resuming: false, last_end: 0, sound_from: i64::MIN, first: None, draining: None }
+    }
+
+    pub(crate) fn stop(&mut self) {
+        if self.draining.is_none() {
+            self.draining = Some((self.last_end, Instant::now()));
+        }
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.draining.is_none()
+    }
+
+    pub(crate) fn drain_done(&self) -> bool {
+        self.draining.is_some_and(|(end, since)| !self.started || end == 0 || since.elapsed() >= Duration::from_millis(120))
     }
 
     /// A file must start on a keyframe. With instant replay on, the newest one
@@ -624,6 +656,12 @@ impl Recording {
     /// file's thread has gone, which means it failed and has said so.
     fn take(&mut self, packet: &Packet) -> bool {
         let video = packet.track == Track::Video;
+        if let Some((stop_end, _)) = self.draining {
+            if video || packet.pts > stop_end {
+                return true;
+            }
+            return self.to_file.send(ToFile::Packet(Packet { pts: packet.pts - self.shift, ..packet.clone() })).is_ok();
+        }
         if self.paused.is_some() {
             return true;
         }
@@ -964,12 +1002,12 @@ impl Pipeline {
                     shared.yield_encoders.store(true, Relaxed);
                     e
                 };
-                let encoder = match Encoder::new(&self.manager, settings.codec, self.output, self.enc_fps, rate(settings.codec)) {
+                let encoder = match Encoder::new_with_mode(&self.manager, settings.codec, self.output, self.enc_fps, rate(settings.codec), settings.rate_control) {
                     Ok(encoder) => encoder,
                     // Every GPU that encodes at all has H.264.
                     Err(_) if settings.codec != Codec::H264 => {
                         shared.fail(format!("This display's graphics card cannot encode {:?}. Using H.264", settings.codec));
-                        Encoder::new(&self.manager, Codec::H264, self.output, self.enc_fps, self.bitrate).map_err(given_up)?
+                        Encoder::new_with_mode(&self.manager, Codec::H264, self.output, self.enc_fps, self.bitrate, settings.rate_control).map_err(given_up)?
                     }
                     Err(e) => return Err(given_up(e)),
                 };
@@ -983,16 +1021,19 @@ impl Pipeline {
             let (encoder, audio) = self.encoder.as_mut().unwrap();
             // With the loop faster than this encoder, only the ticks that start one of its frames.
             let frame = frame_at(self.tick, self.enc_fps, self.fps);
-            if self.enc_frame != Some(frame) {
+            let slots = cfr_frames(self.enc_frame, frame, settings.cfr, self.enc_fps as u64);
+            if !slots.is_empty() {
                 self.enc_frame = Some(frame);
                 let (texture, view) = &self.ring[frame as usize % RING];
                 self.to_encoder.convert(view)?;
                 // Send the conversion to the GPU now. Left in Direct3D's queue it would
                 // only start when something else flushed, and the encoder would wait.
                 unsafe { self.capture.context.Flush() };
-                let pts = frame as i64 * SECOND / self.enc_fps as i64;
-                if !encoder.push(texture, pts, SECOND / self.enc_fps as i64)? && encoder.produced() > 0 {
-                    self.shown.dropped += 1;
+                for slot in slots {
+                    let pts = slot as i64 * SECOND / self.enc_fps as i64;
+                    if !encoder.push(texture, pts, SECOND / self.enc_fps as i64)? && encoder.produced() > 0 {
+                        self.shown.dropped += 1;
+                    }
                 }
             }
             encoder.poll(&mut self.packets)?;
@@ -1042,6 +1083,9 @@ impl Pipeline {
                 }
             }
         }
+        if self.recording.as_ref().is_some_and(Recording::drain_done) {
+            self.recording = None;
+        }
         self.window.ticks += 1;
         self.publish(shared);
 
@@ -1081,10 +1125,10 @@ impl Pipeline {
         if self.recording.is_some() {
             if rec.encoder.is_none() {
                 let rate = |codec: Codec| if own.bitrate.is_some() { rec.bitrate } else { (rec.bitrate as f64 * codec.thrift()) as u32 };
-                let encoder = match Encoder::new(&self.manager, rec.codec, rec.output, rec.fps, rate(rec.codec)) {
+                let encoder = match Encoder::new_with_mode(&self.manager, rec.codec, rec.output, rec.fps, rate(rec.codec), own.rate_control) {
                     Err(_) if rec.codec != Codec::H264 => {
                         shared.fail(format!("This display's graphics card cannot encode {:?} for recording. Using H.264", rec.codec));
-                        Encoder::new(&self.manager, Codec::H264, rec.output, rec.fps, rate(Codec::H264))?
+                        Encoder::new_with_mode(&self.manager, Codec::H264, rec.output, rec.fps, rate(Codec::H264), own.rate_control)?
                     }
                     other => other?,
                 };
@@ -1092,12 +1136,15 @@ impl Pipeline {
             }
             let encoder = rec.encoder.as_mut().unwrap();
             let frame = frame_at(self.tick, rec.fps, self.fps);
-            if rec.frame != Some(frame) {
+            let slots = cfr_frames(rec.frame, frame, own.cfr, rec.fps as u64);
+            if !slots.is_empty() {
                 rec.frame = Some(frame);
                 let (texture, view) = &rec.ring[frame as usize % RING];
                 rec.to_encoder.convert(view)?;
                 unsafe { self.capture.context.Flush() };
-                encoder.push(texture, frame as i64 * SECOND / rec.fps as i64, SECOND / rec.fps as i64)?;
+                for slot in slots {
+                    encoder.push(texture, slot as i64 * SECOND / rec.fps as i64, SECOND / rec.fps as i64)?;
+                }
             }
             encoder.poll(&mut packets)?;
         } else {
@@ -1226,7 +1273,7 @@ impl Pipeline {
         if rolled || self.shown.audio_apps.is_empty() {
             self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
         }
-        self.shown.recording = self.recording.as_ref().map(Recording::length);
+        self.shown.recording = self.recording.as_ref().filter(|r| r.is_active()).map(Recording::length);
         self.shown.paused = flags.1;
         self.shown.streaming = self.stream.as_ref().map(|(stream, ..)| stream.since.elapsed());
         self.shown.stream_live = self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.live.load(Relaxed));
@@ -1240,6 +1287,9 @@ impl Pipeline {
 
     /// Starts recording to `path`, unless a recording is running.
     fn record(&mut self, path: PathBuf, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
+        if self.recording.as_ref().is_some_and(|r| !r.is_active()) {
+            self.recording = None;
+        }
         if self.recording.is_some() {
             return;
         }
@@ -1254,8 +1304,12 @@ impl Pipeline {
 
     fn command(&mut self, command: Command, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
         match command {
-            // Dropping the recording closes its channel; its thread completes the file.
-            Command::Record(false) => self.recording = None,
+            // Brief audio-tail drain lets in-flight WASAPI/AAC samples reach the file's end.
+            Command::Record(false) => {
+                if let Some(recording) = &mut self.recording {
+                    recording.stop();
+                }
+            }
             Command::Pause(pause) => {
                 let Some(recording) = &mut self.recording else { return };
                 if recording.pause(pause) {
@@ -1625,5 +1679,15 @@ mod tests {
         sorted.sort();
         save.sort();
         assert_eq!(&sorted[1..4], &save[..]);
+    }
+
+    #[test]
+    fn cfr_frames_fills_gaps_and_caps_long_stalls() {
+        assert_eq!(cfr_frames(None, 10, true, 60), [10]);
+        assert_eq!(cfr_frames(Some(10), 10, true, 60), Vec::<u64>::new());
+        assert_eq!(cfr_frames(Some(10), 11, true, 60), [11]);
+        assert_eq!(cfr_frames(Some(10), 14, true, 60), [11, 12, 13, 14]);
+        assert_eq!(cfr_frames(Some(10), 200, true, 5), [196, 197, 198, 199, 200]);
+        assert_eq!(cfr_frames(Some(10), 14, false, 60), [14]);
     }
 }

@@ -624,6 +624,8 @@ impl State {
                 },
             },
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            rate_control: rate_control(self.get("video.rc"), [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")]),
+            cfr: self.get("video.cfr") == 0,
             resize: [kaleido_engine::Resize::Fit, kaleido_engine::Resize::Stretch, kaleido_engine::Resize::NewFile][self.get("video.resize")],
             extra_sources: self.engine_extras(),
             main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
@@ -685,6 +687,8 @@ impl State {
             codec: CODECS[self.chosen("rec.codec")],
             quality: [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")],
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("rec.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            rate_control: rate_control(self.get("rec.rc"), [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")]),
+            cfr: self.get("rec.cfr") == 0,
             system_audio: self.get("rec.system") == 1,
             microphone: self.get("rec.mic") == 1,
             separate_audio: self.get("rec.tracks") != 0,
@@ -692,7 +696,7 @@ impl State {
             audio_kilobits: [128, 160, 192][self.get("rec.arate")],
         };
         // The same as instant replay's: one encoder serves both, and the card keeps one free.
-        let same = ["size", "rate", "codec", "quality", "bitrate"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
+        let same = ["size", "rate", "codec", "quality", "rc", "bitrate", "cfr"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
             && [("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")].iter().all(|(a, b)| self.get(a) == self.get(b));
         (!same || own_part).then_some(profile)
     }
@@ -1009,7 +1013,7 @@ impl State {
             }
         }
         if !text.contains("rec.size=") {
-            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.bitrate", "video.bitrate"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
+            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.rc", "video.rc"), ("rec.bitrate", "video.bitrate"), ("rec.cfr", "video.cfr"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
                 self.values.insert(own, self.values[shared]);
             }
         }
@@ -1033,6 +1037,18 @@ pub const PROGRAM_TRACKS: usize = 4;
 const RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
 const SIZES: [Option<u32>; 5] = [None, Some(2160), Some(1440), Some(1080), Some(720)];
 const CODECS: [Codec; 3] = [Codec::H264, Codec::Hevc, Codec::Av1];
+
+fn rate_control(mode: usize, quality: Quality) -> kaleido_engine::RateControl {
+    match mode {
+        1 => kaleido_engine::RateControl::Quality(match quality {
+            Quality::Low => 55,
+            Quality::Medium => 72,
+            Quality::High => 85,
+        }),
+        2 => kaleido_engine::RateControl::Cbr,
+        _ => kaleido_engine::RateControl::Vbr,
+    }
+}
 
 /// The keys offered for push to talk, as Windows numbers them: the two side
 /// buttons of a mouse, right Ctrl, right Alt, Caps Lock, V, and the key left of 1.

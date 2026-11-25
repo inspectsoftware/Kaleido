@@ -34,8 +34,8 @@ use windows::{
 /// Everything is brought to this rate and to stereo before mixing.
 pub(crate) const RATE: u32 = 48_000;
 /// How long to wait for sound before calling it silence. Sound arrives in pieces
-/// of about 10 ms; this is well clear of that.
-const PATIENCE: Duration = Duration::from_millis(60);
+/// of about 10 ms; 30 ms leaves three full packets of headroom while keeping end-of-file lag tight.
+const PATIENCE: Duration = Duration::from_millis(30);
 
 /// The two inputs, in this order everywhere: system sound, microphone.
 pub const SYSTEM: usize = 0;
@@ -372,6 +372,16 @@ impl AacPool {
             let slot = &self.tracks[track];
             slot.encoder.ProcessInput(0, &sample, 0)?;
             drain(slot, track as u8, sender)
+        }
+    }
+
+    fn drain_all(&mut self, sender: &Sender<Result<Packet>>) {
+        unsafe {
+            for (track, slot) in self.tracks.iter().enumerate() {
+                let _ = slot.encoder.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                let _ = slot.encoder.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+                let _ = drain(slot, track as u8, sender);
+            }
         }
     }
 }
@@ -1024,6 +1034,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
             }
         }
     }
+    aac.drain_all(&packets);
 }
 
 fn pcm_into(track: &[[f32; 2]], out: &mut Vec<i16>) {

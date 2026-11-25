@@ -150,6 +150,8 @@ pub enum RateControl {
     #[default]
     Cbr,
     Vbr,
+    /// Constant quality (CQP/ICQ), 1 to 100 (higher is better quality).
+    Quality(u32),
 }
 
 impl Encoder {
@@ -196,16 +198,26 @@ impl Encoder {
                 let mode = match rate_control {
                     RateControl::Cbr => eAVEncCommonRateControlMode_CBR.0 as u32,
                     RateControl::Vbr => eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32,
+                    RateControl::Quality(_) => eAVEncCommonRateControlMode_Quality.0 as u32,
                 };
                 let _ = options.SetValue(&CODECAPI_AVEncCommonRateControlMode, &number(mode));
                 let _ = options.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &number(bitrate));
+                match rate_control {
+                    RateControl::Vbr => {
+                        let _ = options.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &number(bitrate.saturating_add(bitrate / 2)));
+                    }
+                    RateControl::Quality(q) => {
+                        let _ = options.SetValue(&CODECAPI_AVEncCommonQuality, &number(q.clamp(1, 100)));
+                    }
+                    RateControl::Cbr => {}
+                }
                 // A keyframe every two seconds: the grain at which a clip can start.
                 let _ = options.SetValue(&CODECAPI_AVEncMPVGOPSize, &number(fps * 2));
                 // No B-frames, so packets leave in the order they are shown.
                 let _ = options.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &number(0));
                 let _ = options.SetValue(&CODECAPI_AVLowLatencyMode, &flag(true));
                 // Above 120 fps there are under 8 ms for a frame: ask for the fastest preset.
-                // For real-time CBR capture at lower rates, avoid heavy driver default presets.
+                // For real-time capture at lower rates, avoid heavy driver default presets.
                 if fps > 120 {
                     let _ = options.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &number(0));
                 } else if rate_control == RateControl::Cbr {

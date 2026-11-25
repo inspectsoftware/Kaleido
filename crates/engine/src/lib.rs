@@ -203,6 +203,10 @@ pub struct Settings {
     /// The video bit rate, in bits a second. `None` works it out from the
     /// picture size, the frame rate and `quality`.
     pub bitrate: Option<u32>,
+    /// Rate control mode for live capture and replay (VBR, constant quality or CBR).
+    pub rate_control: RateControl,
+    /// Enforce constant frame rate timestamps by repeating missed frame slots.
+    pub cfr: bool,
     /// What a change of the captured picture's size does to what is recorded.
     pub resize: Resize,
     /// Sources recorded beside `source`, each to files of its own: another
@@ -262,6 +266,8 @@ impl Default for Settings {
             audio_kilobits: 192,
             voice: Voice::default(),
             bitrate: None,
+            rate_control: RateControl::Vbr,
+            cfr: true,
             resize: Resize::Fit,
             extra_sources: Vec::new(),
             main_roles: Roles::default(),
@@ -305,6 +311,8 @@ pub struct RecordProfile {
     pub codec: Codec,
     pub quality: Quality,
     pub bitrate: Option<u32>,
+    pub rate_control: RateControl,
+    pub cfr: bool,
     pub system_audio: bool,
     pub microphone: bool,
     pub separate_audio: bool,
@@ -323,6 +331,8 @@ impl Settings {
             codec: record.codec,
             quality: record.quality,
             bitrate: record.bitrate,
+            rate_control: record.rate_control,
+            cfr: record.cfr,
             system_audio: record.system_audio,
             microphone: record.microphone,
             separate_audio: record.separate_audio,

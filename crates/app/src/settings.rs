@@ -75,7 +75,9 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.rate", "Frame rate", "A rate above the display's own records repeated pictures: Windows shows no more than the display does. What is really encoded is under the preview", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
             item("video.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
             item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate: 240 fps takes about two and a half times as much, not four", Ctl::Seg(&["Low", "Medium", "High"]), 2),
+            item("video.rc", "Rate control", "VBR saves disk on calm scenes and spends bits on fast motion. CQP targets constant visual quality. CBR holds a steady bit rate", Ctl::Seg(&["VBR", "CQP", "CBR"]), 0),
             item("video.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
+            item("video.cfr", "Frame timing", "Constant (CFR) repeats missed slots so editors like Premiere Pro never drift audio. Variable (VFR) skips stalled frames", Ctl::Seg(&["Constant (CFR)", "Variable (VFR)"]), 0),
         ]),
         ("Sound", &[
             item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
@@ -97,7 +99,9 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("rec.rate", "Frame rate", "A rate above the display's own records repeated pictures: Windows shows no more than the display does. What is really encoded is under the preview", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
             item("rec.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
             item("rec.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate: 240 fps takes about two and a half times as much, not four", Ctl::Seg(&["Low", "Medium", "High"]), 2),
+            item("rec.rc", "Rate control", "VBR saves disk on calm scenes and spends bits on fast motion. CQP targets constant visual quality. CBR holds a steady bit rate", Ctl::Seg(&["VBR", "CQP", "CBR"]), 0),
             item("rec.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
+            item("rec.cfr", "Frame timing", "Constant (CFR) repeats missed slots so editors like Premiere Pro never drift audio. Variable (VFR) skips stalled frames", Ctl::Seg(&["Constant (CFR)", "Variable (VFR)"]), 0),
         ]),
         ("Sound", &[
             item("rec.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
