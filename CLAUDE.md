@@ -14,6 +14,8 @@ mouse, with other builds going.
 - Run the app for a test with `KALEIDO_DATA` set to a scratch folder. It then keeps
   its settings and output there, and runs beside the installed copy instead of handing
   over to it.
+- With `KALEIDO_DATA` set, Kaleido opens only a Kaleido Suite named by
+  `KALEIDO_SUITE_EXE` and run with `KALEIDO_SUITE_DATA`, never the installed one.
 - Delete only files a test created, in that scratch folder. A file in `Videos\Kaleido`
   belongs to the user.
 - Leave the installed copy alone: a test install or uninstall shares its AppId and

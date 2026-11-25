@@ -41,9 +41,6 @@ mod rtmp;
 mod sound;
 mod stage;
 mod stage_sound;
-pub mod suite_export;
-pub mod suite_fx;
-pub mod suite_play;
 mod voice;
 
 pub use alert::{Alert, Place};

@@ -24,7 +24,11 @@ updater.
   pressed on the PC. The hook only looks for the switcher's keys; anything that would let it leak
   or record other keys is a vulnerability.
 - **Files it reads.** Settings, alert pictures and sounds, and media imported into the
-  library and Suite are parsed by Kaleido or by Windows' decoders on its behalf.
+  library are parsed by Kaleido or by Windows' decoders on its behalf.
+- **The hand-off to Kaleido Suite.** Kaleido starts Kaleido Suite from its install
+  folder, or sends file paths by `WM_COPYDATA` to a window of the same user with Suite's
+  class name. Anything that makes it start another program or send paths elsewhere is a
+  vulnerability.
 - **Capture exclusion.** Kaleido's own mark, overlay and switcher are kept out of
   capture. A way round that matters.
 - **Stream keys.** Streaming is hidden in the app for now. Its settings keep a stream

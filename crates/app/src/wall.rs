@@ -775,8 +775,6 @@ pub fn show(ui: &mut Ui, s: &mut State) {
             library::show(ui, main, side, s);
         }
         2 => every_option(ui, inner, s),
-        // Suite: the photo and video editor.
-        3 => crate::suite::show(ui, inner, s),
         _ => wall(ui, body, s),
     }
 }
@@ -792,7 +790,7 @@ pub fn preview_rect(full: Rect) -> Rect {
 }
 
 /// The header: the name and the three modes, each with how it is doing, on
-/// the left; the views (Studio, Library, Suite) in the middle; saving a clip,
+/// the left; the views (Studio, Library) in the middle; saving a clip,
 /// which works from every view, and every setting on the right.
 fn header(ui: &Ui, r: Rect, s: &mut State) {
     let y = r.center().y;
@@ -876,7 +874,7 @@ fn header(ui: &Ui, r: Rect, s: &mut State) {
         }
     }
 
-    let views = [(ico::MONITOR, "Studio", 0), (ico::CUT, "Library", 1), (kit::ico::FILM, "Suite", 3)];
+    let views = [(ico::MONITOR, "Studio", 0), (ico::CUT, "Library", 1)];
     let widths: Vec<f32> = views.iter().map(|(_, name, _)| wid(&p, name, sb(13.0)) + 50.0).collect();
     let nav = Rect::from_center_size(pos2(r.center().x, y), vec2(widths.iter().sum::<f32>() + 8.0, 40.0));
     rrect(&p, nav, 20.0, WELL);

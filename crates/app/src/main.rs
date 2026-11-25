@@ -24,8 +24,7 @@ mod settings;
 mod stage_place;
 mod state;
 mod studio;
-mod suite;
-mod suite_state;
+mod suite_link;
 mod switcher;
 mod wall;
 mod updater;
@@ -42,6 +41,7 @@ fn draw(root: &mut Ui, state: &mut State) {
     state.t = ui.input(|i| i.time);
     wall::show(ui, state);
     updater::show_modal(ui, full, state);
+    suite_link::show_modal(ui, full, state);
 
     // What the last action did. Bad news stays longer.
     let Some((text, since, bad)) = &state.toast else { return };
@@ -78,8 +78,6 @@ struct App {
     settings_file: PathBuf,
     /// Reads the library's files off this thread.
     reader: library::Reader,
-    /// Decodes preview frames, plays audio, and runs offline exports for Suite.
-    suite: suite::SuiteWorker,
     /// Background auto-updater checking GitHub releases and commits.
     updater: updater::UpdateWorker,
     /// The preview picture now on screen.
@@ -142,12 +140,11 @@ impl App {
         *shared.switch_keys.lock().unwrap() = state.switch_text();
         *shared.stage_pairs.lock().unwrap() = state.pairs.clone();
         *shared.folder.lock().unwrap() = state.folder.clone();
-        let (wake, woken, wake_suite, wake_upd) = (ctx.clone(), ctx.clone(), ctx.clone(), ctx.clone());
+        let (wake, woken, wake_upd) = (ctx.clone(), ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
-        let suite = suite::worker(move || wake_suite.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, suite, updater, shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        Self { state, engine, shared, background: Some(background), settings_file, reader, updater, shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -169,20 +166,15 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
+        if self.shared.open_suite.swap(false, Relaxed) {
+            open_in_suite(&mut self.state, &self.shared, &[]);
+        }
         let manual = self.shared.check_update.swap(false, Relaxed);
         if self.shared.show.swap(false, Relaxed) {
             let _ = self.updater.tx.send(updater::UpdateAsk::Check { manual });
             match self.shared.show_view.swap(0, Relaxed) {
                 0 => {}
                 view => self.state.side = view - 1,
-            }
-            if let Some(tab) = self.shared.open_tab.lock().unwrap().take() {
-                // The tray names them as the old window did: 1 Suite, 2 Library.
-                self.state.side = match tab {
-                    1 => 3,
-                    2 => 1,
-                    other => other,
-                };
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -363,7 +355,6 @@ impl App {
                 });
             }
         }
-        suite::take(&mut self.suite, state, ui.ctx());
 
         for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
             match event {
@@ -521,69 +512,7 @@ impl App {
                 }
                 Action::Stream => self.engine.send(Command::Stream(if state.snap.streaming.is_some() { None } else { state.stream_to() })),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
-                Action::AddToSuite(path) => {
-                    let info = state.details.get(&path).and_then(|d| d.info.as_ref());
-                    let dur = info.map(|i| i.length.as_secs_f32()).filter(|&d| d > 0.0);
-                    let size = info.map_or((1920, 1080), |i| i.size);
-                    let fps = info.map_or(30.0, |i| i.fps as f32);
-                    let has_audio = info.map_or(true, |i| i.audio_tracks > 0);
-                    state.suite.add_media(path.clone(), dur, size, fps, has_audio);
-                    let _ = self.suite.tx.send(suite::SuiteAsk::LoadAsset(path.clone()));
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    state.say(format!("Added {name} to Suite"), false);
-                }
-                Action::ImportSuiteMedia => {
-                    let picked = win::pick_media_files(Some(&state.folder));
-                    let count = picked.len();
-                    for path in picked {
-                        state.suite.add_media(path.clone(), None, (1920, 1080), 30.0, true);
-                        let _ = self.suite.tx.send(suite::SuiteAsk::LoadAsset(path));
-                    }
-                    if count > 0 {
-                        state.say(format!("Added {count} {} to Media", if count == 1 { "file" } else { "files" }), false);
-                    }
-                }
-                Action::PickExportFolder => {
-                    if let Some(folder) = win::pick_folder(&state.suite.project().export.folder) {
-                        state.suite.project_mut().export.folder = folder;
-                    }
-                }
-                Action::StartSuiteExport => {
-                    let src_size = state.suite.source_size();
-                    let config = state.suite.project().export.to_config(&state.codecs, src_size);
-                    let timeline = state.suite.to_timeline_spec();
-                    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    self.suite.export_cancel = Some(cancel.clone());
-                    state.suite.export_progress = Some(0.0);
-                    let _ = self.suite.tx.send(suite::SuiteAsk::Export { timeline, config, at_secs: state.suite.project().playhead, cancel });
-                }
-                Action::CancelSuiteExport => {
-                    if let Some(flag) = &self.suite.export_cancel {
-                        flag.store(true, Relaxed);
-                    }
-                }
-                Action::SuiteExportFrame => {
-                    let src_size = state.suite.source_size();
-                    let (w, h) = state.suite.project().export.resolved_size(src_size);
-                    let stem = state.suite.project().export.name.trim().to_owned();
-                    let stem = if stem.is_empty() { "Frame".to_owned() } else { stem };
-                    let out = state.suite.project().export.folder.join(format!("{stem}_frame.png"));
-                    let timeline = state.suite.to_timeline_spec();
-                    let _ = self.suite.tx.send(suite::SuiteAsk::ExportFrame { timeline, at_secs: state.suite.project().playhead, width: w, height: h, output: out, jpeg: false });
-                }
-                Action::SuitePlayAudio => {
-                    state.suite.playing_audio_fp = Some(state.suite.project().audio_fingerprint());
-                    let timeline = state.suite.to_timeline_spec();
-                    let _ = self.suite.audio_tx.send(suite::AudioAsk::Play {
-                        token: state.suite.play_gen,
-                        timeline,
-                        start_secs: state.suite.project().playhead,
-                    });
-                }
-                Action::SuiteStopAudio => {
-                    state.suite.playing_audio_fp = None;
-                    let _ = self.suite.audio_tx.send(suite::AudioAsk::Pause);
-                }
+                Action::OpenInSuite(paths) => open_in_suite(state, &self.shared, &paths),
                 Action::InstallUpdate(info) => {
                     let _ = self.updater.tx.send(updater::UpdateAsk::Install(info));
                 }
@@ -598,8 +527,6 @@ impl App {
             Duration::from_millis(500)
         } else if self.state.side == 0 {
             if focused { Duration::from_millis(33) } else { Duration::from_millis(100) }
-        } else if self.state.side == 3 && self.state.suite.playing {
-            Duration::from_millis(16)
         } else if focused {
             Duration::from_millis(33)
         } else {
@@ -652,6 +579,20 @@ fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
     eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
+}
+
+fn open_in_suite(state: &mut State, shared: &background::Shared, paths: &[PathBuf]) {
+    match suite_link::open(paths) {
+        suite_link::Opened::Handed | suite_link::Opened::Started => {}
+        suite_link::Opened::Missing => {
+            state.suite_missing = true;
+            shared.show.store(true, Relaxed);
+        }
+        suite_link::Opened::Failed(why) => {
+            state.say(why, true);
+            shared.show.store(true, Relaxed);
+        }
+    }
 }
 
 /// The window's content scales with the window, as a picture does, by one
@@ -893,10 +834,10 @@ mod shots {
         shot(vec2(1600.0, 1000.0), "every-option.png");
         state.borrow_mut().side = 1;
         shot_at(wall::design(0), 0.6, "library-zoom-small.png");
-        state.borrow_mut().side = 3;
-        shot(vec2(1600.0, 1000.0), "suite-view.png");
-        shot_at(wall::design(0), 0.6, "suite-zoom-small.png");
         state.borrow_mut().side = 0;
+        state.borrow_mut().suite_missing = true;
+        shot(vec2(1600.0, 1000.0), "suite-missing.png");
+        state.borrow_mut().suite_missing = false;
         shot(vec2(1280.0, 800.0), "wall-small.png");
         shot(vec2(2400.0, 1000.0), "wall-wide.png");
     }
@@ -959,7 +900,7 @@ mod shots {
         let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
         state.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
         state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
-        state.side = 2;
+        state.side = 1;
         state.free = Some(212 << 30);
         let made = [
             ("Starfall Clip 2026-11-14 20-15-02", "Starfall", FileKind::Clip, 20, 3),
@@ -1276,50 +1217,5 @@ mod shots {
         // From the keyframe at or before 2.5 s (they are 2 s apart) to 5 s.
         assert!((2.4..4.8).contains(&copy.length.as_secs_f32()), "{copy:?}");
         std::fs::remove_file(&made[0].path).unwrap();
-    }
-
-    #[test]
-    fn render_suite() {
-        let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/shots");
-        std::fs::create_dir_all(&out).unwrap();
-        let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
-        state.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
-        state.codecs = vec![kaleido_engine::Codec::H264, kaleido_engine::Codec::Hevc];
-        state.side = 1;
-        let a1 = state.suite.add_media(PathBuf::from("D:\\Videos\\Kaleido\\Starfall Clip.mp4"), Some(12.0), (1920, 1080), 60.0, true);
-        let a2 = state.suite.add_media(PathBuf::from("D:\\Videos\\Kaleido\\Cover.png"), Some(5.0), (1920, 1080), 0.0, false);
-        state.suite.add_asset_to_timeline(a1, Some(0.0));
-        state.suite.add_asset_to_timeline(a2, Some(12.0));
-        state.suite.project_mut().playhead = 4.0;
-        state.suite.add_text_clip();
-        let first_vid = state.suite.project().video_clips[0].id;
-        state.suite.project_mut().selected = Some(suite_state::Selection::Video(first_vid));
-        state.suite.detach_audio();
-        state.suite.project_mut().selected = Some(suite_state::Selection::Video(first_vid));
-
-        let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
-            step += 1;
-            if step == 1 {
-                return kit::install(ui.ctx());
-            }
-            draw(ui, &mut state);
-        });
-        harness.run_steps(3);
-        harness.render().unwrap().save(out.join("suite.png")).unwrap();
-        drop(harness);
-
-        state.suite.export_open = true;
-        let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
-            step += 1;
-            if step == 1 {
-                return kit::install(ui.ctx());
-            }
-            draw(ui, &mut state);
-        });
-        harness.run_steps(3);
-        harness.render().unwrap().save(out.join("suite-export.png")).unwrap();
     }
 }

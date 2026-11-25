@@ -121,7 +121,7 @@ holds up capture.
 | Alerts | `alert.rs` | A picture at a hotkey (PNG, JPEG, BMP or GIF), laid over the frame on the GPU right after the pointer, so it is in recordings, instant replay and the output window but never on the user's screen. The file is read on a thread of its own (Windows' imaging component); a GIF's frames are put together as browsers do (disposal, delays under 20 ms shown at 100 ms), kept at most 1080 px on the long side and 400 frames, and turned into textures as each is first shown. The pipeline and the stage feed each draw it with a `Drawer` of their own device. |
 | Sounds | `sound.rs` | A sound at a hotkey (`Command::Sound`: WAV, MP3, M4A, whatever Windows decodes), mixed into what is recorded and never played: nothing in Kaleido opens an output device for it, so the user does not hear it and whoever watches the recording does. The file is decoded on a thread of its own by Media Foundation's source reader to 48 kHz stereo (Windows resamples; where it will not, `fit` does by straight lines), at most a minute of it, and left on a `Deck` that outlives pipelines. The sound thread takes it up and lays it on its own timeline at the moment it was asked for, or at the first frame not yet mixed when decoding took longer (`Player`, plain logic, unit tested). It goes into the mix, and with separate tracks also into the system sound track ("System sound", "Games and other programs"), where it would be had it been played out loud like any program's sound; it has no track of its own, so a file's tracks stay what the layout says, and with tracks per program it is in the mix only. One plays at a time: a new one cuts the one playing short, so hotkeys pressed in a hurry never stack loud sounds onto the mix. Asked for while nothing is encoded, it is refused with a message: there is nothing to play it into. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
-| Offline writer | `offline.rs` | `OfflineVideo`, for editors: pictures made in memory and a premixed sound buffer into an MP4 or MOV, on the first GPU whose hardware encoder takes the codec. It refuses a path that already has a file. Each picture is encoded as it is pushed, the sound as AAC up front, and the file grows piece by piece as the packets come, so memory stays flat however long the video is. `finish` waits for the encoder to say it has drained and completes the file; dropping it unfinished is a cancel and deletes the file it made. The Suite export uses it. |
+| Offline writer | `offline.rs` | `OfflineVideo`, for editors: pictures made in memory and a premixed sound buffer into an MP4 or MOV, on the first GPU whose hardware encoder takes the codec. It refuses a path that already has a file. Each picture is encoded as it is pushed, the sound as AAC up front, and the file grows piece by piece as the packets come, so memory stays flat however long the video is. `finish` waits for the encoder to say it has drained and completes the file; dropping it unfinished is a cancel and deletes the file it made. Kaleido Suite, a program of its own, exports through it. |
 
 Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
 methods live inside `Capture` itself, which keeps one interface (`poll`,
@@ -296,36 +296,38 @@ are lines in the settings file.
   with everything else. `verify` reads a video through without decoding it.
 
 - Ctrl and a click picks several files; the details then offer what can be done to
-  all of them: favorite, copy to a folder, Recycle Bin, add to Suite.
+  all of them: favorite, copy to a folder, Recycle Bin, open in Kaleido Suite.
 
-### suite (`crates/app/src/suite.rs`, `suite_state.rs`, `crates/engine/src/suite_*.rs`, built)
+### suite_link (`crates/app/src/suite_link.rs`, built)
 
-The third view of the window (Studio · Library · Suite): a non-destructive photo and
-video editor. Nothing it does changes the files it was given; an edit is a list of
-clips with their settings, and only an export makes a new file.
+Kaleido Suite, the photo and video editor, is a program of its own
+([inspectsoftware/Kaleido-Suite](https://github.com/inspectsoftware/Kaleido-Suite)).
+Kaleido only hands it files: "Open in Kaleido Suite" on a card, in the details and for
+several picked files, and "Open Kaleido Suite" in the tray menu, which the tray carries
+out at once, so it works with the window hidden.
 
-- `suite_state.rs` is plain data: projects (one tab each), the media bin and a timeline
-  of three tracks (text, video and photo, detached audio), with the edits as plain
-  operations on it (move, trim an edge, split at the playhead, detach audio, delete).
-  Unit tested.
-- `suite.rs` draws it: the media bin (files from the PC, or from the library through a
-  picker or "Add to Suite" on a card), the timeline, the preview, an inspector for
-  colour (brightness, contrast, saturation, temperature, exposure), effects (grayscale,
-  sepia, vignette, blur, sharpen, fades), text and sound, and the export dialog.
-- `suite_fx.rs` in the engine loads pictures and applies colour, effects and text
-  (drawn with GDI). The preview and the export both use it, so what is seen is what is
-  exported.
-- `suite_play.rs` plays the timeline's sound through WASAPI and keeps the clock the
-  preview's pictures follow.
-- `suite_export.rs` renders the timeline offline and writes MP4 or MOV through the
-  engine's `OfflineVideo`, or a still frame as PNG or JPEG.
+- A running Suite is found by its hidden host window, class `KaleidoSuiteHost`. The
+  paths go to it as `WM_COPYDATA` with `dwData` `0x4B53_0001`: UTF-16, joined by `\0`,
+  at most 64 paths a message, sent with `SendMessageTimeoutW` (2 s, abort if hung) so a
+  stuck Suite never stops the window. An empty list only brings Suite to the front.
+- Without one running, Suite is started: the exe `KALEIDO_SUITE_EXE` names, else the
+  `InstallLocation` of its uninstall key (`{9D2E4EA7-07F4-4A83-B08B-2CD528374DB0}_is1`,
+  HKCU then HKLM), else `%LOCALAPPDATA%\Programs\Kaleido Suite\KaleidoSuite.exe`. Up to
+  64 paths go on its command line; with more it starts with none and gets them by
+  `WM_COPYDATA` once its host window is up. A start that fails says why.
+- A run with `KALEIDO_DATA` set looks only for `KaleidoSuiteHostTest`, starts only the
+  Suite `KALEIDO_SUITE_EXE` names and runs it with `KALEIDO_SUITE_DATA` set to
+  `KALEIDO_DATA\Suite`, so a test never reaches the user's own Suite. The tests call an
+  inner `open_with` that takes the class and the exe, and never read the environment.
+- With no Suite found, a modal says it is not installed and offers "Get Kaleido Suite",
+  its latest release on GitHub.
 
 ## Testing
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p kaleido` draws the real window from made-up engine
   state, off screen, to `target/shots/wall.png` (and a picture for each mode and
-  size), `library.png`, `suite.png` and the settings pages, and the overlay, painted
+  size), `library.png`, `suite-missing.png` (the modal when Kaleido Suite is not installed) and the settings pages, and the overlay, painted
   on the CPU, to `overlay.png`, which must match egui's own render of it, and the
   switcher, painted on the CPU, to
   `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,
@@ -531,7 +533,7 @@ hotkey overlay.
 
 The top bar: on the left the name and the three modes, each a compact pill with how
 it is doing (its name on hover; a click shows that mode's tiles in Studio); in the
-middle the views, Studio · Library · Suite, the one on show lit white; on the right
+middle the views, Studio · Library, the one on show lit white; on the right
 the overlay's key, Save clip, which works from every view, and the settings gear. On
 2026-11-22 five carbon-fibre finishes for the window were compared, and Flat was
 kept: plain charcoal tiles, no texture.

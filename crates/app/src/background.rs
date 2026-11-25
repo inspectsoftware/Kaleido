@@ -68,6 +68,8 @@ pub struct Shared {
     pub quit: Arc<AtomicBool>,
     /// The user chose "Check for updates" in the tray menu.
     pub check_update: Arc<AtomicBool>,
+    /// The user chose "Open Kaleido Suite" in the tray menu.
+    pub open_suite: Arc<AtomicBool>,
     /// Set by the window to end the thread.
     pub stop: Arc<AtomicBool>,
     /// The hotkeys, in the order of what they set off (see `State::hotkeys`):
@@ -97,8 +99,6 @@ pub struct Shared {
     pub switch_keys: Arc<Mutex<[String; 3]>>,
     /// The pairs the switcher offers, the one used last first.
     pub stage_pairs: Arc<Mutex<Vec<String>>>,
-    /// Optional tab to switch to when showing the window (0 Studio, 1 Suite, 2 Library).
-    pub open_tab: Arc<Mutex<Option<usize>>>,
     /// Current output folder, for "Open recordings folder" in the tray menu.
     pub folder: Arc<Mutex<std::path::PathBuf>>,
 }
@@ -297,12 +297,9 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                         let clip_secs = shared.clip.load(Relaxed);
                         match menu(window, &snap, replay_on, mic_on, clip_secs, &registered, &switch_text(&shared)) {
                             MENU_OPEN => shared.show.store(true, Relaxed),
-                            MENU_SUITE => {
-                                *shared.open_tab.lock().unwrap() = Some(1);
-                                shared.show.store(true, Relaxed);
-                            }
+                            MENU_SUITE => shared.open_suite.store(true, Relaxed),
                             MENU_LIBRARY => {
-                                *shared.open_tab.lock().unwrap() = Some(2);
+                                shared.show_view.store(2, Relaxed);
                                 shared.show.store(true, Relaxed);
                             }
                             MENU_TOGGLE_REPLAY => {
@@ -497,7 +494,7 @@ unsafe fn menu(
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Kaleido"));
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SUITE, w!("Open Suite"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SUITE, w!("Open Kaleido Suite"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_LIBRARY, w!("Open Library"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 

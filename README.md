@@ -6,8 +6,8 @@ Kaleido is a screen recorder and instant-replay clipper for Windows, written in 
 It captures on the GPU (Desktop Duplication for displays, Windows Graphics Capture for
 windows), encodes once with the graphics card's hardware encoder (H.264, HEVC or AV1
 through Media Foundation), and writes fragmented MP4 that stays playable if the process
-is killed. It also has a library for what it saved and a small photo and video editor,
-Suite.
+is killed. It also has a library for what it saved. Kaleido Suite, a photo and video
+editor installed on its own, opens the library's files.
 
 ![The Studio view, rendered off screen by the test suite from made-up engine state](docs/studio.png)
 
@@ -56,9 +56,9 @@ Suite.
   date, kind or what the file holds ("1080p", "60 fps", "hevc"), filters by kind and
   length, favorites and tags. A lossless trim that copies every audio track, Save as
   GIF, an integrity check, and delete to the Recycle Bin.
-- **Suite.** A non-destructive editor: a media bin, a timeline with text, video/photo
-  and audio tracks, colour correction, effects, text overlays, a preview with sound,
-  and export to MP4, MOV, PNG or JPEG with a hardware codec.
+- **Open in Kaleido Suite.** Library files open in
+  [Kaleido Suite](https://github.com/inspectsoftware/Kaleido-Suite), a photo and video
+  editor installed separately. Without it, Kaleido says so and links to its download.
 - **Background running.** Closing the window keeps Kaleido in the tray with replay and
   hotkeys running. It can start with Windows, Windows restarts it after a crash or a
   hang, and only one copy runs at a time. An optional storage limit deletes the oldest
@@ -110,7 +110,8 @@ Restart" downloads the setup, runs it silently and starts Kaleido again.
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
 Kaleido's only network traffic is the update check and the download of a new setup,
-both from GitHub. The hidden streaming feature would add an RTMP connection to the
+both from GitHub, and opening the Kaleido Suite download page in your browser when you
+ask for it. The hidden streaming feature would add an RTMP connection to the
 chosen service, but only once a stream is started. There is no telemetry, analytics or
 crash reporting.
 
@@ -170,9 +171,9 @@ need `ffmpeg`, `ffprobe` and `ffplay` on `PATH`, and one plays a quiet tone.
 
 | Path | What it holds |
 |---|---|
-| `crates/engine` | `kaleido-engine`: capture, GPU conversion, hardware encoding, sound, the replay buffer, the file writers, reading back, trimming, GIF, the output window, alerts, Suite rendering and export |
+| `crates/engine` | `kaleido-engine`: capture, GPU conversion, hardware encoding, sound, the replay buffer, the file writers, reading back, trimming, GIF, the output window, alerts, the offline video writer |
 | `crates/engine/tests/hardware.rs` | The ignored tests that run the engine on real hardware |
-| `crates/app` | `kaleido`, the exe: the window (Studio, Library, Suite), settings, hotkeys, tray, overlay, switcher, updater |
+| `crates/app` | `kaleido`, the exe: the window (Studio, Library), settings, hotkeys, tray, overlay, switcher, updater |
 | `crates/app/assets` | The icon and logo renders; the icons are built into the exe |
 | `installer` | The Inno Setup 6 script and the third-party licence notices it installs |
 | `tools/release.ps1` | The maintainer's release script |

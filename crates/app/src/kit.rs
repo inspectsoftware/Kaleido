@@ -56,7 +56,6 @@ pub mod ico {
     pub const FOLDER: &str = "\u{E838}";
     pub const DOWN: &str = "\u{E70D}";
     pub const PLAY: &str = "\u{E768}";
-    pub const PAUSE: &str = "\u{E769}";
     pub const SEARCH: &str = "\u{E721}";
     pub const STAR: &str = "\u{E734}";
     pub const STAR_FILL: &str = "\u{E735}";
@@ -65,12 +64,7 @@ pub mod ico {
     pub const CHECK: &str = "\u{E73E}";
     pub const PLUS: &str = "\u{E710}";
     pub const CLOSE: &str = "\u{E711}";
-    pub const UP: &str = "\u{E70E}";
-    pub const MUSIC: &str = "\u{E8D6}";
-    pub const TEXT: &str = "\u{E8D2}";
     pub const FILM: &str = "\u{E8B2}";
-    pub const SAVE: &str = "\u{E74E}";
-    pub const HELP: &str = "\u{E897}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }
@@ -246,19 +240,6 @@ pub fn fade_scroll<R>(p: &Painter, out: &scroll_area::ScrollAreaOutput<R>, bg: C
 
 pub fn card(ui: &Ui, r: Rect, fill: Color32) {
     ui.painter().rect_filled(r, R, fill);
-}
-
-/// A tile as the wall draws one, flatter: its name in spaced capitals on the
-/// left, a quiet note on the right. Returns the rect under the header. A `live`
-/// tile, one you can operate, lights its edge while the pointer is on it.
-pub fn tile(ui: &Ui, r: Rect, name: &str, note: &str, live: bool) -> Rect {
-    let p = ui.painter();
-    p.rect_filled(r, 12.0, PANEL);
-    let hot = live && ui.rect_contains_pointer(r);
-    outline(p, r, 12.0, 1.0, if hot { BORDER_HOT } else { BORDER });
-    p.text(r.left_top() + vec2(16.0, 22.0), Align2::LEFT_CENTER, name.to_uppercase(), sb(11.5), DIM);
-    p.text(r.right_top() + vec2(-16.0, 22.0), Align2::RIGHT_CENTER, note, sb(11.0), FAINT);
-    Rect::from_min_max(r.left_top() + vec2(16.0, 42.0), r.max - vec2(16.0, 14.0))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -473,24 +454,6 @@ pub fn well_button(ui: &Ui, r: Rect, salt: impl Salt, text: &str) -> Response {
     card(ui, r, if resp.hovered() { Color32::from_rgb(36, 36, 36) } else { SUNK });
     ui.painter().text(pos2(r.left() + 14.0, r.center().y - 1.0), Align2::LEFT_CENTER, text, f(13.5), TEXT);
     resp
-}
-
-/// A horizontal slider: a dark well with a white fill and thumb.
-/// Returns `Some(new_val)` when dragged or clicked.
-pub fn slider(ui: &Ui, r: Rect, salt: impl Salt, value: f32, lo: f32, hi: f32) -> Option<f32> {
-    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click_and_drag());
-    let span = (hi - lo).max(f32::EPSILON);
-    let t = ((value - lo) / span).clamp(0.0, 1.0);
-    let y = r.center().y;
-    let p = ui.painter();
-    p.hline(r.x_range(), y, Stroke::new(3.0, SUNK));
-    let x = lerp(r.left()..=r.right(), t);
-    p.hline(r.left()..=x, y, Stroke::new(3.0, LIT));
-    p.circle_filled(pos2(x, y), if resp.hovered() || resp.dragged() { 6.0 } else { 5.0 }, TEXT);
-    resp.interact_pointer_pos().map(|pos| {
-        let nt = ((pos.x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0);
-        lo + nt * span
-    })
 }
 
 /// Like `elide`, but drops the start: the end of a path says more than its drive.
