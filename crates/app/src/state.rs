@@ -45,6 +45,8 @@ pub enum Action {
     /// Mark this moment in the recording and in instant replay.
     #[allow(dead_code)]
     Bookmark,
+    /// Export a file's bookmarks as a CMX 3600 `.edl` file beside it.
+    ExportEdl(PathBuf, f32, Vec<f32>),
     /// Go live, or end the stream. Nothing asks for it while the Stream page is hidden.
     #[allow(dead_code)]
     Stream,
@@ -65,8 +67,8 @@ pub enum Ask {
     Thumbnail(PathBuf),
     /// The picture a video shows at a moment, for the trim view.
     Frame(PathBuf, Duration),
-    /// Save the part of a video between two moments as a new file beside it.
-    Trim(PathBuf, Duration, Duration),
+    /// Save the part of a video between two moments as a new file beside it, preserving bookmarks.
+    Trim(PathBuf, Duration, Duration, Vec<Duration>),
     /// Read a video through, to see that it is whole.
     Verify(PathBuf),
     /// Save the part of a video between two moments as a GIF beside it.

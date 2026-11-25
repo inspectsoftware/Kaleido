@@ -57,11 +57,11 @@ pub use encode::{Codec, RateControl, codecs};
 pub use encode::limit_encoders;
 pub use fmp4::Container;
 pub use gif::gif;
-pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, read_picture_bgra, running, save_picture, thumbnail_file};
+pub use desktop::{Foreground, OpenWindow, export_edl, foreground, forget, format_edl, keep_marks, marks, open_windows, read_picture_bgra, running, save_picture, thumbnail_file};
 pub use offline::OfflineVideo;
 pub use playback::{MediaPlayer, PlaybackState};
 pub use probe::{Info, probe};
-pub use reader::{Viewer, trim, verify};
+pub use reader::{Viewer, offset_marks, trim, trim_with_marks, verify};
 pub use shrink::{ShrinkPlan, shrink_plan, shrink_video};
 pub use sound::{Sound, decode_full};
 #[doc(hidden)]

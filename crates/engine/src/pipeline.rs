@@ -1619,12 +1619,13 @@ pub(crate) fn write_clip(path: PathBuf, packets: Vec<replay::Stored>, formats: F
         let written = (|| {
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
             let mut reader = replay::Reader::default();
-            // Windows' writer cannot hold AV1 or HDR10 `colr` metadata: our own writes the clip.
-            if formats.video.codec == Codec::Av1 || formats.video.hdr {
+            // Windows' writer cannot hold AV1, HDR10 `colr` metadata, or embedded chapter markers: our own writes the clip.
+            if formats.video.codec == Codec::Av1 || formats.video.hdr || !marks.is_empty() {
                 let mut file = Fmp4::create(&path, &formats.video, &formats.names)?;
                 for stored in &packets {
                     file.write(&reader.load(stored)?)?;
                 }
+                file.set_marks(&marks);
                 return Ok(file.finish()?);
             }
             let mut mux = Mux::create(&path, &formats.sink.0, &formats.sink.1)?;
@@ -1735,7 +1736,10 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: O
             }
         }
         match file {
-            Some(file) => file.finish().map(|()| true),
+            Some(mut file) => {
+                file.set_marks(&marks);
+                file.finish().map(|()| true)
+            }
             None => Ok(false),
         }
     })();

@@ -104,6 +104,46 @@ pub(crate) fn is_fragmented_file(file: &Path) -> bool {
     read_mp4_meta(file).1
 }
 
+/// Reads embedded Nero `udta/chpl` chapter timestamps from an MP4 file's `moov` box.
+pub fn read_mp4_chapters(file: &Path) -> Vec<Duration> {
+    let Ok(mut f) = std::fs::File::open(file) else { return Vec::new() };
+    let mut head = vec![0u8; 512 * 1024];
+    let n = f.read(&mut head).unwrap_or(0);
+    head.truncate(n);
+    parse_mp4_chapters(&head)
+}
+
+/// Parses Nero `moov/udta/chpl` chapter timestamps (100 ns ticks) from MP4 header bytes.
+pub(crate) fn parse_mp4_chapters(data: &[u8]) -> Vec<Duration> {
+    let Some(moov) = find_box(data, b"moov") else { return Vec::new() };
+    let Some(udta) = find_box(moov, b"udta") else { return Vec::new() };
+    let Some(chpl) = find_box(udta, b"chpl") else { return Vec::new() };
+    if chpl.len() < 5 {
+        return Vec::new();
+    }
+    let version = chpl[0];
+    let mut at = if version == 1 { 8 } else { 4 };
+    if at >= chpl.len() {
+        return Vec::new();
+    }
+    let count = chpl[at] as usize;
+    at += 1;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if at + 9 > chpl.len() {
+            break;
+        }
+        let ticks = u64::from_be_bytes(chpl[at..at + 8].try_into().unwrap());
+        let name_len = chpl[at + 8] as usize;
+        at += 9 + name_len;
+        if at > chpl.len() {
+            break;
+        }
+        out.push(Duration::from_nanos(ticks.saturating_mul(100)));
+    }
+    out
+}
+
 fn read_mp4_meta(file: &Path) -> (Vec<String>, bool) {
     let Ok(mut f) = std::fs::File::open(file) else { return (Vec::new(), false) };
     let mut head = vec![0u8; 512 * 1024];

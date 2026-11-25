@@ -480,10 +480,45 @@ pub fn keep_marks(folder: &Path, of: &Path, marks: &[i64]) {
     let _ = std::fs::write(marks_file(folder, of), lines.join("\n"));
 }
 
-/// The bookmarks set while a file was made, as times in the file.
+/// The bookmarks set while a file was made, as times in the file. Reads Kaleido's
+/// sidecar `.marks` file first and falls back to embedded MP4 `udta/chpl` chapters
+/// so bookmarks survive moving the video to another folder or PC.
 pub fn marks(folder: &Path, of: &Path) -> Vec<Duration> {
     let kept = std::fs::read_to_string(marks_file(folder, of)).unwrap_or_default();
-    kept.lines().filter_map(|line| line.trim().parse().ok()).map(Duration::from_millis).collect()
+    let sidecar: Vec<Duration> = kept.lines().filter_map(|line| line.trim().parse().ok()).map(Duration::from_millis).collect();
+    if !sidecar.is_empty() {
+        return sidecar;
+    }
+    crate::probe::read_mp4_chapters(of)
+}
+
+/// Formats bookmarks as a CMX 3600 EDL with Resolve/Premiere marker comments.
+pub fn format_edl(title: &str, fps: f32, marks: &[Duration]) -> String {
+    let rate = if fps >= 1.0 && fps.is_finite() { fps.round() as u64 } else { 60 };
+    let tc = |frames: u64| {
+        let f = frames % rate;
+        let total_s = frames / rate;
+        let s = total_s % 60;
+        let m = (total_s / 60) % 60;
+        let h = total_s / 3600;
+        format!("{h:02}:{m:02}:{s:02}:{f:02}")
+    };
+    let clean_title: String = title.chars().filter(|c| !c.is_control()).collect();
+    let mut out = format!("TITLE: {}\nFCM: NON-DROP FRAME\n\n", if clean_title.is_empty() { "Kaleido" } else { clean_title.as_str() });
+    for (i, mark) in marks.iter().enumerate() {
+        let start = (mark.as_secs_f64() * rate as f64).round() as u64;
+        let end = start + 1;
+        let a = tc(start);
+        let b = tc(end);
+        let n = i + 1;
+        out.push_str(&format!("{n:03}  001      V     C        {a} {b} {a} {b}\n|C:ResolveColorBlue |M:Bookmark {n} |D:1\n\n"));
+    }
+    out
+}
+
+/// Writes bookmarks to a CMX 3600 `.edl` file importable by DaVinci Resolve and Premiere Pro.
+pub fn export_edl(path: &Path, title: &str, fps: f32, marks: &[Duration]) -> std::io::Result<()> {
+    std::fs::write(path, format_edl(title, fps, marks))
 }
 
 /// Writes tightly packed RGBA pixels as a PNG or a JPEG, with Windows' own codecs.
@@ -568,5 +603,15 @@ mod tests {
         assert_eq!(super::file_name("Ends with dots..."), "Ends with dots");
         assert_eq!(super::file_name("<>|"), "Unnamed");
         assert_eq!(super::file_name(&"x".repeat(100)).len(), 60);
+    }
+
+    #[test]
+    fn edl_formats_cmx3600_markers_with_smpte_timecodes() {
+        let edl = super::format_edl("Starfall Match", 60.0, &[std::time::Duration::from_millis(12_500), std::time::Duration::from_secs(3661)]);
+        assert!(edl.starts_with("TITLE: Starfall Match\nFCM: NON-DROP FRAME\n"));
+        assert!(edl.contains("001  001      V     C        00:00:12:30 00:00:12:31 00:00:12:30 00:00:12:31"));
+        assert!(edl.contains("|C:ResolveColorBlue |M:Bookmark 1 |D:1"));
+        assert!(edl.contains("002  001      V     C        01:01:01:00 01:01:01:01 01:01:01:00 01:01:01:01"));
+        assert!(edl.contains("|C:ResolveColorBlue |M:Bookmark 2 |D:1"));
     }
 }

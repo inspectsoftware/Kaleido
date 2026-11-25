@@ -69,6 +69,7 @@ pub mod ico {
     pub const PLUS: &str = "\u{E710}";
     pub const CLOSE: &str = "\u{E711}";
     pub const FILM: &str = "\u{E8B2}";
+    pub const BOOKMARK: &str = "\u{E7C1}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }

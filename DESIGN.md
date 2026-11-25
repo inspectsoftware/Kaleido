@@ -292,9 +292,10 @@ are lines in the settings file.
 - The trim view takes the cards' place: the video's picture at the moment picked,
   and a track with the part to keep and the file's bookmarks. The reader thread
   keeps one `Viewer` open for it and answers only the newest moment asked for.
-- Bookmarks (`Command::Bookmark`) are kept by the engine beside the thumbnail,
-  as times in the file: with the running recording, and with each clip that
-  reaches back to them.
+- Bookmarks (`Command::Bookmark`) are kept by the engine beside the thumbnail AND
+  embedded into the MP4 `moov/udta/chpl` chapter box (patched into a crash-safe `free`
+  slot on `finish`), read back from MP4 chapters if the sidecar is absent, preserved and
+  offset across trims, and exportable as CMX 3600 `.edl` marker files from Library details.
 
 - Tags are the user's own words for a file, kept in the settings file and searched
   with everything else. `verify` reads a video through without decoding it.
@@ -498,7 +499,8 @@ integrated GPU, Windows 10 LTSC 21H2.
   a release runs them with H.264 only.
 - A recording's pieces reach the file through Windows' cache. A crash of Kaleido
   loses at most the last second; a power cut can lose the few seconds not yet on disk.
-- A trimmed copy does not carry the original's bookmarks, and its thumbnail is the
+- A trimmed copy preserves and offsets bookmarks falling within the trimmed range
+  (both in `.marks` and embedded MP4 `udta/chpl` chapters); its thumbnail starts as the
   original's.
 - The trim view decodes on the CPU, and going backwards decodes from the keyframe
   before: fine for looking, too slow to play. Without a decoder for the codec

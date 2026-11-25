@@ -613,6 +613,15 @@ impl App {
                     }
                 }
                 Action::Bookmark => self.engine.send(Command::Bookmark),
+                Action::ExportEdl(path, fps, marks) => {
+                    let edl_path = path.with_extension("edl");
+                    let title = path.file_stem().map_or_else(|| "Kaleido".to_owned(), |s| s.to_string_lossy().into_owned());
+                    let durs: Vec<Duration> = marks.into_iter().map(|secs| Duration::from_secs_f32(secs.max(0.0))).collect();
+                    match kaleido_engine::export_edl(&edl_path, &title, fps, &durs) {
+                        Ok(()) => state.say(format!("Exported {} bookmarks to {}", durs.len(), edl_path.file_name().unwrap_or_default().to_string_lossy()), false),
+                        Err(e) => state.say(format!("Could not export .edl: {e}"), true),
+                    }
+                }
                 Action::MarkPart(display, mode) => {
                     if self.marking.is_none() {
                         let now = match if mode == 1 { state.recorded() } else { state.target } {

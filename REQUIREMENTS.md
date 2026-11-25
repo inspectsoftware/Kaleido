@@ -105,7 +105,9 @@ wait until the engine is competitive.
       every 30 s to 10 min, every minute to 20, every 5 minutes to the hour
 - [x] Save replay without stopping the buffer
 - [x] Manual bookmarks during recording: Alt + B (by default) or the bookmark
-      button. Kept with the recording and shown on the trim view's track
+      button. Embedded in the MP4 as Nero `udta/chpl` chapter markers (portable across
+      PCs and players), preserved and offset across trims, shown on the trim view's
+      track, and exportable as CMX 3600 `.edl` markers for Resolve/Premiere
 - [~] Automatic recording when a game launches: a setting. A game is a program that
       fills its display, other than a browser or a film player; the recording starts
       when it comes to the front and stops when it ends. The deciding is tested; a

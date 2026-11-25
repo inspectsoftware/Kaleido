@@ -21,6 +21,9 @@ const PIECE: i64 = SECOND;
 /// Video time is counted in 1/90000 s, audio in samples.
 const VIDEO_SCALE: u64 = 90_000;
 const AUDIO_SCALE: u64 = 48_000;
+/// Space reserved as a `free` box inside `moov` so `finish` can patch in
+/// `udta/chpl` chapter markers in place without rewriting the file.
+const CHPL_RESERVE: usize = 4096;
 
 /// What the writer must know about the video before the first packet.
 #[derive(Clone)]
@@ -55,6 +58,10 @@ pub struct Fmp4 {
     /// Where in the file its length is to be written at the end, and how far
     /// the video has got.
     length_at: u64,
+    /// Where the reserved `free` box inside `moov` begins, for patching in `udta/chpl` chapters.
+    chpl_at: u64,
+    /// File-relative bookmark timestamps in 100 ns units to embed as MP4 chapters on `finish`.
+    marks: Vec<i64>,
     end: i64,
     codec: Codec,
 }
@@ -86,6 +93,7 @@ impl Fmp4 {
         let audio_tracks = audio.len();
         let mut head = Vec::new();
         let mut length_at = 0;
+        let mut chpl_at = 0;
         let ftyp: &[u8] = match container {
             Container::Mp4 => b"iso5\0\0\0\x01iso5iso6mp41",
             Container::Mov => b"qt  \x00\x00\x02\x00qt  ",
@@ -115,9 +123,19 @@ impl Fmp4 {
                     full(b, b"trex", 0, 0, |b| put(b, &[id, 1, 0, 0, 0]));
                 }
             });
+            chpl_at = b.len() as u64;
+            boxed(b, b"free", |b| b.resize(b.len() + CHPL_RESERVE - 8, 0));
         });
         file.write_all(&head)?;
-        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, end: 0, codec: video.codec })
+        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, chpl_at, marks: Vec::new(), end: 0, codec: video.codec })
+    }
+
+    /// Sets file-relative bookmark timestamps (100 ns units) to embed as MP4
+    /// `udta/chpl` chapter markers when `finish` is called.
+    pub fn set_marks(&mut self, marks: &[i64]) {
+        self.marks = marks.iter().copied().filter(|&m| m >= 0).collect();
+        self.marks.sort_unstable();
+        self.marks.dedup();
     }
 
     /// Adds a packet. Packets before the first video keyframe are skipped: a file
@@ -231,6 +249,41 @@ impl Fmp4 {
         self.file.write_all(&tail)?;
         let milliseconds = (self.end.max(0) as u64 * 1000) / SECOND as u64;
         self.file.seek_write(&milliseconds.to_be_bytes(), self.length_at)?;
+        if !self.marks.is_empty() {
+            let mut udta = Vec::new();
+            let mut entries = Vec::new();
+            // Overhead: udta(8) + chpl(8) + ver/flags(4) + reserved(4) + count(1) = 25 bytes.
+            // Leave either 0 or >= 8 bytes for the trailing `free` padding box.
+            let mut used = 25usize;
+            for (i, &pts) in self.marks.iter().take(255).enumerate() {
+                let label = format!("Bookmark {}", i + 1);
+                let need = 9 + label.len();
+                if used + need > CHPL_RESERVE || (CHPL_RESERVE - (used + need) > 0 && CHPL_RESERVE - (used + need) < 8) {
+                    break;
+                }
+                used += need;
+                entries.push((pts.max(0) as u64, label));
+            }
+            if !entries.is_empty() {
+                boxed(&mut udta, b"udta", |b| {
+                    full(b, b"chpl", 1, 0, |b| {
+                        put(b, &[0u32]);
+                        b.push(entries.len() as u8);
+                        for (ticks, label) in &entries {
+                            b.extend_from_slice(&ticks.to_be_bytes());
+                            b.push(label.len() as u8);
+                            b.extend_from_slice(label.as_bytes());
+                        }
+                    });
+                });
+                let rem = CHPL_RESERVE - udta.len();
+                if rem >= 8 {
+                    boxed(&mut udta, b"free", |b| b.resize(b.len() + rem - 8, 0));
+                }
+                debug_assert_eq!(udta.len(), CHPL_RESERVE);
+                self.file.seek_write(&udta, self.chpl_at)?;
+            }
+        }
         self.file.sync_all()
     }
 }
@@ -629,5 +682,22 @@ mod tests {
         assert_eq!(&bytes[colr + 8..colr + 15], &[0, 9, 0, 16, 0, 9, 0]);
         let hvcc = bytes.windows(4).position(|w| w == b"hvcC").expect("hvcC box");
         assert_eq!(&bytes[hvcc + 21..hvcc + 23], &[0xFA, 0xFA], "10-bit luma/chroma flags");
+    }
+
+    #[test]
+    fn chapters_are_embedded_in_moov_udta_chpl_and_read_back() {
+        let path = std::env::temp_dir().join(format!("kaleido-chpl-test-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
+        let mut file = Fmp4::create(&path, &video, &[]).unwrap();
+        file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND, key: true, data: vec![0, 0, 0, 1, 0x65, 1].into() }).unwrap();
+        file.set_marks(&[25_000_000, 120_000_000]);
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        // Box boundaries must still sum exactly to the file size.
+        let names: Vec<String> = boxes(&bytes).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["ftyp", "moov", "moof", "mdat", "mfra"]);
+        let chapters = crate::probe::parse_mp4_chapters(&bytes);
+        assert_eq!(chapters, [std::time::Duration::from_millis(2500), std::time::Duration::from_secs(12)]);
     }
 }

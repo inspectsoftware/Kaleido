@@ -90,14 +90,16 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                     }
                     (path, Found::Made(done.map(|()| (into, "Shrunk for Discord"))))
                 }
-                Ask::Trim(path, from, to) => {
+                Ask::Trim(path, from, to, marks) => {
                     let copy = unused(&path, " trim", "mp4");
-                    let done = kaleido_engine::trim(&path, from, to, &copy).map_err(|e| format!("The trimmed copy could not be saved: {}", e.message()));
-                    // The copy looks like the original until it has a thumbnail of its own.
-                    if let (Ok(()), Some(beside)) = (&done, &beside) {
+                    let done = kaleido_engine::trim_with_marks(&path, from, to, &copy, &marks).map_err(|e| format!("The trimmed copy could not be saved: {}", e.message()));
+                    // The copy looks like the original until it has a thumbnail of its own, and keeps shifted bookmarks.
+                    if let (Ok(shifted), Some(beside)) = (&done, &beside) {
                         let _ = std::fs::copy(kaleido_engine::thumbnail_file(beside, &path), kaleido_engine::thumbnail_file(beside, &copy));
+                        let ticks: Vec<i64> = shifted.iter().map(|d| (d.as_nanos() / 100) as i64).collect();
+                        kaleido_engine::keep_marks(beside, &copy, &ticks);
                     }
-                    (path, Found::Made(done.map(|()| (copy, "Trimmed copy saved"))))
+                    (path, Found::Made(done.map(|_| (copy, "Trimmed copy saved"))))
                 }
                 Ask::Verify(path) => (path.clone(), Found::Verified(kaleido_engine::verify(&path))),
                 Ask::Close => {
@@ -250,7 +252,8 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
     let part = (Duration::from_secs_f32(trim.from), Duration::from_secs_f32(trim.to));
     if button(ui, row.right(button_w(ui, ico::CUT, save, false)), "trim-save", ico::CUT, save, false, Kind::Plain).on_hover_text("The part between the two ends as a video, every sound track kept").clicked() && !trim.saving {
         trim.saving = true;
-        s.actions.push(Action::Ask(Ask::Trim(trim.path.clone(), part.0, part.1)));
+        let marks: Vec<Duration> = trim.marks.iter().map(|&secs| Duration::from_secs_f32(secs.max(0.0))).collect();
+        s.actions.push(Action::Ask(Ask::Trim(trim.path.clone(), part.0, part.1, marks)));
     }
     // Quick Discord target-size shrink (10 MB, 25 MB, 50 MB).
     for (mb, label) in [(50u64, "50 MB"), (25, "25 MB"), (10, "10 MB")] {
@@ -567,6 +570,16 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
                     s.say(format!("Shrinking to fit under {mb} MB…"), false);
                     s.actions.push(Action::Ask(Ask::Shrink(item.path.clone(), Duration::ZERO, len, mb << 20)));
                 }
+            }
+        }
+        let marks = s.details.get(&item.path).map(|d| d.marks.clone()).unwrap_or_default();
+        let fps = s.details.get(&item.path).and_then(|d| d.info.as_ref()).map_or(60.0, |i| i.fps);
+        let edl_y = shrink_y + 38.0;
+        if !marks.is_empty() && edl_y + 30.0 < foot.top() - 6.0 {
+            let label = format!("Export {} bookmark{} (.edl)", marks.len(), if marks.len() == 1 { "" } else { "s" });
+            let r = Rect::from_min_size(pos2(inner.left(), edl_y), vec2(inner.width(), 30.0));
+            if button(ui, r, "detail-edl", ico::BOOKMARK, &label, false, Kind::Plain).on_hover_text("Write a CMX 3600 .edl marker file beside this video for Resolve or Premiere").clicked() {
+                s.actions.push(Action::ExportEdl(item.path.clone(), fps, marks));
             }
         }
     }
