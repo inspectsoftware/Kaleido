@@ -2,11 +2,13 @@ use crate::{
     audio::{RATE, aac_encoder},
     convert::Converter,
     encode::{Codec, Encoder, RateControl, bytes},
-    fmp4::{Container, Fmp4},
+    fmp4::{Container, Fmp4, VideoFormat},
     reader::media_foundation,
     replay::{Packet, SECOND, Track},
 };
 use std::{
+    collections::VecDeque,
+    fs::File,
     mem::ManuallyDrop,
     path::{Path, PathBuf},
 };
@@ -25,8 +27,9 @@ use windows::{
 /// Writes a video from pictures made in memory, with a hardware encoder on any
 /// GPU that has one, into an MP4 or MOV file.
 ///
-/// Nothing is written until [`OfflineVideo::finish`]: dropping it unfinished
-/// leaves no file behind.
+/// The file is written as the pictures come, so memory stays the same however
+/// long the video is. Only [`OfflineVideo::finish`] completes it: dropping an
+/// `OfflineVideo` unfinished deletes the file it created.
 pub struct OfflineVideo {
     _device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -39,28 +42,30 @@ pub struct OfflineVideo {
     frames: i64,
     frame_dur: i64,
     video: Vec<Packet>,
-    audio: Vec<Packet>,
-    path: PathBuf,
-    container: Container,
+    output: Output,
 }
 
 impl OfflineVideo {
-    /// Gets ready to write `path`. `size` must be even and not zero in both
-    /// directions. `fps` is held to 1..=240 and the bit rate to at least
-    /// 200 kb/s. `sound` is 48 kHz stereo ([`crate::SAMPLE_RATE`]); the file
-    /// has an AAC track only when it is not silent.
+    /// Creates the file at `path` and gets ready to write it. Err if a file is
+    /// already there: it is never replaced. `size` must be even and not zero in
+    /// both directions. `fps` is held to 1..=240 and the bit rate to at least
+    /// 200 kb/s. `sound` is 48 kHz stereo ([`crate::SAMPLE_RATE`]); the file has
+    /// an AAC track only when it is not silent.
     #[allow(clippy::too_many_arguments)]
     pub fn create(path: &Path, container: Container, codec: Codec, size: (u32, u32), fps: u32, bitrate_kbps: u32, rate_control: RateControl, sound: &[[f32; 2]]) -> std::result::Result<Self, String> {
         let (width, height) = size;
         if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(format!("The video size {width}×{height} must be even and not zero."));
         }
+        let mut output = Output::claim(path, container)?;
         media_foundation();
         let fps = fps.clamp(1, 240);
         let bitrate_bps = bitrate_kbps.max(200) * 1000;
 
         let has_sound = sound.iter().any(|s| s[0].abs() > 1e-6 || s[1].abs() > 1e-6);
-        let audio = if has_sound { encode_aac_offline(sound, 192).map_err(|e| format!("Audio encode failed: {}", e.message()))? } else { Vec::new() };
+        if has_sound {
+            output.audio = encode_aac_offline(sound, 192).map_err(|e| format!("Audio encode failed: {}", e.message()))?.into();
+        }
 
         let (device, context, encoder) = create_encoder_on_any_gpu(codec, size, fps, bitrate_bps, rate_control)?;
         let bgra = create_texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET.0 as u32)
@@ -85,9 +90,7 @@ impl OfflineVideo {
             frames: 0,
             frame_dur: SECOND / fps as i64,
             video: Vec::new(),
-            audio,
-            path: path.to_path_buf(),
-            container,
+            output,
         })
     }
 
@@ -110,33 +113,76 @@ impl OfflineVideo {
         self.encoder.push_sync(nv12, self.frames * self.frame_dur, self.frame_dur).map_err(|e| format!("Encode failed: {}", e.message()))?;
         self.encoder.poll(&mut self.video).map_err(|e| format!("Encode poll failed: {}", e.message()))?;
         self.frames += 1;
+        self.output.write(&mut self.video, || self.encoder.format())
+    }
+
+    /// Encodes the pictures still in the encoder, writes the rest of the sound
+    /// and completes the file. On Err the file is deleted.
+    pub fn finish(mut self) -> std::result::Result<(), String> {
+        self.encoder.drain(&mut self.video).map_err(|e| format!("Encode drain failed: {}", e.message()))?;
+        self.output.write(&mut self.video, || self.encoder.format())?;
+        self.output.finish()
+    }
+}
+
+enum Stage {
+    Opened(File),
+    Writing(Fmp4),
+    Broken,
+    Finished,
+}
+
+struct Output {
+    path: PathBuf,
+    container: Container,
+    stage: Stage,
+    audio: VecDeque<Packet>,
+}
+
+impl Output {
+    fn claim(path: &Path, container: Container) -> std::result::Result<Self, String> {
+        let file = File::options().write(true).create_new(true).open(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => format!("{} already exists.", path.display()),
+            _ => format!("Could not create output file: {e}"),
+        })?;
+        Ok(Self { path: path.to_path_buf(), container, stage: Stage::Opened(file), audio: VecDeque::new() })
+    }
+
+    fn write(&mut self, video: &mut Vec<Packet>, format: impl FnOnce() -> Option<VideoFormat>) -> std::result::Result<(), String> {
+        if let Stage::Opened(_) = self.stage {
+            let Some(format) = format() else { return Ok(()) };
+            let Stage::Opened(file) = std::mem::replace(&mut self.stage, Stage::Broken) else { unreachable!() };
+            let names: Vec<String> = if self.audio.is_empty() { Vec::new() } else { vec!["Audio".to_owned()] };
+            self.stage = Stage::Writing(Fmp4::start(file, self.container, &format, &names).map_err(|e| format!("Could not write output file: {e}"))?);
+        }
+        let Stage::Writing(writer) = &mut self.stage else { return Err("The output file is no longer being written.".to_owned()) };
+        for picture in video.drain(..) {
+            while let Some(sound) = self.audio.front().filter(|sound| sound.pts < picture.pts) {
+                writer.write(sound).map_err(|e| format!("Write error: {e}"))?;
+                self.audio.pop_front();
+            }
+            writer.write(&picture).map_err(|e| format!("Write error: {e}"))?;
+        }
         Ok(())
     }
 
-    /// Encodes what is still waiting and writes the file, picture and sound in
-    /// time order.
-    pub fn finish(mut self) -> std::result::Result<(), String> {
-        self.encoder.drain(&mut self.video).map_err(|e| format!("Encode drain failed: {}", e.message()))?;
-        let format = self.encoder.format().ok_or_else(|| "Encoder produced no frames.".to_owned())?;
-        let names: Vec<String> = if self.audio.is_empty() { Vec::new() } else { vec!["Audio".to_owned()] };
-        let mut writer = Fmp4::create_container(&self.path, self.container, &format, &names).map_err(|e| format!("Could not create output file: {e}"))?;
-        let (mut vi, mut ai) = (0, 0);
-        while vi < self.video.len() || ai < self.audio.len() {
-            let take_video = match (self.video.get(vi), self.audio.get(ai)) {
-                (Some(v), Some(a)) => v.pts <= a.pts,
-                (Some(_), None) => true,
-                _ => false,
-            };
-            let packet = if take_video {
-                vi += 1;
-                &self.video[vi - 1]
-            } else {
-                ai += 1;
-                &self.audio[ai - 1]
-            };
-            writer.write(packet).map_err(|e| format!("Write error: {e}"))?;
+    fn finish(&mut self) -> std::result::Result<(), String> {
+        let Stage::Writing(mut writer) = std::mem::replace(&mut self.stage, Stage::Broken) else { return Err("Encoder produced no frames.".to_owned()) };
+        for sound in self.audio.drain(..) {
+            writer.write(&sound).map_err(|e| format!("Write error: {e}"))?;
         }
-        writer.finish().map_err(|e| format!("Finalize error: {e}"))
+        writer.finish().map_err(|e| format!("Finalize error: {e}"))?;
+        self.stage = Stage::Finished;
+        Ok(())
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if !matches!(self.stage, Stage::Finished) {
+            self.stage = Stage::Broken;
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

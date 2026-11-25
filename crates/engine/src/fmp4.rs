@@ -72,8 +72,15 @@ impl Fmp4 {
         Self::create_container(path, Container::Mp4, video, audio)
     }
 
-    /// Creates an MP4 or QuickTime MOV file with its header.
+    /// Creates an MP4 or QuickTime MOV file with its header, replacing any file
+    /// already at `path`.
     pub fn create_container(path: &Path, container: Container, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
+        Self::start(File::create(path)?, container, video, audio)
+    }
+
+    /// Writes the header into `file`, which must be open for writing and empty,
+    /// and goes on writing pieces into it.
+    pub fn start(mut file: File, container: Container, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
         let audio_tracks = audio.len();
         let mut head = Vec::new();
         let mut length_at = 0;
@@ -107,7 +114,6 @@ impl Fmp4 {
                 }
             });
         });
-        let mut file = File::create(path)?;
         file.write_all(&head)?;
         Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, end: 0, codec: video.codec })
     }

@@ -331,7 +331,6 @@ pub fn export_timeline(
     let mut photos = HashMap::new();
     for frame_idx in 0..total_frames {
         if cancel.load(Relaxed) {
-            let _ = std::fs::remove_file(&config.output_path);
             return Err("Export cancelled.".to_owned());
         }
         let t = frame_idx as f32 / fps as f32;
