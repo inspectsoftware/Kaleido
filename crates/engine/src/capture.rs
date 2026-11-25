@@ -40,6 +40,8 @@ pub struct Display {
     pub width: u32,
     pub height: u32,
     pub refresh: u32,
+    /// True when Windows has HDR enabled on this display.
+    pub hdr: bool,
     /// Where it is on the desktop, in pixels: left, top, right, bottom.
     pub area: [i32; 4],
 }
@@ -65,15 +67,18 @@ pub fn displays() -> Result<Vec<Display>> {
                 let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
                 let _ = EnumDisplaySettingsW(PCWSTR(desc.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode);
                 let area = desc.DesktopCoordinates;
+                let output1: IDXGIOutput1 = output.cast()?;
+                let (hdr, _) = crate::hdr::output_hdr_info(&output1);
                 found.push((area.left != 0 || area.top != 0, Display {
                     adapter: adapter.clone(),
-                    output: output.cast()?,
+                    output: output1,
                     name: String::new(),
                     // The mode's own size: the desktop rectangle is scaled for
                     // programs that are not DPI aware.
                     width: if mode.dmPelsWidth > 0 { mode.dmPelsWidth } else { (area.right - area.left) as u32 },
                     height: if mode.dmPelsHeight > 0 { mode.dmPelsHeight } else { (area.bottom - area.top) as u32 },
                     refresh: mode.dmDisplayFrequency,
+                    hdr,
                     area: [area.left, area.top, area.right, area.bottom],
                 }));
             }
@@ -85,7 +90,7 @@ pub fn displays() -> Result<Vec<Display>> {
         .into_iter()
         .enumerate()
         .map(|(i, (_, mut d))| {
-            d.name = format!("Display {} · {}×{}", i + 1, d.width, d.height);
+            d.name = if d.hdr { format!("Display {} · {}×{} · HDR", i + 1, d.width, d.height) } else { format!("Display {} · {}×{}", i + 1, d.width, d.height) };
             d
         })
         .collect())
@@ -186,8 +191,14 @@ pub struct Capture {
     pub origin: POINT,
     /// The newest desktop image, untouched.
     clean: ID3D11Texture2D,
-    /// `clean` plus the cursor: what gets encoded, previewed and saved.
+    /// `clean` plus the cursor: what gets encoded (SDR), previewed and saved.
     pub frame: ID3D11Texture2D,
+    /// Upright 10-bit BT.2020 PQ RGB texture populated on HDR displays when HDR10 encoding is requested.
+    pub hdr_frame: Option<ID3D11Texture2D>,
+    rotation: DXGI_MODE_ROTATION,
+    is_hdr: bool,
+    sdr_white_nits: f32,
+    surface_pass: Option<crate::hdr::SurfacePass>,
     clean_synced: bool,
     frame_dirty: bool,
     last_cursor: Option<(bool, isize, i32, i32, Option<bool>)>,
@@ -238,9 +249,11 @@ impl Capture {
 
     fn display_on(output: &IDXGIOutput1, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<Self> {
         unsafe {
-            let duplication = output.DuplicateOutput(&device)?;
+            let (is_hdr, sdr_white_nits) = crate::hdr::output_hdr_info(output);
+            let duplication = duplicate(output, &device, is_hdr)?;
             let desc = duplication.GetDesc();
-            let (width, height) = (desc.ModeDesc.Width, desc.ModeDesc.Height);
+            let rotation = desc.Rotation;
+            let (width, height) = crate::hdr::rotated_size(desc.ModeDesc.Width, desc.ModeDesc.Height, rotation);
             let area = output.GetDesc()?.DesktopCoordinates;
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let pointer = crate::pointer::Pointer::new(&device).ok();
@@ -249,7 +262,7 @@ impl Capture {
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, frame_misc)?;
             let mut target = None;
             let _ = device.CreateRenderTargetView(&frame, None, Some(&mut target));
-            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, camera: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, camera: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, hdr_frame: None, rotation, is_hdr, sdr_white_nits, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -330,7 +343,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let feed = WindowFeed { handle, monitor, pool, session, arrived, cursor: true, resized: None, border };
-            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), camera: None, duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), camera: None, duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, hdr_frame: None, rotation: DXGI_MODE_ROTATION_IDENTITY, is_hdr: false, sdr_white_nits: 80.0, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
                 capture.poll(Duration::from_millis(100))?;
@@ -350,12 +363,30 @@ impl Capture {
         let (width, height, name) = (feed.width, feed.height, feed.name.clone());
         let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
         let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
-        let mut capture = Self { pointer: None, target: None, device, context, output: None, window: None, camera: Some((feed, 0)), duplication: None, lost: None, recovered: 0, width, height, origin: POINT::default(), clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+        let mut capture = Self { pointer: None, target: None, device, context, output: None, window: None, camera: Some((feed, 0)), duplication: None, lost: None, recovered: 0, width, height, origin: POINT::default(), clean, frame, hdr_frame: None, rotation: DXGI_MODE_ROTATION_IDENTITY, is_hdr: false, sdr_white_nits: 80.0, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
         let patience = Instant::now() + Duration::from_secs(2);
         while !capture.seen && Instant::now() < patience {
             capture.poll(Duration::from_millis(50))?;
         }
         Ok((capture, name))
+    }
+
+    /// True when the captured display is currently running in Windows HDR mode.
+    pub fn is_hdr(&self) -> bool {
+        self.is_hdr
+    }
+
+    /// Allocates or releases the 10-bit BT.2020 PQ output texture for HDR10 encoding.
+    pub fn enable_hdr_output(&mut self, enable: bool) -> bool {
+        if enable && self.is_hdr {
+            if self.hdr_frame.is_none() {
+                self.hdr_frame = texture(&self.device, self.width, self.height, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_RENDER_TARGET, 0).ok();
+            }
+            self.hdr_frame.is_some()
+        } else {
+            self.hdr_frame = None;
+            false
+        }
     }
 
     /// A window is being captured, not a display.
@@ -493,13 +524,17 @@ impl Capture {
                     return Ok(());
                 }
                 let Some(output) = &self.output else { return Err(Error::from(E_HANDLE)) };
-                return match output.DuplicateOutput(&self.device) {
+                let (is_hdr, sdr_white_nits) = crate::hdr::output_hdr_info(output);
+                return match duplicate(output, &self.device, is_hdr) {
                     Ok(duplication) => {
-                        let mode = duplication.GetDesc().ModeDesc;
-                        // Another size: everything after capture was built for the old one.
-                        if (mode.Width, mode.Height) != (self.width, self.height) {
+                        let desc = duplication.GetDesc();
+                        let (w, h) = crate::hdr::rotated_size(desc.ModeDesc.Width, desc.ModeDesc.Height, desc.Rotation);
+                        // Another size or HDR mode transition: rebuild capture and encoder.
+                        if (w, h) != (self.width, self.height) || is_hdr != self.is_hdr {
                             return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
                         }
+                        self.rotation = desc.Rotation;
+                        self.sdr_white_nits = sdr_white_nits;
                         (self.duplication, self.lost) = (Some(duplication), None);
                         self.recovered += 1;
                         Ok(())
@@ -519,7 +554,21 @@ impl Capture {
                     // A frame with no present time carries no picture: it only moved
                     // the pointer, or it is the empty first frame of a new duplication.
                     if let (true, Some(resource)) = (info.LastPresentTime != 0, resource) {
-                        self.context.CopyResource(&self.frame, &resource.cast::<ID3D11Texture2D>()?);
+                        let acquired = resource.cast::<ID3D11Texture2D>()?;
+                        let mut adesc = D3D11_TEXTURE2D_DESC::default();
+                        acquired.GetDesc(&mut adesc);
+                        let is_scrgb = adesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+                        let needs_pass = is_scrgb || (self.rotation != DXGI_MODE_ROTATION_IDENTITY && self.rotation != DXGI_MODE_ROTATION_UNSPECIFIED);
+                        if needs_pass {
+                            if self.surface_pass.is_none() {
+                                self.surface_pass = crate::hdr::SurfacePass::new(&self.device).ok();
+                            }
+                            if let Some(pass) = &mut self.surface_pass {
+                                let _ = pass.run(&self.context, &acquired, &self.frame, self.hdr_frame.as_ref(), (self.width, self.height), self.rotation, is_scrgb, self.sdr_white_nits);
+                            }
+                        } else {
+                            self.context.CopyResource(&self.frame, &acquired);
+                        }
                         self.clean_synced = false;
                         self.frame_dirty = false;
                         self.last_cursor = None;
@@ -642,6 +691,21 @@ impl Capture {
                 let _ = surface.ReleaseDC(None);
             }
         }
+    }
+}
+
+/// Opens Desktop Duplication, requesting floating-point scRGB on HDR displays
+/// via `IDXGIOutput5::DuplicateOutput1` with fallback to `DuplicateOutput`.
+unsafe fn duplicate(output: &IDXGIOutput1, device: &ID3D11Device, hdr: bool) -> Result<IDXGIOutputDuplication> {
+    unsafe {
+        if hdr {
+            if let Ok(output5) = output.cast::<IDXGIOutput5>() {
+                if let Ok(dupl) = output5.DuplicateOutput1(device, 0, &[DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM]) {
+                    return Ok(dupl);
+                }
+            }
+        }
+        output.DuplicateOutput(device)
     }
 }
 

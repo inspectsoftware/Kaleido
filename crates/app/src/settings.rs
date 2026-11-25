@@ -78,6 +78,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.rc", "Rate control", "VBR saves disk on calm scenes and spends bits on fast motion. CQP targets constant visual quality. CBR holds a steady bit rate", Ctl::Seg(&["VBR", "CQP", "CBR"]), 0),
             item("video.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
             item("video.cfr", "Frame timing", "Constant (CFR) repeats missed slots so editors like Premiere Pro never drift audio. Variable (VFR) skips stalled frames", Ctl::Seg(&["Constant (CFR)", "Variable (VFR)"]), 0),
+            item("video.hdr", "HDR10 (10-bit)", "Records 10-bit BT.2020 PQ on an HDR display with HEVC or AV1. When off, HDR displays are automatically tone-mapped to accurate SDR", Ctl::Toggle, 0),
         ]),
         ("Sound", &[
             item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
@@ -102,6 +103,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("rec.rc", "Rate control", "VBR saves disk on calm scenes and spends bits on fast motion. CQP targets constant visual quality. CBR holds a steady bit rate", Ctl::Seg(&["VBR", "CQP", "CBR"]), 0),
             item("rec.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
             item("rec.cfr", "Frame timing", "Constant (CFR) repeats missed slots so editors like Premiere Pro never drift audio. Variable (VFR) skips stalled frames", Ctl::Seg(&["Constant (CFR)", "Variable (VFR)"]), 0),
+            item("rec.hdr", "HDR10 (10-bit)", "Records 10-bit BT.2020 PQ on an HDR display with HEVC or AV1. When off, HDR displays are automatically tone-mapped to accurate SDR", Ctl::Toggle, 0),
         ]),
         ("Sound", &[
             item("rec.system", "System audio", "Everything you hear", Ctl::Toggle, 1),

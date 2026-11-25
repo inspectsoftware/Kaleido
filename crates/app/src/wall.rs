@@ -1511,8 +1511,9 @@ fn t_video(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let p = ui.painter().clone();
     let b = frame(&p, r, T::Video, !s.snap.encoder.is_empty(), false, hot);
     let x = chevron(&p, r, hot);
+    let enc_label = if s.snap.hdr { format!("{} · HDR10", studio::encoder(&s.snap.encoder)) } else { studio::encoder(&s.snap.encoder) };
     if !s.snap.encoder.is_empty() {
-        chip(ui, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, "", &studio::encoder(&s.snap.encoder), Ch::On, "encoder");
+        chip(ui, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, "", &enc_label, Ch::On, "encoder");
     }
     let stats: [(&str, &'static str); 4] = [("Size", k("video.size", "rec.size")), ("Rate", k("video.rate", "rec.rate")), ("Codec", k("video.codec", "rec.codec")), ("Quality", k("video.quality", "rec.quality"))];
     let w = (b.width() - 18.0) / 4.0;

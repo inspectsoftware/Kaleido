@@ -649,6 +649,7 @@ impl State {
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
             rate_control: rate_control(self.get("video.rc"), [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")]),
             cfr: self.get("video.cfr") == 0,
+            hdr: self.get("video.hdr") == 1,
             resize: [kaleido_engine::Resize::Fit, kaleido_engine::Resize::Stretch, kaleido_engine::Resize::NewFile][self.get("video.resize")],
             extra_sources: self.engine_extras(),
             main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
@@ -713,6 +714,7 @@ impl State {
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("rec.bitrate")].map(|megabits: u32| megabits * 1_000_000),
             rate_control: rate_control(self.get("rec.rc"), [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")]),
             cfr: self.get("rec.cfr") == 0,
+            hdr: self.get("rec.hdr") == 1,
             system_audio: self.get("rec.system") == 1,
             microphone: self.get("rec.mic") == 1,
             separate_audio: self.get("rec.tracks") != 0,
@@ -720,7 +722,7 @@ impl State {
             audio_kilobits: [128, 160, 192][self.get("rec.arate")],
         };
         // The same as instant replay's: one encoder serves both, and the card keeps one free.
-        let same = ["size", "rate", "codec", "quality", "rc", "bitrate", "cfr"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
+        let same = ["size", "rate", "codec", "quality", "rc", "bitrate", "cfr", "hdr"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
             && [("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")].iter().all(|(a, b)| self.get(a) == self.get(b));
         (!same || own_part).then_some(profile)
     }
@@ -1053,7 +1055,7 @@ impl State {
             }
         }
         if !text.contains("rec.size=") {
-            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.rc", "video.rc"), ("rec.bitrate", "video.bitrate"), ("rec.cfr", "video.cfr"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
+            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.rc", "video.rc"), ("rec.bitrate", "video.bitrate"), ("rec.cfr", "video.cfr"), ("rec.hdr", "video.hdr"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
                 self.values.insert(own, self.values[shared]);
             }
         }

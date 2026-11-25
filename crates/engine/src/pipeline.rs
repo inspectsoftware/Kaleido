@@ -169,10 +169,10 @@ pub(crate) fn automatic_bitrate(size: (u32, u32), fps: u32, quality: Quality) ->
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>, crate::RateControl, bool, Option<crate::RecordProfile>);
+type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>, crate::RateControl, bool, bool, Option<crate::RecordProfile>);
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate, settings.rate_control, settings.cfr, settings.record.clone())
+    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate, settings.rate_control, settings.cfr, settings.hdr, settings.record.clone())
 }
 
 /// Frame indices to push for constant frame rate enforcement when advancing from
@@ -198,6 +198,7 @@ struct RecordOut {
     fps: u32,
     bitrate: u32,
     codec: Codec,
+    hdr: bool,
     /// Its sound's tracks and bit rate, for the file's formats.
     kind: (Layout, u32),
     to_encoder: Converter,
@@ -713,6 +714,7 @@ struct Pipeline {
     output: (u32, u32),
     fps: u32,
     bitrate: u32,
+    hdr: bool,
     to_encoder: Converter,
     ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     to_preview: Converter,
@@ -832,9 +834,13 @@ pub(crate) fn device_manager(device: &ID3D11Device) -> Result<IMFDXGIDeviceManag
 }
 
 pub(crate) fn encoder_ring(device: &ID3D11Device, to_encoder: &Converter, output: (u32, u32)) -> Result<Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>> {
+    encoder_ring_format(device, to_encoder, output, DXGI_FORMAT_NV12)
+}
+
+fn encoder_ring_format(device: &ID3D11Device, to_encoder: &Converter, output: (u32, u32), format: DXGI_FORMAT) -> Result<Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>> {
     (0..RING)
         .map(|_| {
-            let texture = capture::texture(device, output.0, output.1, DXGI_FORMAT_NV12, D3D11_BIND_RENDER_TARGET, 0)?;
+            let texture = capture::texture(device, output.0, output.1, format, D3D11_BIND_RENDER_TARGET, 0)?;
             let view = to_encoder.target(&texture)?;
             Ok((texture, view))
         })
@@ -853,7 +859,7 @@ pub(crate) fn wait_until(deadline: Instant) {
 
 impl Pipeline {
     fn open(settings: &Settings, alerts: Board, sounds: Deck, epoch: Instant, shared: Arc<Shared>) -> Result<Self> {
-        let (capture, name, refresh, part) = open_capture(settings.source)?;
+        let (mut capture, name, refresh, part) = open_capture(settings.source)?;
         let ((width, height), output) = sizes(&capture, part, settings.height);
         let scale = (PREVIEW.0 as f64 / width as f64).min(PREVIEW.1 as f64 / height as f64).min(1.0);
         let small = ((width as f64 * scale) as u32 & !1, (height as f64 * scale) as u32 & !1);
@@ -863,10 +869,33 @@ impl Pipeline {
         let fps = recorded.as_ref().map_or(enc_fps, |own| own.fps.clamp(1, 240).max(enc_fps));
         let bitrate = settings.bitrate.unwrap_or(automatic_bitrate(output, enc_fps, settings.quality));
 
+        let want_hdr = settings.hdr && capture.is_hdr() && matches!(settings.codec, Codec::Hevc | Codec::Av1);
+        let rec_want_hdr = recorded.as_ref().is_some_and(|own| own.hdr && capture.is_hdr() && matches!(own.codec, Codec::Hevc | Codec::Av1));
+        if want_hdr || rec_want_hdr {
+            capture.enable_hdr_output(true);
+        }
+
         let (device, context) = (&capture.device, &capture.context);
         let manager = device_manager(device)?;
         let from = (capture.width, capture.height);
-        let to_encoder = Converter::new(device, context, &capture.frame, from, part, output, enc_fps, true)?;
+        let (to_encoder, ring, hdr) = match (want_hdr, capture.hdr_frame.as_ref()) {
+            (true, Some(hdr_src)) => match Converter::new_with_hdr(device, context, hdr_src, from, part, output, enc_fps, true, true).and_then(|conv| {
+                let ring = encoder_ring_format(device, &conv, output, DXGI_FORMAT_P010)?;
+                Ok((conv, ring))
+            }) {
+                Ok((conv, ring)) => (conv, ring, true),
+                Err(_) => {
+                    let conv = Converter::new(device, context, &capture.frame, from, part, output, enc_fps, true)?;
+                    let ring = encoder_ring(device, &conv, output)?;
+                    (conv, ring, false)
+                }
+            },
+            _ => {
+                let conv = Converter::new(device, context, &capture.frame, from, part, output, enc_fps, true)?;
+                let ring = encoder_ring(device, &conv, output)?;
+                (conv, ring, false)
+            }
+        };
         let rec = match &recorded {
             Some(own) => {
                 // Its own part of the display, or replay's.
@@ -879,13 +908,28 @@ impl Pipeline {
                 };
                 let (_, out) = sizes(&capture, own_part, own.height);
                 let rec_fps = own.fps.clamp(1, 240);
-                let converter = Converter::new(device, context, &capture.frame, from, own_part, out, rec_fps, true)?;
-                let ring = encoder_ring(device, &converter, out)?;
-                Some(RecordOut { output: out, fps: rec_fps, bitrate: own.bitrate.unwrap_or(automatic_bitrate(out, rec_fps, own.quality)), codec: own.codec, kind: (layout(own), own.audio_kilobits), to_encoder: converter, ring, encoder: None, audio: None, warming: false, frame: None })
+                let (converter, ring, rec_hdr) = match (rec_want_hdr, capture.hdr_frame.as_ref()) {
+                    (true, Some(hdr_src)) => match Converter::new_with_hdr(device, context, hdr_src, from, own_part, out, rec_fps, true, true).and_then(|conv| {
+                        let ring = encoder_ring_format(device, &conv, out, DXGI_FORMAT_P010)?;
+                        Ok((conv, ring))
+                    }) {
+                        Ok((conv, ring)) => (conv, ring, true),
+                        Err(_) => {
+                            let conv = Converter::new(device, context, &capture.frame, from, own_part, out, rec_fps, true)?;
+                            let ring = encoder_ring(device, &conv, out)?;
+                            (conv, ring, false)
+                        }
+                    },
+                    _ => {
+                        let conv = Converter::new(device, context, &capture.frame, from, own_part, out, rec_fps, true)?;
+                        let ring = encoder_ring(device, &conv, out)?;
+                        (conv, ring, false)
+                    }
+                };
+                Some(RecordOut { output: out, fps: rec_fps, bitrate: own.bitrate.unwrap_or(automatic_bitrate(out, rec_fps, own.quality)), codec: own.codec, hdr: rec_hdr, kind: (layout(own), own.audio_kilobits), to_encoder: converter, ring, encoder: None, audio: None, warming: false, frame: None })
             }
             None => None,
         };
-        let ring = encoder_ring(device, &to_encoder, output)?;
         let to_preview = Converter::new(device, context, &capture.frame, from, part, small, fps, false)?;
         let preview = capture::texture(device, small.0, small.1, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
         let preview_view = to_preview.target(&preview)?;
@@ -903,6 +947,7 @@ impl Pipeline {
             output,
             fps,
             bitrate,
+            hdr,
             to_encoder,
             ring,
             to_preview,
@@ -1037,14 +1082,32 @@ impl Pipeline {
                     shared.yield_encoders.store(true, Relaxed);
                     e
                 };
-                let encoder = match Encoder::new_with_mode(&self.manager, settings.codec, self.output, self.enc_fps, rate(settings.codec), settings.rate_control) {
-                    Ok(encoder) => encoder,
-                    // Every GPU that encodes at all has H.264.
-                    Err(_) if settings.codec != Codec::H264 => {
-                        shared.fail(format!("This display's graphics card cannot encode {:?}. Using H.264", settings.codec));
-                        Encoder::new_with_mode(&self.manager, Codec::H264, self.output, self.enc_fps, self.bitrate, settings.rate_control).map_err(given_up)?
+                let encoder = if self.hdr {
+                    match Encoder::new_with_hdr(&self.manager, settings.codec, self.output, self.enc_fps, rate(settings.codec), settings.rate_control, true) {
+                        Ok(encoder) => encoder,
+                        Err(_) => {
+                            self.hdr = false;
+                            let from = (self.capture.width, self.capture.height);
+                            self.to_encoder = Converter::new(&self.capture.device, &self.capture.context, &self.capture.frame, from, self.part, self.output, self.enc_fps, true)?;
+                            self.ring = encoder_ring(&self.capture.device, &self.to_encoder, self.output)?;
+                            shared.fail(format!("This GPU could not encode 10-bit HDR10 {:?}; using tone-mapped SDR", settings.codec));
+                            match Encoder::new_with_mode(&self.manager, settings.codec, self.output, self.enc_fps, rate(settings.codec), settings.rate_control) {
+                                Ok(encoder) => encoder,
+                                Err(_) if settings.codec != Codec::H264 => Encoder::new_with_mode(&self.manager, Codec::H264, self.output, self.enc_fps, self.bitrate, settings.rate_control).map_err(given_up)?,
+                                Err(e) => return Err(given_up(e)),
+                            }
+                        }
                     }
-                    Err(e) => return Err(given_up(e)),
+                } else {
+                    match Encoder::new_with_mode(&self.manager, settings.codec, self.output, self.enc_fps, rate(settings.codec), settings.rate_control) {
+                        Ok(encoder) => encoder,
+                        // Every GPU that encodes at all has H.264.
+                        Err(_) if settings.codec != Codec::H264 => {
+                            shared.fail(format!("This display's graphics card cannot encode {:?}. Using H.264", settings.codec));
+                            Encoder::new_with_mode(&self.manager, Codec::H264, self.output, self.enc_fps, self.bitrate, settings.rate_control).map_err(given_up)?
+                        }
+                        Err(e) => return Err(given_up(e)),
+                    }
                 };
                 shared.yield_encoders.store(false, Relaxed);
                 let audio = Audio::start(self.epoch, settings.audio_kilobits, layout(settings), self.sounds.clone())?;
@@ -1160,12 +1223,29 @@ impl Pipeline {
         if self.recording.is_some() {
             if rec.encoder.is_none() {
                 let rate = |codec: Codec| if own.bitrate.is_some() { rec.bitrate } else { (rec.bitrate as f64 * codec.thrift()) as u32 };
-                let encoder = match Encoder::new_with_mode(&self.manager, rec.codec, rec.output, rec.fps, rate(rec.codec), own.rate_control) {
-                    Err(_) if rec.codec != Codec::H264 => {
-                        shared.fail(format!("This display's graphics card cannot encode {:?} for recording. Using H.264", rec.codec));
-                        Encoder::new_with_mode(&self.manager, Codec::H264, rec.output, rec.fps, rate(Codec::H264), own.rate_control)?
+                let encoder = if rec.hdr {
+                    match Encoder::new_with_hdr(&self.manager, rec.codec, rec.output, rec.fps, rate(rec.codec), own.rate_control, true) {
+                        Ok(encoder) => encoder,
+                        Err(_) => {
+                            rec.hdr = false;
+                            let from = (self.capture.width, self.capture.height);
+                            rec.to_encoder = Converter::new(&self.capture.device, &self.capture.context, &self.capture.frame, from, self.part, rec.output, rec.fps, true)?;
+                            rec.ring = encoder_ring(&self.capture.device, &rec.to_encoder, rec.output)?;
+                            shared.fail(format!("This GPU could not encode 10-bit HDR10 {:?} for recording; using tone-mapped SDR", rec.codec));
+                            match Encoder::new_with_mode(&self.manager, rec.codec, rec.output, rec.fps, rate(rec.codec), own.rate_control) {
+                                Err(_) if rec.codec != Codec::H264 => Encoder::new_with_mode(&self.manager, Codec::H264, rec.output, rec.fps, rate(Codec::H264), own.rate_control)?,
+                                other => other?,
+                            }
+                        }
                     }
-                    other => other?,
+                } else {
+                    match Encoder::new_with_mode(&self.manager, rec.codec, rec.output, rec.fps, rate(rec.codec), own.rate_control) {
+                        Err(_) if rec.codec != Codec::H264 => {
+                            shared.fail(format!("This display's graphics card cannot encode {:?} for recording. Using H.264", rec.codec));
+                            Encoder::new_with_mode(&self.manager, Codec::H264, rec.output, rec.fps, rate(Codec::H264), own.rate_control)?
+                        }
+                        other => other?,
+                    }
                 };
                 (rec.encoder, rec.warming, rec.frame) = (Some(encoder), true, None);
             }
@@ -1225,9 +1305,13 @@ impl Pipeline {
             drawer.let_go();
         }
         self.capture.reopen()?;
+        if self.hdr && !self.capture.enable_hdr_output(true) {
+            return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
+        }
         let (device, context) = (&self.capture.device, &self.capture.context);
         let from = (self.capture.width, self.capture.height);
-        self.to_encoder = Converter::new(device, context, &self.capture.frame, from, None, self.output, self.fps, true)?;
+        let enc_src = if self.hdr { self.capture.hdr_frame.as_ref().unwrap_or(&self.capture.frame) } else { &self.capture.frame };
+        self.to_encoder = Converter::new_with_hdr(device, context, enc_src, from, None, self.output, self.fps, true, self.hdr)?;
         let small = self.preview_size;
         self.to_preview = Converter::new(device, context, &self.capture.frame, from, None, small, self.fps, false)?;
         if settings.resize == Resize::Fit {
@@ -1322,6 +1406,8 @@ impl Pipeline {
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
         (self.shown.frozen, self.shown.recovered, self.shown.bordered) = (self.capture.lost(), self.capture.recovered, self.capture.bordered());
+        self.shown.hdr_display = self.capture.is_hdr();
+        self.shown.hdr = self.hdr;
         self.shown.protected = self.capture.protected();
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
@@ -1487,8 +1573,8 @@ pub(crate) fn write_clip(path: PathBuf, packets: Vec<replay::Stored>, formats: F
         let written = (|| {
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
             let mut reader = replay::Reader::default();
-            // Windows' writer cannot hold AV1: our own writes the clip, in pieces like a recording.
-            if formats.video.codec == Codec::Av1 {
+            // Windows' writer cannot hold AV1 or HDR10 `colr` metadata: our own writes the clip.
+            if formats.video.codec == Codec::Av1 || formats.video.hdr {
                 let mut file = Fmp4::create(&path, &formats.video, &formats.names)?;
                 for stored in &packets {
                     file.write(&reader.load(stored)?)?;

@@ -56,7 +56,11 @@ impl Codec {
 
 /// The hardware encoders Windows offers for a codec, on any GPU.
 unsafe fn candidates(codec: Codec) -> Result<Vec<IMFActivate>> {
-    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
+    unsafe { candidates_for(codec, false) }
+}
+
+unsafe fn candidates_for(codec: Codec, hdr: bool) -> Result<Vec<IMFActivate>> {
+    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: if hdr { MFVideoFormat_P010 } else { MFVideoFormat_NV12 } };
     let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: codec.format() };
     unsafe {
         let (mut list, mut count) = (std::ptr::null_mut(), 0);
@@ -142,6 +146,7 @@ pub struct Encoder {
     size: (u32, u32),
     fps: u32,
     bitrate: u32,
+    hdr: bool,
 }
 
 /// Rate control mode for video encoding.
@@ -164,13 +169,18 @@ impl Encoder {
 
     /// Same as `new`, with explicit CBR or VBR rate control (used by offline export).
     pub fn new_with_mode(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl) -> Result<Self> {
+        Self::new_with_hdr(manager, codec, size, fps, bitrate, rate_control, false)
+    }
+
+    /// Same as `new_with_mode`, optionally encoding 10-bit P010 HDR10 (BT.2020 PQ).
+    pub fn new_with_hdr(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl, hdr: bool) -> Result<Self> {
         let mut last_error = Error::from(MF_E_TOPO_CODEC_NOT_FOUND);
         if RUNNING.load(Relaxed) >= LIMIT.load(Relaxed) {
             return Err(E_OUTOFMEMORY.into());
         }
         unsafe {
-            for candidate in candidates(codec)? {
-                match Self::start(&candidate, manager, codec, size, fps, bitrate, rate_control) {
+            for candidate in candidates_for(codec, hdr)? {
+                match Self::start(&candidate, manager, codec, size, fps, bitrate, rate_control, hdr) {
                     Ok(encoder) => return Ok(encoder),
                     Err(e) => {
                         last_error = e;
@@ -182,7 +192,8 @@ impl Encoder {
         Err(last_error)
     }
 
-    unsafe fn start(candidate: &IMFActivate, manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl) -> Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn start(candidate: &IMFActivate, manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl, hdr: bool) -> Result<Self> {
         unsafe {
             let (mut text, mut length) = (PWSTR::null(), 0);
             candidate.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut text, &mut length)?;
@@ -226,16 +237,15 @@ impl Encoder {
                 }
             }
 
-            let output = video_type(codec.format(), size, fps)?;
+            let output = video_type_hdr(codec.format(), size, fps, hdr)?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
             match codec {
                 Codec::H264 => output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?,
-                Codec::Hevc => output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?,
-                // Its one 8-bit profile is what an encoder gives unasked.
+                Codec::Hevc => output.SetUINT32(&MF_MT_MPEG2_PROFILE, if hdr { eAVEncH265VProfile_Main_420_10.0 } else { eAVEncH265VProfile_Main_420_8.0 } as u32)?,
                 Codec::Av1 => {}
             }
             transform.SetOutputType(0, &output, 0)?;
-            transform.SetInputType(0, &video_type(MFVideoFormat_NV12, size, fps)?, 0)?;
+            transform.SetInputType(0, &video_type_hdr(if hdr { MFVideoFormat_P010 } else { MFVideoFormat_NV12 }, size, fps, hdr)?, 0)?;
 
             let info = transform.GetOutputStreamInfo(0)?;
             let provides = (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32;
@@ -259,7 +269,7 @@ impl Encoder {
             let for_thread = core.clone();
             let thread = std::thread::Builder::new().name("kaleido-encoder".into()).spawn(move || listen(for_thread, events, sender)).ok();
             RUNNING.fetch_add(1, Relaxed);
-            Ok(Self { core, packets, thread, name, codec, size, fps, bitrate })
+            Ok(Self { core, packets, thread, name, codec, size, fps, bitrate, hdr })
         }
     }
 
@@ -417,14 +427,14 @@ impl Encoder {
     /// first keyframe has come out, because the header is only known then.
     pub fn format(&self) -> Option<crate::fmp4::VideoFormat> {
         let header = self.core.state.lock().unwrap().header.clone()?;
-        Some(crate::fmp4::VideoFormat { codec: self.codec, size: self.size, header })
+        Some(crate::fmp4::VideoFormat { codec: self.codec, size: self.size, header, hdr: self.hdr })
     }
 
     /// The same for Windows' file writer.
     pub fn stream_type(&self) -> Option<IMFMediaType> {
         let header = self.core.state.lock().unwrap().header.clone()?;
         unsafe {
-            let kind = video_type(self.codec.format(), self.size, self.fps).ok()?;
+            let kind = video_type_hdr(self.codec.format(), self.size, self.fps, self.hdr).ok()?;
             kind.SetUINT32(&MF_MT_AVG_BITRATE, self.bitrate).ok()?;
             if !header.is_empty() {
                 kind.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &header).ok()?;
@@ -655,7 +665,13 @@ pub fn parameter_sets(stream: &[u8], codec: Codec) -> Vec<u8> {
 }
 
 /// A progressive, square-pixel, BT.709 video format.
+#[allow(dead_code)]
 pub fn video_type(subtype: GUID, size: (u32, u32), fps: u32) -> Result<IMFMediaType> {
+    video_type_hdr(subtype, size, fps, false)
+}
+
+/// A progressive, square-pixel, BT.709 (SDR) or BT.2020 PQ (HDR10) video format.
+pub fn video_type_hdr(subtype: GUID, size: (u32, u32), fps: u32, hdr: bool) -> Result<IMFMediaType> {
     unsafe {
         let kind = MFCreateMediaType()?;
         kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -664,9 +680,15 @@ pub fn video_type(subtype: GUID, size: (u32, u32), fps: u32) -> Result<IMFMediaT
         kind.SetUINT64(&MF_MT_FRAME_RATE, (fps as u64) << 32 | 1)?;
         kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
         kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
-        kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
-        kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        if hdr {
+            kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT2020_10.0 as u32)?;
+            kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT2020.0 as u32)?;
+            kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_2084.0 as u32)?;
+        } else {
+            kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        }
         kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
         Ok(kind)
     }

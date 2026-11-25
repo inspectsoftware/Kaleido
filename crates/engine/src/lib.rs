@@ -31,6 +31,7 @@ mod encode;
 mod extra;
 mod fmp4;
 mod gif;
+mod hdr;
 mod mux;
 mod offline;
 mod pipeline;
@@ -212,6 +213,9 @@ pub struct Settings {
     pub rate_control: RateControl,
     /// Enforce constant frame rate timestamps by repeating missed frame slots.
     pub cfr: bool,
+    /// Record 10-bit HDR10 (BT.2020 PQ) on HDR displays when codec is HEVC or AV1.
+    /// When false, HDR displays are automatically tone-mapped to SDR.
+    pub hdr: bool,
     /// What a change of the captured picture's size does to what is recorded.
     pub resize: Resize,
     /// Sources recorded beside `source`, each to files of its own: another
@@ -275,6 +279,7 @@ impl Default for Settings {
             bitrate: None,
             rate_control: RateControl::Vbr,
             cfr: true,
+            hdr: false,
             resize: Resize::Fit,
             extra_sources: Vec::new(),
             main_roles: Roles::default(),
@@ -321,6 +326,7 @@ pub struct RecordProfile {
     pub bitrate: Option<u32>,
     pub rate_control: RateControl,
     pub cfr: bool,
+    pub hdr: bool,
     pub system_audio: bool,
     pub microphone: bool,
     pub separate_audio: bool,
@@ -341,6 +347,7 @@ impl Settings {
             bitrate: record.bitrate,
             rate_control: record.rate_control,
             cfr: record.cfr,
+            hdr: record.hdr,
             system_audio: record.system_audio,
             microphone: record.microphone,
             separate_audio: record.separate_audio,
@@ -498,6 +505,10 @@ pub struct Snapshot {
     /// it on screen (not in the recording). Only Windows 11 lets a program
     /// turn that off.
     pub bordered: bool,
+    /// The captured display is in Windows HDR mode.
+    pub hdr_display: bool,
+    /// Active encoding is 10-bit HDR10 (BT.2020 PQ).
+    pub hdr: bool,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
     /// Each of [`Settings::extra_sources`], in that order.

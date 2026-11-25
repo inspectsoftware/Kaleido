@@ -75,7 +75,10 @@ wait until the engine is competitive.
       the left button and red for the right. On displays and their parts, not in a
       captured window
 - [ ] Transparent window handling
-- [ ] HDR desktop capture
+- [x] HDR desktop capture: detects HDR displays via `IDXGIOutput6` and Windows' SDR white
+      level, captures scRGB (`R16G16B16A16_FLOAT`) via `DuplicateOutput1`, automatically
+      tone-maps to SDR on the GPU when recording SDR, and supports optional 10-bit HDR10
+      (BT.2020 PQ P010 + MP4 `colr` box) with HEVC/AV1 and upright capture of rotated displays
 - [x] Multi-GPU support: checked on NVIDIA and AMD in one laptop; Intel not yet tested
 - [x] Automatic resolution and refresh-rate detection
 - [~] Capture source recovery after display changes: when Windows takes the desktop
@@ -155,7 +158,7 @@ wait until the engine is competitive.
 | Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Kaleido's own thumbnails and trimming work without |
 | Container | MP4, MKV, MOV | `[~]` MP4 |
 | Bitrate | Custom and automatic | `[x]` VBR, CQP (constant quality) and CBR rate control; automatic bitrate or custom ceiling from 6 to 100 Mb/s |
-| Color | SDR, HDR10 where supported | `[~]` SDR |
+| Color | SDR, HDR10 where supported | `[x]` SDR with automatic GPU tone-mapping on HDR displays, plus optional 10-bit HDR10 (BT.2020 PQ + `colr` box) for HEVC/AV1 with automatic SDR fallback |
 | Scaling | Bilinear, bicubic, Lanczos | `[~]` the GPU's default |
 | Quality | Performance, balanced, quality, lossless | `[~]` Low, Medium, High |
 

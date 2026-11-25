@@ -29,6 +29,8 @@ pub struct VideoFormat {
     pub size: (u32, u32),
     /// The parameter sets in Annex B form, as `Encoder` finds them.
     pub header: Vec<u8>,
+    /// 10-bit HDR10 (BT.2020 primaries, SMPTE ST.2084 PQ transfer).
+    pub hdr: bool,
 }
 
 struct Sample {
@@ -337,7 +339,11 @@ fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
         match video.codec {
             Codec::H264 => boxed(b, b"avcC", |b| b.extend_from_slice(&avc_config(&video.header))),
             Codec::Av1 => boxed(b, b"av1C", |b| {
-                b.extend_from_slice(&av1_summary(&video.header));
+                let mut summary = av1_summary(&video.header);
+                if video.hdr {
+                    summary[2] |= 0x40;
+                }
+                b.extend_from_slice(&summary);
                 b.extend_from_slice(&video.header);
             }),
             Codec::Hevc => boxed(b, b"hvcC", |b| {
@@ -346,8 +352,9 @@ fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
                 let level = sets(33).first().map(|sps| unescaped(&sps[2..])).filter(|sps| sps.len() >= 13).map_or(vec![1; 12], |sps| sps[1..13].to_vec());
                 b.push(1);
                 b.extend_from_slice(&level);
-                // No tiles to speak of, 4:2:0, 8 bits, one layer, lengths are 4 bytes.
-                b.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F, 3]);
+                // 4:2:0, 8-bit (`0xF8`) or 10-bit (`0xFA`), one layer, lengths are 4 bytes.
+                let depth = if video.hdr { 0xFA } else { 0xF8 };
+                b.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, depth, depth, 0, 0, 0x0F, 3]);
                 for kind in [32, 33, 34] {
                     let units = sets(kind);
                     b.push(0x80 | kind);
@@ -358,6 +365,16 @@ fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
                     }
                 }
             }),
+        }
+        if video.hdr {
+            // ISO/IEC 14496-12 `colr` (nclx): BT.2020 primaries (9), ST.2084 PQ (16), BT.2020 NCL matrix (9), studio range.
+            boxed(b, b"colr", |b| {
+                b.extend_from_slice(b"nclx");
+                b.extend_from_slice(&9u16.to_be_bytes());
+                b.extend_from_slice(&16u16.to_be_bytes());
+                b.extend_from_slice(&9u16.to_be_bytes());
+                b.push(0);
+            });
         }
     });
 }
@@ -530,7 +547,7 @@ mod tests {
     fn a_recording_is_a_header_then_pieces_then_an_index() {
         let path = std::env::temp_dir().join(format!("kaleido-fmp4-test-{}.mp4", std::process::id()));
         // A made-up H.264 header: one SPS (type 7), one PPS (type 8).
-        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE] };
+        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
         let mut file = Fmp4::create(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()]).unwrap();
         // Three and a half seconds at 10 fps, a keyframe each second, with sound on both tracks.
         for frame in 0..35i64 {
@@ -575,7 +592,7 @@ mod tests {
         assert_eq!(av1_summary(&header), [0x81, 0x08, 0x0C, 0]);
 
         let path = std::env::temp_dir().join(format!("kaleido-av1-test-{}.mp4", std::process::id()));
-        let video = VideoFormat { codec: Codec::Av1, size: (1280, 720), header: header.to_vec() };
+        let video = VideoFormat { codec: Codec::Av1, size: (1280, 720), header: header.to_vec(), hdr: false };
         let mut file = Fmp4::create(&path, &video, &[]).unwrap();
         file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: picture.into() }).unwrap();
         file.finish().unwrap();
@@ -597,5 +614,20 @@ mod tests {
         assert_eq!(annex_b_to_avcc(&stream).unwrap(), [0, 0, 0, 2, 9, 0xF0, 0, 0, 0, 3, 0x67, 1, 2, 0, 0, 0, 1, 0x65]);
         assert_eq!(annex_b_to_avcc(&[0, 0, 0, 2, 0x65, 1]), None);
         assert_eq!(unescaped(&[1, 0, 0, 3, 0, 0, 3, 1]), [1, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn hdr10_video_writes_colr_nclx_and_10bit_hvcc() {
+        let path = std::env::temp_dir().join(format!("kaleido-hdr10-test-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::Hevc, size: (1920, 1080), header: vec![0, 0, 0, 1, 64, 1, 0, 0, 0, 1, 66, 1, 0, 0, 0, 1, 68, 1], hdr: true };
+        let mut file = Fmp4::create(&path, &video, &[]).unwrap();
+        file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 60, key: true, data: vec![0, 0, 0, 1, 38, 1, 9].into() }).unwrap();
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let colr = bytes.windows(8).position(|w| w == b"colrnclx").expect("HDR10 colr nclx box");
+        assert_eq!(&bytes[colr + 8..colr + 15], &[0, 9, 0, 16, 0, 9, 0]);
+        let hvcc = bytes.windows(4).position(|w| w == b"hvcC").expect("hvcC box");
+        assert_eq!(&bytes[hvcc + 21..hvcc + 23], &[0xFA, 0xFA], "10-bit luma/chroma flags");
     }
 }
