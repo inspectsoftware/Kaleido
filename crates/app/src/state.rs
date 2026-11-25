@@ -683,6 +683,7 @@ impl State {
                 gains
             },
             webcam_pip: self.webcam_pip(),
+            auto_bookmark_db: [None, Some(-18.0), Some(-12.0), Some(-6.0)][self.get("mic.automark")],
         }
     }
 

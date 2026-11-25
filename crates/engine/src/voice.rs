@@ -395,6 +395,56 @@ impl NeuralCleaner {
         }
     }
 }
+
+/// Detects sustained microphone loudness spikes (shouts, laughter, hype moments)
+/// to trigger automatic bookmarks while ignoring short transients like coughs or
+/// keyboard taps.
+pub struct SpikeDetector {
+    held: usize,
+    cooldown: usize,
+}
+
+impl Default for SpikeDetector {
+    fn default() -> Self {
+        Self { held: 0, cooldown: 0 }
+    }
+}
+
+impl SpikeDetector {
+    /// Feeds processed stereo 48 kHz frames and returns `true` when loudness stays
+    /// at or above `threshold_db` for at least 350 ms outside the 15 s cooldown.
+    pub fn feed(&mut self, threshold_db: Option<f32>, frames: &[[f32; 2]]) -> bool {
+        let Some(threshold) = threshold_db else {
+            self.held = 0;
+            self.cooldown = self.cooldown.saturating_sub(frames.len());
+            return false;
+        };
+        const HOLD_SAMPLES: usize = (0.35 * RATE) as usize;
+        const COOLDOWN_SAMPLES: usize = (15.0 * RATE) as usize;
+        let mut triggered = false;
+        for chunk in frames.chunks(480) {
+            let n = chunk.len();
+            if self.cooldown > 0 {
+                self.cooldown = self.cooldown.saturating_sub(n);
+                self.held = 0;
+                continue;
+            }
+            let sum_sq: f32 = chunk.iter().map(|f| f[0] * f[0] + f[1] * f[1]).sum();
+            let rms = (sum_sq / (2 * n) as f32).sqrt();
+            if db(rms) >= threshold {
+                self.held += n;
+                if self.held >= HOLD_SAMPLES {
+                    self.held = 0;
+                    self.cooldown = COOLDOWN_SAMPLES;
+                    triggered = true;
+                }
+            } else {
+                self.held = self.held.saturating_sub(n * 2);
+            }
+        }
+        triggered
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,5 +607,26 @@ mod tests {
         let after = rms(&noisy[48_000..]);
         assert!(noisy.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
         assert!(db(after) < db(before) - 10.0, "noise went from {:.1} to {:.1} dB", db(before), db(after));
+    }
+
+    #[test]
+    fn spike_detector_ignores_brief_pops_triggers_on_sustained_shout_and_cools_down() {
+        let mut det = SpikeDetector::default();
+        let tone = |amp: f32, ms: usize| -> Vec<[f32; 2]> {
+            let n = (RATE as usize * ms) / 1000;
+            (0..n).map(|i| [amp * (i as f32 * 0.13).sin(); 2]).collect()
+        };
+        // Quiet speech (-30 dB) never triggers at -12 dB.
+        assert!(!det.feed(Some(-12.0), &tone(0.03, 1000)));
+        // Brief loud pop (120 ms at -3 dB) is ignored.
+        assert!(!det.feed(Some(-12.0), &tone(0.7, 120)));
+        assert!(!det.feed(Some(-12.0), &tone(0.0, 500)));
+        // Sustained loud shout (450 ms) triggers once.
+        assert!(det.feed(Some(-12.0), &tone(0.7, 450)));
+        // Inside 15 s cooldown: does not re-trigger.
+        assert!(!det.feed(Some(-12.0), &tone(0.7, 500)));
+        // Advance 15.5 s of silence, then shout again: triggers again.
+        assert!(!det.feed(Some(-12.0), &tone(0.0, 15_500)));
+        assert!(det.feed(Some(-12.0), &tone(0.7, 450)));
     }
 }

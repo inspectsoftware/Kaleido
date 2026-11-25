@@ -123,6 +123,7 @@ fn apply_audio(mixer: &crate::audio::Mixer, settings: &Settings, enabled: [bool;
         mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
     }
     *mixer.voice.lock().unwrap() = settings.voice;
+    mixer.auto_bookmark_db.store(settings.auto_bookmark_db.unwrap_or(f32::NAN).to_bits(), Relaxed);
     *mixer.left_out.lock().unwrap() = settings.left_out.clone();
     *mixer.app_gains.lock().unwrap() = settings.app_gains.clone();
     let mut dirty = false;
@@ -461,6 +462,9 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             let heard = std::mem::take(&mut running.heard_record);
             extras.iter().filter(|extra| extra.source.roles.record).for_each(|extra| extra.send(ToExtra::HeardRecord(heard.clone())));
         }
+        if let Some(mark_at) = running.auto_marked.take() {
+            extras.iter().for_each(|extra| extra.send(ToExtra::Mark(mark_at)));
+        }
         // The picture changed size: unless the user wants a new file for that,
         // capture starts again and everything after it goes on as it was.
         let ticked = match ticked {
@@ -748,6 +752,7 @@ struct Pipeline {
     stream_sent: u64,
     /// The stream times of the bookmarks of the last hour.
     marks: Vec<i64>,
+    auto_marked: Option<i64>,
     epoch: Instant,
     tick: u64,
     packets: Vec<Packet>,
@@ -969,6 +974,7 @@ impl Pipeline {
             stream: None,
             stream_sent: 0,
             marks: Vec::new(),
+            auto_marked: None,
             epoch,
             // The frame the shared clock is at.
             tick: (epoch.elapsed().as_secs_f64() * fps as f64) as u64,
@@ -1183,6 +1189,18 @@ impl Pipeline {
         }
         if self.recording.as_ref().is_some_and(Recording::drain_done) {
             self.recording = None;
+        }
+        let spiked = self.encoder.as_ref().is_some_and(|(_, a)| a.mixer.auto_bookmark.swap(false, Relaxed))
+            || self.rec.as_ref().and_then(|r| r.audio.as_ref()).is_some_and(|a| a.mixer.auto_bookmark.swap(false, Relaxed));
+        if spiked && (self.recording.is_some() || self.replay.is_some()) {
+            let now = (self.epoch.elapsed().as_nanos() / 100) as i64;
+            self.marks.retain(|mark| now - mark < 3600 * SECOND);
+            self.marks.push(now);
+            if let Some(recording) = &self.recording {
+                recording.mark(now);
+            }
+            self.auto_marked = Some(now);
+            shared.emit(Event::Bookmarked);
         }
         self.window.ticks += 1;
         self.publish(shared);

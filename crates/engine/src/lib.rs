@@ -254,6 +254,8 @@ pub struct Settings {
     pub app_gains: Vec<(String, f32)>,
     /// Optional GPU webcam picture-in-picture overlay drawn over the main capture.
     pub webcam_pip: Option<WebcamPip>,
+    /// Automatic voice-spike bookmarking threshold in dBFS (e.g. -18, -12, -6), or `None` when off.
+    pub auto_bookmark_db: Option<f32>,
 }
 
 impl Default for Settings {
@@ -295,6 +297,7 @@ impl Default for Settings {
             mic_monitor: false,
             app_gains: Vec::new(),
             webcam_pip: None,
+            auto_bookmark_db: None,
         }
     }
 }

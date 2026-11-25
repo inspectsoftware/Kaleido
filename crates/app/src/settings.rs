@@ -175,6 +175,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("mic.even", "Even out loud and quiet", "Lifts quiet speech and holds down loud speech", Ctl::Toggle, 0),
             item("mic.limit", "Never clip", "Holds a shout just under the top instead of letting it distort", Ctl::Toggle, 1),
             item("mic.monitor", "Monitor microphone", "Play your treated microphone on your default output so you can hear EQ, gate and noise suppression live. System audio excludes Kaleido while monitoring", Ctl::Toggle, 0),
+            item("mic.automark", "Auto-bookmark shouts", "Drops a bookmark automatically when your microphone stays loud for 0.35 s, with a 15 s cooldown", Ctl::Seg(&["Off", "Sensitive", "Normal", "Loud"]), 0),
             item("mic.delay", "Delay", "Holds the microphone back, to line your voice up with the picture", Ctl::Drop(&["None", "50 ms", "100 ms", "150 ms", "200 ms", "300 ms", "500 ms"]), 0),
         ]),
         ("Microphone tone", &[

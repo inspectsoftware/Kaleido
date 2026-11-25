@@ -259,6 +259,10 @@ pub struct Mixer {
     slots: Mutex<Slots>,
     /// How the microphone is treated.
     pub voice: Mutex<crate::voice::Voice>,
+    /// Voice-spike auto-bookmarking threshold in dB (stored as `f32::to_bits()`; NaN = off).
+    pub auto_bookmark_db: AtomicU32,
+    /// Set by the audio thread when a sustained microphone loudness spike triggers a bookmark.
+    pub auto_bookmark: AtomicBool,
     stop: AtomicBool,
 }
 
@@ -303,6 +307,8 @@ impl Audio {
             dirty: AtomicBool::new(true),
             slots: Mutex::new(Slots::new(if let Layout::Programs(count) = layout { count } else { 0 })),
             voice: Mutex::new(Default::default()),
+            auto_bookmark_db: AtomicU32::new(f32::NAN.to_bits()),
+            auto_bookmark: AtomicBool::new(false),
             stop: AtomicBool::new(false),
         });
         let (sender, packets) = channel();
@@ -792,6 +798,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
     let offset = (started - epoch).as_nanos() as i64 / 100;
     let mut sent: u64 = 0;
     let mut treatment = crate::voice::Processor::default();
+    let mut spike = crate::voice::SpikeDetector::default();
     let mut player = Player::default();
     let mut heard: [Vec<[f32; 2]>; 2] = [Vec::new(), Vec::new()];
     let mut rest: Vec<[f32; 2]> = Vec::new();
@@ -940,6 +947,10 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
         if mixer.enabled[MICROPHONE].load(Relaxed) {
             let peak = heard[MICROPHONE].iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
             mixer.level[MICROPHONE].store(peak.to_bits(), Relaxed);
+            let thresh = f32::from_bits(mixer.auto_bookmark_db.load(Relaxed));
+            if spike.feed(thresh.is_finite().then_some(thresh), &heard[MICROPHONE]) {
+                mixer.auto_bookmark.store(true, Relaxed);
+            }
             if let Some(out) = &monitor_out {
                 if out.play(&heard[MICROPHONE]).is_err() {
                     monitor_out = None;

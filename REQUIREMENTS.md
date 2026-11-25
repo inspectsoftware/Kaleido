@@ -108,6 +108,9 @@ wait until the engine is competitive.
       button. Embedded in the MP4 as Nero `udta/chpl` chapter markers (portable across
       PCs and players), preserved and offset across trims, shown on the trim view's
       track, and exportable as CMX 3600 `.edl` markers for Resolve/Premiere
+- [x] Voice-spike auto-bookmarking: optional microphone loudness detector (Off / Sensitive
+      -18 dB / Normal -12 dB / Loud -6 dB, 350 ms hold, 15 s cooldown) automatically drops
+      bookmarks across main and extra sources during shouts/laughter/hype moments
 - [~] Automatic recording when a game launches: a setting. A game is a program that
       fills its display, other than a browser or a film player; the recording starts
       when it comes to the front and stops when it ends. The deciding is tested; a
