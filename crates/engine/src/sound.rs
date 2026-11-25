@@ -111,7 +111,7 @@ pub fn decode_track(file: &Path, track: usize) -> Result<Vec<[f32; 2]>> {
     decode_limited(file, track, LONGEST)
 }
 
-/// Decodes a full audio track (up to 2 hours) as 48 kHz stereo for Suite editing and export.
+/// Decodes a full audio track (up to 2 hours) as 48 kHz stereo for editing and offline export.
 pub fn decode_full(file: &Path, track: usize) -> Result<Vec<[f32; 2]>> {
     decode_limited(file, track, Duration::from_secs(7200))
 }

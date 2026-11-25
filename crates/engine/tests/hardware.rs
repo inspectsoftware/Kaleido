@@ -1723,3 +1723,35 @@ fn replay_and_recording_have_their_own_picture() {
     assert_eq!(c.size.1, 1080, "the clip is instant replay's");
     assert!(r.length > Duration::from_secs(3));
 }
+
+/// The offline writer editors use: pictures made in memory and a second of tone,
+/// into an MP4 and a MOV that read back with picture and sound.
+#[test]
+#[ignore = "needs a hardware encoder"]
+fn offline_video_writes_mp4_and_mov() {
+    use kaleido_engine::{Container, OfflineVideo, RateControl, SAMPLE_RATE};
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-offline");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let (width, height, fps) = (320u32, 240u32, 30u32);
+    let tone: Vec<[f32; 2]> = (0..SAMPLE_RATE).map(|i| [(i as f32 * 440.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin() * 0.25; 2]).collect();
+    for (container, name) in [(Container::Mp4, "offline.mp4"), (Container::Mov, "offline.mov")] {
+        let path = folder.join(name);
+        let mut video = OfflineVideo::create(&path, container, codec(), (width, height), fps, 2000, RateControl::Vbr, &tone).unwrap();
+        assert!(!path.exists(), "{name}: nothing is written before finish");
+        for frame in 0..fps {
+            let shade = (frame * 255 / fps) as u8;
+            let rgba: Vec<u8> = (0..width * height).flat_map(|_| [shade, 255 - shade, 128, 255]).collect();
+            video.push(&rgba).unwrap();
+        }
+        video.finish().unwrap();
+        let bytes = std::fs::metadata(&path).unwrap().len();
+        let info = kaleido_engine::probe(&path).unwrap_or_else(|| panic!("{name} cannot be read back"));
+        println!("{name}: {bytes} bytes, {info:?}");
+        assert!(bytes > 1000, "{name}: only {bytes} bytes");
+        assert_eq!(info.size, (width, height), "{name}");
+        assert_eq!(info.codec, match codec() { Codec::H264 => "H.264", Codec::Hevc => "HEVC", Codec::Av1 => "AV1" }, "{name}");
+        assert_eq!(info.audio_tracks, 1, "{name}");
+        assert!((0.8..1.3).contains(&info.length.as_secs_f32()), "{name}: {:?} long", info.length);
+    }
+}

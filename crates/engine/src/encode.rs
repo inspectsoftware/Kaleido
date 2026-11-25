@@ -156,7 +156,7 @@ impl Encoder {
         Self::new_with_mode(manager, codec, size, fps, bitrate, RateControl::Cbr)
     }
 
-    /// Same as `new`, with explicit CBR or VBR rate control (used by Suite export).
+    /// Same as `new`, with explicit CBR or VBR rate control (used by offline export).
     pub fn new_with_mode(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl) -> Result<Self> {
         let mut last_error = Error::from(MF_E_TOPO_CODEC_NOT_FOUND);
         if RUNNING.load(Relaxed) >= LIMIT.load(Relaxed) {

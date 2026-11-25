@@ -121,6 +121,7 @@ holds up capture.
 | Alerts | `alert.rs` | A picture at a hotkey (PNG, JPEG, BMP or GIF), laid over the frame on the GPU right after the pointer, so it is in recordings, instant replay and the output window but never on the user's screen. The file is read on a thread of its own (Windows' imaging component); a GIF's frames are put together as browsers do (disposal, delays under 20 ms shown at 100 ms), kept at most 1080 px on the long side and 400 frames, and turned into textures as each is first shown. The pipeline and the stage feed each draw it with a `Drawer` of their own device. |
 | Sounds | `sound.rs` | A sound at a hotkey (`Command::Sound`: WAV, MP3, M4A, whatever Windows decodes), mixed into what is recorded and never played: nothing in Kaleido opens an output device for it, so the user does not hear it and whoever watches the recording does. The file is decoded on a thread of its own by Media Foundation's source reader to 48 kHz stereo (Windows resamples; where it will not, `fit` does by straight lines), at most a minute of it, and left on a `Deck` that outlives pipelines. The sound thread takes it up and lays it on its own timeline at the moment it was asked for, or at the first frame not yet mixed when decoding took longer (`Player`, plain logic, unit tested). It goes into the mix, and with separate tracks also into the system sound track ("System sound", "Games and other programs"), where it would be had it been played out loud like any program's sound; it has no track of its own, so a file's tracks stay what the layout says, and with tracks per program it is in the mix only. One plays at a time: a new one cuts the one playing short, so hotkeys pressed in a hurry never stack loud sounds onto the mix. Asked for while nothing is encoded, it is refused with a message: there is nothing to play it into. |
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks. No decoder needed. |
+| Offline writer | `offline.rs` | `OfflineVideo`, for editors: pictures made in memory and a premixed sound buffer into an MP4 or MOV, on the first GPU whose hardware encoder takes the codec. Each picture is encoded as it is pushed, the sound as AAC up front; the file is written only at `finish`, so dropping it unfinished is a cancel. The Suite export uses it. |
 
 Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
 methods live inside `Capture` itself, which keeps one interface (`poll`,
@@ -316,8 +317,8 @@ clips with their settings, and only an export makes a new file.
   exported.
 - `suite_play.rs` plays the timeline's sound through WASAPI and keeps the clock the
   preview's pictures follow.
-- `suite_export.rs` renders the timeline offline and writes MP4 or MOV with a hardware
-  encoder, or a still frame as PNG or JPEG.
+- `suite_export.rs` renders the timeline offline and writes MP4 or MOV through the
+  engine's `OfflineVideo`, or a still frame as PNG or JPEG.
 
 ## Testing
 

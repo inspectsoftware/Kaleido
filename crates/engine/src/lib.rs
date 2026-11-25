@@ -31,6 +31,7 @@ mod extra;
 mod fmp4;
 mod gif;
 mod mux;
+mod offline;
 mod pipeline;
 mod pointer;
 mod probe;
@@ -52,8 +53,10 @@ pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, RateControl, codecs};
 #[doc(hidden)]
 pub use encode::limit_encoders;
+pub use fmp4::Container;
 pub use gif::gif;
 pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, running, save_picture, thumbnail_file};
+pub use offline::OfflineVideo;
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};
 pub use sound::{Sound, decode_full};
@@ -69,6 +72,9 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
+
+/// The rate of the sound the engine takes and gives: 48 kHz stereo `[f32; 2]` frames.
+pub const SAMPLE_RATE: u32 = audio::RATE;
 
 /// Which thing to capture.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
