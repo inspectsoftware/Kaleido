@@ -10,11 +10,11 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
-        Foundation::E_OUTOFMEMORY,
+        Foundation::{E_OUTOFMEMORY, ERROR_TIMEOUT},
         Graphics::Direct3D11::ID3D11Texture2D,
         Media::MediaFoundation::*,
         System::{
@@ -87,12 +87,15 @@ pub fn codecs() -> Vec<Codec> {
 /// in 20 s beside a game and a build). A few in line cost nothing but a moment.
 const WAITING: usize = 3;
 
+const DRAIN_LIMIT: Duration = Duration::from_secs(10);
+
 struct State {
     wanted: u32,
     waiting: VecDeque<(IMFSample, i64)>,
     sent: VecDeque<(i64, Instant)>,
     header: Option<Vec<u8>>,
     failed: Option<Error>,
+    drained: bool,
 }
 
 struct Core {
@@ -226,7 +229,7 @@ impl Encoder {
             let events = Events(transform.cast()?);
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            let state = State { wanted: 0, waiting: VecDeque::new(), sent: VecDeque::new(), header: None, failed: None };
+            let state = State { wanted: 0, waiting: VecDeque::new(), sent: VecDeque::new(), header: None, failed: None, drained: false };
             let core = Arc::new(Core {
                 transform,
                 transform_lock: Mutex::new(()),
@@ -298,7 +301,7 @@ impl Encoder {
             sample.SetSampleDuration(duration)?;
             sample
         };
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let queued = {
                 let mut state = self.core.state.lock().unwrap();
@@ -322,32 +325,46 @@ impl Encoder {
             if Instant::now() >= deadline {
                 return Err(Error::from(E_OUTOFMEMORY));
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
-    /// Drains remaining packets after all offline frames have been pushed.
+    /// Finishes every frame handed in so far and collects the packets: waits for
+    /// the frames still in line to go in, tells the encoder the stream has ended,
+    /// and waits until it says it has drained. Err if the encoder fails, or has
+    /// not drained within ten seconds.
     pub fn drain(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !self.core.state.lock().unwrap().waiting.is_empty() && Instant::now() < deadline {
-            packets.extend(self.packets.try_iter());
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        unsafe {
-            let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-        }
-        let mut quiet = Instant::now();
-        while quiet.elapsed() < std::time::Duration::from_millis(120) && Instant::now() < deadline {
-            let before = packets.len();
-            packets.extend(self.packets.try_iter());
-            if packets.len() > before {
-                quiet = Instant::now();
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+        let deadline = Instant::now() + DRAIN_LIMIT;
+        self.collect_until(packets, deadline, |state| state.waiting.is_empty())?;
+        {
+            let _guard = self.core.transform_lock.lock().unwrap();
+            unsafe {
+                let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
             }
         }
-        self.core.state.lock().unwrap().failed.take().map_or(Ok(()), Err)
+        self.collect_until(packets, deadline, |state| state.drained)
+    }
+
+    fn collect_until(&mut self, packets: &mut Vec<Packet>, deadline: Instant, done: impl Fn(&State) -> bool) -> Result<()> {
+        loop {
+            let finished = {
+                let mut state = self.core.state.lock().unwrap();
+                if let Some(why) = state.failed.take() {
+                    self.core.has_failed.store(false, Release);
+                    return Err(why);
+                }
+                done(&state)
+            };
+            packets.extend(self.packets.try_iter());
+            if finished {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(ERROR_TIMEOUT.to_hresult(), format!("The encoder did not finish its last frames within {} s.", DRAIN_LIMIT.as_secs())));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Asks for a keyframe soon, so that a paused recording can go on without
@@ -557,6 +574,9 @@ fn listen(core: Arc<Core>, events: Events, packets: Sender<Packet>) {
             if need_feed { core.feed() } else { Ok(()) }
         } else if kind == METransformHaveOutput.0 as u32 {
             core.output(&mut reusable).map(|packet| drop(packet.map(|packet| packets.send(packet))))
+        } else if kind == METransformDrainComplete.0 as u32 {
+            core.state.lock().unwrap().drained = true;
+            Ok(())
         } else {
             Ok(())
         };
