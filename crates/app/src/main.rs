@@ -58,6 +58,7 @@ fn draw(root: &mut Ui, state: &mut State) {
 struct Refresh {
     sources: Vec<kaleido_engine::Source>,
     outputs: Vec<kaleido_engine::SoundOutput>,
+    inputs: Vec<kaleido_engine::SoundOutput>,
     items: Vec<state::Item>,
     free: Option<u64>,
 }
@@ -118,6 +119,8 @@ impl App {
         win::start_with_windows(state.get("app.startup") == 1);
         state.thumbs = Some(win::thumbnails());
         state.sources = kaleido_engine::sources();
+        state.outputs = kaleido_engine::sound_outputs();
+        state.inputs = kaleido_engine::sound_inputs();
         if state.picked().is_none() {
             state.target = Target::Display(0);
         }
@@ -317,6 +320,7 @@ impl App {
             self.refresh = None;
             state.sources = done.sources;
             state.outputs = done.outputs;
+            state.inputs = done.inputs;
             state.settle_source();
             state.apply_scan(done.items);
             state.free = done.free;
@@ -331,6 +335,7 @@ impl App {
                 let _ = give.send(Refresh {
                     sources: kaleido_engine::sources(),
                     outputs: kaleido_engine::sound_outputs(),
+                    inputs: kaleido_engine::sound_inputs(),
                     items: state::scan_folder(&folder),
                     free: win::free_space(&folder),
                 });

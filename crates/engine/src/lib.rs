@@ -60,7 +60,7 @@ pub use sound::{Sound, decode_full};
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE, window as stage_window};
-pub use stage_sound::{Output as SoundOutput, StageSound, outputs as sound_outputs, quiet_output};
+pub use stage_sound::{Output as SoundOutput, StageSound, inputs as sound_inputs, outputs as sound_outputs, quiet_output};
 pub use voice::Voice;
 
 use std::{
@@ -225,6 +225,55 @@ pub struct Settings {
     pub record: Option<RecordProfile>,
     /// The output window's sound, for Discord: `None` for none.
     pub stage_sound: Option<StageSound>,
+    /// System audio output device id (`None` follows Windows default).
+    pub system_device: Option<String>,
+    /// Microphone capture device id (`None` follows Windows default).
+    pub mic_device: Option<String>,
+    /// Optional second audio capture device id mixed alongside the microphone.
+    pub extra_input: Option<String>,
+    /// Play the treated microphone onto the default output so the user can hear it.
+    pub mic_monitor: bool,
+    /// Per-application gain multipliers (lowercase name without ".exe", gain 0.0..=2.0).
+    pub app_gains: Vec<(String, f32)>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            source: Target::Display(0),
+            height: None,
+            fps: 60,
+            codec: Codec::H264,
+            quality: Quality::Medium,
+            cursor: true,
+            clicks: false,
+            replay: None,
+            folder: std::env::temp_dir(),
+            per_app_folders: false,
+            jpeg_screenshots: false,
+            library_data: None,
+            system_audio: true,
+            microphone: false,
+            separate_audio: false,
+            app_tracks: Vec::new(),
+            program_tracks: 0,
+            left_out: Vec::new(),
+            gain: [1.0, 1.0],
+            audio_kilobits: 192,
+            voice: Voice::default(),
+            bitrate: None,
+            resize: Resize::Fit,
+            extra_sources: Vec::new(),
+            main_roles: Roles::default(),
+            record: None,
+            stage_sound: None,
+            system_device: None,
+            mic_device: None,
+            extra_input: None,
+            mic_monitor: false,
+            app_gains: Vec::new(),
+        }
+    }
 }
 
 /// Which of instant replay and recording a source is in.
@@ -403,6 +452,8 @@ pub struct Snapshot {
     pub megabits: f32,
     /// Loudest recent sample of each input after gain, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub levels: [f32; 2],
+    /// Loudest recent sample of each active audio track in track order, 0 to 1.
+    pub track_levels: Vec<f32>,
     /// Where each program's sound goes: the programs whose sound is being
     /// captured on their own (with tracks for programs, or some left out), and
     /// the programs that hold a program track while they are not playing.

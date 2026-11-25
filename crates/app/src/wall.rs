@@ -720,9 +720,9 @@ fn contents(t: T, mode: usize) -> &'static [&'static [(&'static str, &'static [&
         (T::Replay, _) => &[&[("Instant replay", &["", "When a clip is saved"])]],
         (T::Record, _) => &[&[("Recording", &["", "Recording by itself"])]],
         (T::Shot, _) => &[&[("Files", &[""])]],
-        (T::Audio, 1) => &[&[("Recording", &["Sound"])], &[("Sound", &["Programs"])]],
+        (T::Audio, 1) => &[&[("Recording", &["Sound"])], &[("Sound", &["Devices", "Programs"])]],
         (T::Audio, 2) => &[&[("Output", &["Sound for Discord"])]],
-        (T::Audio, _) => &[&[("Instant replay", &["Sound"])], &[("Sound", &["Programs"])]],
+        (T::Audio, _) => &[&[("Instant replay", &["Sound"])], &[("Sound", &["Devices", "Programs"])]],
         (T::Mic, _) => &[&[("Sound", &["Microphone"])], &[("Sound", &["Microphone tone"])]],
         (T::Video, 1) => &[&[("Recording", &["Picture"])], &[("Capture", &[""])]],
         (T::Video, _) => &[&[("Instant replay", &["Picture"])], &[("Capture", &[""])]],
@@ -1350,39 +1350,40 @@ fn t_shot(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
 }
 
 /// The channels of the recording's sound as the tracks setting lays them out:
-/// name, track number, loudness, and whether anything is on it.
-fn channels(s: &State) -> Vec<(String, String, f32, bool)> {
+/// name, track number, loudness, whether anything is on it, and optional program name for per-app gain.
+fn channels(s: &State) -> Vec<(String, String, f32, bool, Option<String>)> {
     let system = on(s, k("audio.system", "rec.system"));
     let mic = on(s, k("audio.mic", "rec.mic"));
-    let mix = ("Mix".to_owned(), "T1".to_owned(), if system { loud(s.snap.levels[SYSTEM]) } else { 0.0 }, system);
-    let voice = ("Mic".to_owned(), String::new(), if mic { loud(s.snap.levels[MICROPHONE]) } else { 0.0 }, mic);
-    let held = |track: usize, none: &str| -> (String, String, f32, bool) {
+    let level_at = |track: usize, fallback: f32| s.snap.track_levels.get(track).copied().map(loud).unwrap_or(fallback);
+    let mix = ("Mix".to_owned(), "T1".to_owned(), if system { level_at(0, loud(s.snap.levels[SYSTEM])) } else { 0.0 }, system, None);
+    let voice_level = if mic { loud(s.snap.levels[MICROPHONE]) } else { 0.0 };
+    let held = |track: usize, none: &str| -> (String, String, f32, bool, Option<String>) {
         let names = heard(s, Heard::Track(track));
+        let lv = if system { level_at(track, 0.0) } else { 0.0 };
         match names.first() {
-            Some(name) => (name.clone(), format!("T{}", track + 1), 0.0, true),
-            None => (none.to_owned(), format!("T{}", track + 1), 0.0, false),
+            Some(name) => (name.clone(), format!("T{}", track + 1), lv, true, Some(name.to_lowercase())),
+            None => (none.to_owned(), format!("T{}", track + 1), lv, false, None),
         }
     };
     match s.get(k("audio.tracks", "rec.tracks")) {
         // One track: the microphone goes into the mix.
-        0 => vec![mix, ("Mic".to_owned(), "in T1".into(), voice.2, mic)],
-        1 => vec![mix, held(1, "Games"), ("Mic".to_owned(), "T3".into(), voice.2, mic), held(3, "Voice"), held(4, "Music")],
+        0 => vec![mix, ("Mic".to_owned(), "in T1".into(), voice_level, mic, None)],
+        1 => vec![mix, held(1, "Games"), ("Mic".to_owned(), "T3".into(), level_at(2, voice_level), mic, None), held(3, "Voice"), held(4, "Music")],
         _ => {
-            let mut out = vec![mix, ("Mic".to_owned(), "T2".into(), voice.2, mic)];
+            let mut out = vec![mix, ("Mic".to_owned(), "T2".into(), level_at(1, voice_level), mic, None)];
             out.extend((2..2 + PROGRAM_TRACKS).map(|track| held(track, "Free")));
             out
         }
     }
 }
 
-/// The channels side by side, each with its meter. The mix's and the
-/// microphone's gain is dragged up or down on their strips; the tick on the
-/// meter is where it stands.
+/// The channels side by side, each with its meter. The mix's, microphone's, and
+/// any active program's gain is dragged up or down on its strip.
 fn strips(ui: &Ui, r: Rect, s: &mut State) {
     let ch = channels(s);
     let w = (r.width() / ch.len() as f32).min(86.0);
     let p = ui.painter().clone();
-    for (i, (name, track, level, live)) in ch.iter().enumerate() {
+    for (i, (name, track, level, live, app_key)) in ch.iter().enumerate() {
         let c = Rect::from_min_size(pos2(r.left() + i as f32 * w, r.top()), vec2(w - 6.0, r.height()));
         let gain = match (i, name.as_str()) {
             (0, _) => Some(SYSTEM),
@@ -1390,8 +1391,9 @@ fn strips(ui: &Ui, r: Rect, s: &mut State) {
             _ => None,
         };
         let mut hot = false;
+        let mut tick_frac: Option<f32> = None;
         if let Some(which) = gain {
-            let resp = ui.interact(c, Id::NULL.with(("wall-gain", which)), Sense::drag());
+            let resp = ui.interact(c, Id::NULL.with(("wall-gain", which)), Sense::click_and_drag());
             hot = resp.hovered() || resp.dragged();
             if hot {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
@@ -1400,15 +1402,39 @@ fn strips(ui: &Ui, r: Rect, s: &mut State) {
                 s.knob[which] = (s.knob[which] - resp.drag_delta().y / 160.0).clamp(0.0, 1.0);
                 s.changed = true;
             }
+            tick_frac = Some(s.knob[which]);
             resp.on_hover_text(format!("Gain {:+.1} dB: drag up or down", crate::state::decibels(s.knob[which])));
+        } else if let Some(key) = app_key {
+            let resp = ui.interact(c, Id::NULL.with(("wall-app-gain", key)), Sense::click_and_drag());
+            hot = resp.hovered() || resp.dragged();
+            if hot {
+                ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+            }
+            let cur = s.app_gains.get(key).copied().unwrap_or(1.0);
+            let mut next = cur;
+            if resp.double_clicked() {
+                next = 1.0;
+            } else if resp.dragged() {
+                next = (cur - resp.drag_delta().y / 80.0).clamp(0.0, 2.0);
+            }
+            if (next - cur).abs() > 1e-3 {
+                if (next - 1.0).abs() < 0.03 {
+                    s.app_gains.remove(key);
+                } else {
+                    s.app_gains.insert(key.clone(), next);
+                }
+                s.changed = true;
+            }
+            tick_frac = Some((next / 2.0).clamp(0.0, 1.0));
+            resp.on_hover_text(format!("{name}: {:.0} % (drag up or down, double-click to reset)", next * 100.0));
         }
         rrect(&p, c, 10.0, if hot { CHIP } else if *live { al(WELL, 0.8) } else { al(WELL, 0.4) });
         caps(&p, pos2(c.center().x, c.top() + 14.0), Align2::CENTER_CENTER, track, 10.0, if *live { DIM } else { FNT });
         let m = Rect::from_min_max(pos2(c.center().x - 5.0, c.top() + 26.0), pos2(c.center().x + 5.0, c.bottom() - 58.0));
         if m.height() > 10.0 {
             meter_v(&p, m, *level, if name == "Mic" { SOFT } else { mixc(SOFT, LIT, 0.3) });
-            if let Some(which) = gain {
-                let y = m.bottom() - s.knob[which] * m.height();
+            if let Some(frac) = tick_frac {
+                let y = m.bottom() - frac * m.height();
                 p.line_segment([pos2(m.left() - 6.0, y), pos2(m.left() - 1.0, y)], Stroke::new(2.0, if hot { LIT } else { DIM }));
                 p.line_segment([pos2(m.right() + 1.0, y), pos2(m.right() + 6.0, y)], Stroke::new(2.0, if hot { LIT } else { DIM }));
             }
@@ -1456,6 +1482,7 @@ fn t_mic(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         ("Gate", val(s, "mic.gate"), on_off(s.get("mic.gate") > 0)),
         ("", "Even out".into(), on_off(on(s, "mic.even"))),
         ("", "Never clip".into(), on_off(on(s, "mic.limit"))),
+        ("", "Monitor".into(), on_off(on(s, "mic.monitor"))),
         ("Delay", val(s, "mic.delay"), Ch::Val),
     ], "mic");
     match clicked {
@@ -1464,6 +1491,7 @@ fn t_mic(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         Some(2) => cycle(s, "mic.gate"),
         Some(3) => s.set("mic.even", 1 - s.get("mic.even")),
         Some(4) => s.set("mic.limit", 1 - s.get("mic.limit")),
+        Some(5) => s.set("mic.monitor", 1 - s.get("mic.monitor")),
         Some(_) => s.open = Some(T::Mic),
         None => {}
     }

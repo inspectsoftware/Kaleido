@@ -61,11 +61,20 @@ const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY { fmtid: windows::core::GUID::fro
 
 /// Every sound output that is working now.
 pub fn outputs() -> Vec<Output> {
+    endpoints(eRender)
+}
+
+/// Every sound input (microphone, line-in) that is working now.
+pub fn inputs() -> Vec<Output> {
+    endpoints(eCapture)
+}
+
+fn endpoints(flow: EDataFlow) -> Vec<Output> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return Vec::new() };
-        let default = devices.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|device| device.GetId().ok()).and_then(|id| id.to_string().ok()).unwrap_or_default();
-        let Ok(all) = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) else { return Vec::new() };
+        let default = devices.GetDefaultAudioEndpoint(flow, eConsole).ok().and_then(|device| device.GetId().ok()).and_then(|id| id.to_string().ok()).unwrap_or_default();
+        let Ok(all) = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { return Vec::new() };
         (0..all.GetCount().unwrap_or(0))
             .filter_map(|at| {
                 let device = all.Item(at).ok()?;

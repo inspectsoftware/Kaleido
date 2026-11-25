@@ -116,6 +116,33 @@ pub(crate) fn layout(settings: &Settings) -> Layout {
     }
 }
 
+fn apply_audio(mixer: &crate::audio::Mixer, settings: &Settings, enabled: [bool; 2]) {
+    for (which, on) in enabled.into_iter().enumerate() {
+        mixer.enabled[which].store(on, Relaxed);
+        mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
+    }
+    *mixer.voice.lock().unwrap() = settings.voice;
+    *mixer.left_out.lock().unwrap() = settings.left_out.clone();
+    *mixer.app_gains.lock().unwrap() = settings.app_gains.clone();
+    let mut dirty = false;
+    let update = |slot: &Mutex<Option<String>>, wanted: &Option<String>, dirty: &mut bool| {
+        let mut guard = slot.lock().unwrap();
+        if *guard != *wanted {
+            *guard = wanted.clone();
+            *dirty = true;
+        }
+    };
+    update(&mixer.system_device, &settings.system_device, &mut dirty);
+    update(&mixer.mic_device, &settings.mic_device, &mut dirty);
+    update(&mixer.extra_input, &settings.extra_input, &mut dirty);
+    if mixer.monitor.swap(settings.mic_monitor, Relaxed) != settings.mic_monitor {
+        dirty = true;
+    }
+    if dirty {
+        mixer.dirty.store(true, Relaxed);
+    }
+}
+
 /// A display's name with its new size, after it changed; a window keeps its name.
 fn desktop_name(capture: &Capture, was: &str) -> String {
     match was.split_once(" · ") {
@@ -879,12 +906,13 @@ impl Pipeline {
             self.replay = None;
         }
         if let Some((_, audio)) = &self.encoder {
-            for (which, on) in [settings.system_audio, settings.microphone].into_iter().enumerate() {
-                audio.mixer.enabled[which].store(on, Relaxed);
-                audio.mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
+            apply_audio(&audio.mixer, settings, [settings.system_audio, settings.microphone]);
+        }
+        if let Some(rec) = &self.rec {
+            if let Some(audio) = &rec.audio {
+                let own = settings.for_recording();
+                apply_audio(&audio.mixer, settings, [own.system_audio, own.microphone]);
             }
-            *audio.mixer.voice.lock().unwrap() = settings.voice;
-            *audio.mixer.left_out.lock().unwrap() = settings.left_out.clone();
         }
     }
 
@@ -1045,12 +1073,7 @@ impl Pipeline {
         let own = settings.for_recording();
         if rec.audio.is_none() {
             let audio = Audio::start(self.epoch, own.audio_kilobits, layout(&own), self.sounds.clone())?;
-            for (which, on) in [own.system_audio, own.microphone].into_iter().enumerate() {
-                audio.mixer.enabled[which].store(on, Relaxed);
-                audio.mixer.gain[which].store(settings.gain[which].to_bits(), Relaxed);
-            }
-            *audio.mixer.voice.lock().unwrap() = settings.voice;
-            *audio.mixer.left_out.lock().unwrap() = settings.left_out.clone();
+            apply_audio(&audio.mixer, settings, [own.system_audio, own.microphone]);
             *shared.record_sound.lock().unwrap() = Some(Sound::of(&audio, rec.kind.clone()));
             rec.audio = Some(audio);
         }
@@ -1199,6 +1222,7 @@ impl Pipeline {
         self.shown.encoder = running.map_or(String::new(), |(encoder, _)| encoder.name.clone());
         self.shown.encode_ms = running.map_or(0.0, |(encoder, _)| encoder.latency() * 1000.0);
         self.shown.levels = running.map_or([0.0; 2], |(_, audio)| [0, 1].map(|i| f32::from_bits(audio.mixer.level[i].load(Relaxed))));
+        self.shown.track_levels = running.map_or(Vec::new(), |(_, audio)| audio.mixer.track_levels.lock().unwrap().clone());
         if rolled || self.shown.audio_apps.is_empty() {
             self.shown.audio_apps = running.map_or(Vec::new(), |(_, audio)| audio.mixer.apps.lock().unwrap().clone());
         }

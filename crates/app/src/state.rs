@@ -218,6 +218,14 @@ pub struct State {
     pub stage_output: Option<String>,
     /// The sound outputs there are, looked at now and then.
     pub outputs: Vec<kaleido_engine::SoundOutput>,
+    /// The sound inputs (microphones, line-in) there are, looked at now and then.
+    pub inputs: Vec<kaleido_engine::SoundOutput>,
+    /// Chosen system output, microphone and optional second audio input device ids.
+    pub system_device: Option<String>,
+    pub mic_device: Option<String>,
+    pub extra_input: Option<String>,
+    /// Per-application volume multipliers (lowercase program name -> gain 0.0..=2.0).
+    pub app_gains: HashMap<String, f32>,
     /// A still of it, when it is another source than instant replay's: the preview is instant replay's.
     pub rec_still: Option<eframe::egui::TextureHandle>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
@@ -289,6 +297,11 @@ impl State {
             rec_still: None,
             stage_output: None,
             outputs: Vec::new(),
+            inputs: Vec::new(),
+            system_device: None,
+            mic_device: None,
+            extra_input: None,
+            app_gains: HashMap::new(),
             scrub: 0.0,
             countdown: None,
             toast: None,
@@ -599,7 +612,8 @@ impl State {
             audio_kilobits: [128, 160, 192][self.get("audio.rate")],
             voice: Voice {
                 gate: [None, Some(-50.0), Some(-40.0), Some(-30.0)][self.get("mic.gate")],
-                suppress: [None, Some(9.0), Some(18.0)][self.get("mic.clean")],
+                suppress: [None, Some(9.0), Some(18.0), None][self.get("mic.clean")],
+                neural_suppress: self.get("mic.clean") == 3,
                 tone: ["mic.bass", "mic.mid", "mic.treble"].map(|band| [-6.0, -3.0, 0.0, 3.0, 6.0][self.get(band)]),
                 compressor: self.get("mic.even") == 1,
                 limiter: self.get("mic.limit") == 1,
@@ -615,6 +629,15 @@ impl State {
             main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
             record: self.record_profile(),
             stage_sound: (self.get("stage.sound") == 1).then(|| kaleido_engine::StageSound { shown: self.get("stage.sound.shown") == 1, always: self.programs("apps.stage.sound"), never: self.programs("apps.stage.mute"), output: self.stage_output.clone() }),
+            system_device: self.system_device.clone(),
+            mic_device: self.mic_device.clone(),
+            extra_input: self.extra_input.clone(),
+            mic_monitor: self.get("mic.monitor") == 1,
+            app_gains: {
+                let mut gains: Vec<(String, f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).map(|(k, v)| (k.clone(), *v)).collect();
+                gains.sort_by(|a, b| a.0.cmp(&b.0));
+                gains
+            },
         }
     }
 
@@ -871,6 +894,18 @@ impl State {
         if let Some(output) = &self.stage_output {
             lines.push(format!("stage.sound.output={output}"));
         }
+        if let Some(id) = &self.system_device {
+            lines.push(format!("audio.system.device={id}"));
+        }
+        if let Some(id) = &self.mic_device {
+            lines.push(format!("audio.mic.device={id}"));
+        }
+        if let Some(id) = &self.extra_input {
+            lines.push(format!("audio.extra.input={id}"));
+        }
+        let mut gains: Vec<(&String, &f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).collect();
+        gains.sort_by(|a, b| a.0.cmp(b.0));
+        lines.extend(gains.into_iter().map(|(name, gain)| format!("app.gain={name}|{gain:.4}")));
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
@@ -905,6 +940,19 @@ impl State {
                 "source" => self.target = read(value),
                 "rec.source" => self.rec_target = Some(read(value)),
                 "stage.sound.output" if !value.is_empty() => self.stage_output = Some(value.to_owned()),
+                "audio.system.device" if !value.is_empty() => self.system_device = Some(value.to_owned()),
+                "audio.mic.device" if !value.is_empty() => self.mic_device = Some(value.to_owned()),
+                "audio.extra.input" if !value.is_empty() => self.extra_input = Some(value.to_owned()),
+                "app.gain" => {
+                    if let Some((name, val)) = value.split_once('|') {
+                        if let Ok(gain) = val.parse::<f32>() {
+                            let name = name.trim().to_lowercase();
+                            if !name.is_empty() && gain.is_finite() {
+                                self.app_gains.insert(name, gain.clamp(0.0, 2.0));
+                            }
+                        }
+                    }
+                }
                 "also1" | "also2" | "also3" | "also4" => {
                     let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
                     let slot = key[4..].parse::<usize>().unwrap_or(1) - 1;
@@ -1433,5 +1481,32 @@ mod tests {
     fn the_middle_of_the_knob_range_is_unity_gain() {
         assert!((gain(knob_for(1.0)) - 1.0).abs() < 1e-4);
         assert!((decibels(knob_for(1.0))).abs() < 1e-3);
+    }
+
+    #[test]
+    fn audio_devices_neural_suppress_monitor_and_app_gains_survive_save_and_load() {
+        let file = std::env::temp_dir().join(format!("kaleido-audio-settings-{}.txt", std::process::id()));
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.system_device = Some("{0.0.0.00000000}.{sys-id}".into());
+        state.mic_device = Some("{0.0.1.00000000}.{mic-id}".into());
+        state.extra_input = Some("{0.0.1.00000000}.{aux-id}".into());
+        state.set("mic.clean", 3);
+        state.set("mic.monitor", 1);
+        state.app_gains.insert("discord".into(), 0.65);
+        state.app_gains.insert("spotify".into(), 1.0);
+        state.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let s = loaded.settings();
+        assert_eq!(s.system_device.as_deref(), Some("{0.0.0.00000000}.{sys-id}"));
+        assert_eq!(s.mic_device.as_deref(), Some("{0.0.1.00000000}.{mic-id}"));
+        assert_eq!(s.extra_input.as_deref(), Some("{0.0.1.00000000}.{aux-id}"));
+        assert!(s.voice.neural_suppress && s.voice.suppress.is_none());
+        assert!(s.mic_monitor);
+        assert_eq!(s.app_gains.len(), 1);
+        assert_eq!(s.app_gains[0].0, "discord");
+        assert!((s.app_gains[0].1 - 0.65).abs() < 1e-3);
     }
 }

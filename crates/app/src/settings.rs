@@ -148,6 +148,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ]),
     ]),
     ("Sound", &[
+        ("Devices", &[]),
         ("Programs", &[
             item("apps.voice", "Voice chat programs", "With Mix + separate, their sound goes on the voice chat track. Names without .exe, with commas between", Ctl::Words("discord, discordptb, discordcanary, vesktop, teamspeak, ts3client_win64, mumble, skype, ms-teams, zoom, slack, telegram"), 0),
             item("apps.music", "Music programs", "Their sound goes on the music track", Ctl::Words("spotify, itunes, applemusic, foobar2000, musicbee, aimp, tidal, deezer, winamp"), 0),
@@ -156,10 +157,11 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("Microphone", &[
             item("mic.talk", "Open", "With a key: hold it to talk, or hold it to be silent", Ctl::Seg(&["Always", "Push to talk", "Push to mute"]), 0),
             item("mic.key", "The key", "Works in any program, and still does what it always did there", Ctl::Drop(&["Mouse button 4", "Mouse button 5", "Right Ctrl", "Right Alt", "Caps Lock", "V", "The key left of 1"]), 0),
-            item("mic.clean", "Noise suppression", "Takes steady noise out from under your voice: a fan, hiss, hum. Not noise that changes, such as keys. Holds the microphone back by 11 ms", Ctl::Seg(&["Off", "Light", "Strong"]), 0),
+            item("mic.clean", "Noise suppression", "Light and Strong take steady hiss and hum out. AI (RNNoise) also removes keyboard clicks and room transients (10 ms delay)", Ctl::Seg(&["Off", "Light", "Strong", "AI"]), 0),
             item("mic.gate", "Noise gate", "Silences the microphone while you are not speaking: fans, keys, the room", Ctl::Drop(&["Off", "Light", "Medium", "Strong"]), 0),
             item("mic.even", "Even out loud and quiet", "Lifts quiet speech and holds down loud speech", Ctl::Toggle, 0),
             item("mic.limit", "Never clip", "Holds a shout just under the top instead of letting it distort", Ctl::Toggle, 1),
+            item("mic.monitor", "Monitor microphone", "Play your treated microphone on your default output so you can hear EQ, gate and noise suppression live. System audio excludes Kaleido while monitoring", Ctl::Toggle, 0),
             item("mic.delay", "Delay", "Holds the microphone back, to line your voice up with the picture", Ctl::Drop(&["None", "50 ms", "100 ms", "150 ms", "200 ms", "300 ms", "500 ms"]), 0),
         ]),
         ("Microphone tone", &[
@@ -304,13 +306,21 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
             ui.painter().text(head.left_center(), Align2::LEFT_CENTER, *group, kit::f(13.5), kit::DIM);
             ui.add_space(6.0);
-            items.iter().for_each(|it| row(ui, it, s));
+            if PAGES[page].0 == "Sound" && *group == "Devices" {
+                audio_devices(ui, s);
+            } else {
+                items.iter().for_each(|it| row(ui, it, s));
+            }
         });
         ui.add_space(10.0);
         // Right under instant replay's sound: which program's sound goes to which track, live.
         let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
         if PAGES[page].0 == "Instant replay" && *group == "Sound" && (s.get("audio.tracks") != 0 || leaving) {
             heard(ui, s, leaving);
+            ui.add_space(10.0);
+        }
+        if PAGES[page].0 == "Sound" && *group == "Programs" && !s.snap.audio_apps.is_empty() {
+            app_volumes(ui, s);
             ui.add_space(10.0);
         }
         if *group == "Sound for Discord" {
@@ -325,6 +335,82 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
 
 /// The name `groups` knows the Video page's "Also record" by.
 pub const ALSO: &str = "Also record";
+
+/// Device pickers for system audio output, primary microphone and an optional second input.
+fn audio_devices(ui: &mut Ui, s: &mut State) {
+    let pick_row = |ui: &mut Ui, salt: &'static str, title_s: &str, about: &str, default_label: &str, devices: &[kaleido_engine::SoundOutput], chosen: &mut Option<String>, changed: &mut bool| {
+        let w = ui.available_width();
+        let mut names = vec![default_label.to_owned()];
+        names.extend(devices.iter().map(|d| d.name.clone()));
+        let at = chosen.as_ref().and_then(|id| devices.iter().position(|d| &d.id == id)).map_or(0, |i| i + 1);
+        let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.56 - 46.0)).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let title = ui.painter().layout(title_s.to_owned(), kit::f(14.5), kit::TEXT, w * 0.40);
+        let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.40);
+        let h = (title.size().y + desc.size().y + 2.0).max(36.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
+        let title_h = title.size().y;
+        ui.painter().galley(r.left_top(), title, kit::TEXT);
+        ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
+        let pick = Rect::from_min_size(pos2(r.right() - w * 0.56, r.top()), vec2(w * 0.56, 36.0));
+        if let Some(i) = kit::dropdown(ui, pick, salt, &refs, at) {
+            *chosen = (i > 0).then(|| devices[i - 1].id.clone());
+            *changed = true;
+        }
+    };
+    let outputs = s.outputs.clone();
+    let inputs = s.inputs.clone();
+    let def_out = outputs.iter().find(|d| d.default).map_or_else(|| "Windows default".to_owned(), |d| format!("Default: {}", d.name));
+    let def_in = inputs.iter().find(|d| d.default).map_or_else(|| "Windows default".to_owned(), |d| format!("Default: {}", d.name));
+    pick_row(ui, "audio-sys-dev", "System audio", "Follows Windows default changes automatically unless pinned", &def_out, &outputs, &mut s.system_device, &mut s.changed);
+    pick_row(ui, "audio-mic-dev", "Microphone", "Primary voice input. Follows Windows default unless pinned", &def_in, &inputs, &mut s.mic_device, &mut s.changed);
+    pick_row(ui, "audio-extra-in", "Second audio input", "Optional extra mic, line-in or capture card audio mixed with the microphone", "None", &inputs, &mut s.extra_input, &mut s.changed);
+}
+
+/// Per-application recording volume sliders for currently heard programs.
+fn app_volumes(ui: &mut Ui, s: &mut State) {
+    let apps: Vec<String> = s.snap.audio_apps.iter().filter(|(_, heard)| *heard != Heard::LeftOut).map(|(name, _)| name.clone()).collect();
+    if apps.is_empty() {
+        return;
+    }
+    Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Per-program recording volume", kit::f(13.5), kit::DIM);
+        ui.add_space(4.0);
+        for app in apps {
+            let key = app.to_lowercase();
+            let current = s.app_gains.get(&key).copied().unwrap_or(1.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+            let name = kit::elide(ui, &app, kit::f(13.0), (line.width() * 0.4).max(80.0));
+            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, name, kit::f(13.0), kit::TEXT);
+            let bar = Rect::from_min_max(pos2(line.right() - 190.0, line.center().y - 8.0), pos2(line.right() - 52.0, line.center().y + 8.0));
+            let resp = ui.interact(bar.expand(3.0), ui.scope_id().with(("app-vol", &key)), Sense::click_and_drag());
+            let mut next = current;
+            if resp.double_clicked() {
+                next = 1.0;
+            } else if resp.dragged() || resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    next = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 1.0) * 2.0;
+                }
+            }
+            if (next - current).abs() > 1e-3 {
+                if (next - 1.0).abs() < 0.03 {
+                    s.app_gains.remove(&key);
+                } else {
+                    s.app_gains.insert(key.clone(), next);
+                }
+                s.changed = true;
+            }
+            let p = ui.painter();
+            p.rect_filled(bar, 4.0, kit::SUNK);
+            let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * (next / 2.0).clamp(0.0, 1.0), bar.bottom()));
+            p.rect_filled(fill, 4.0, if resp.hovered() || resp.dragged() { kit::LIT } else { kit::DIM });
+            let mid = bar.left() + bar.width() * 0.5;
+            p.vline(mid, bar.y_range(), Stroke::new(1.0, kit::BORDER_HOT));
+            p.text(line.right_center(), Align2::RIGHT_CENTER, format!("{:.0} %", next * 100.0), kit::mono(12.0), if (next - 1.0).abs() > 0.03 { kit::TEXT } else { kit::DIM });
+        }
+    });
+}
 
 /// Where the sound for Discord is played: an output the user does not listen to.
 fn sound_output(ui: &mut Ui, s: &mut State) {

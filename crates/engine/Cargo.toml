@@ -9,6 +9,7 @@ publish.workspace = true
 description = "Kaleido: capture, encode, the replay buffer and writing files"
 
 [dependencies]
+nnnoiseless = { version = "0.5", default-features = false }
 # The code that windows' `implement` macro writes names this crate directly.
 windows-core = "0.62"
 

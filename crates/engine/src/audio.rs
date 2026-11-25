@@ -28,7 +28,7 @@ use windows::{
             Variant::VT_BLOB,
         },
     },
-    core::{Interface, Result, implement},
+    core::{HSTRING, Interface, PCWSTR, Result, implement},
 };
 
 /// Everything is brought to this rate and to stereo before mixing.
@@ -238,11 +238,23 @@ pub struct Mixer {
     pub gain: [AtomicU32; 2],
     /// Loudest sample of the last moment, after gain, as the bits of an `f32`.
     pub level: [AtomicU32; 2],
+    /// Loudest recent sample of each active track, in track order.
+    pub track_levels: Mutex<Vec<f32>>,
     /// The programs being captured on their own and where each one's sound
     /// goes, and the programs that hold a track but are not playing now.
     pub apps: Mutex<Vec<(String, Heard)>>,
     /// Programs recorded on no track, not even the mix. Case does not matter.
     pub left_out: Mutex<Vec<String>>,
+    /// Per-application gain multipliers (lowercase name without ".exe", multiplier).
+    pub app_gains: Mutex<Vec<(String, f32)>>,
+    /// Chosen device ids: `None` follows Windows' default endpoint.
+    pub system_device: Mutex<Option<String>>,
+    pub mic_device: Mutex<Option<String>>,
+    pub extra_input: Mutex<Option<String>>,
+    /// Play the treated microphone onto the default output for live monitoring.
+    pub monitor: AtomicBool,
+    /// Signals the audio thread to recheck device selection right away.
+    pub dirty: AtomicBool,
     /// With `Layout::Programs`: which program holds each program track.
     slots: Mutex<Slots>,
     /// How the microphone is treated.
@@ -280,8 +292,15 @@ impl Audio {
             enabled: [AtomicBool::new(true), AtomicBool::new(true)],
             gain: [AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())],
             level: [AtomicU32::new(0), AtomicU32::new(0)],
+            track_levels: Mutex::new(vec![0.0; track_count]),
             apps: Mutex::new(Vec::new()),
             left_out: Mutex::new(Vec::new()),
+            app_gains: Mutex::new(Vec::new()),
+            system_device: Mutex::new(None),
+            mic_device: Mutex::new(None),
+            extra_input: Mutex::new(None),
+            monitor: AtomicBool::new(false),
+            dirty: AtomicBool::new(true),
             slots: Mutex::new(Slots::new(if let Layout::Programs(count) = layout { count } else { 0 })),
             voice: Mutex::new(Default::default()),
             stop: AtomicBool::new(false),
@@ -437,11 +456,72 @@ pub(crate) struct Input {
     previous: [f32; 2],
 }
 
-impl Input {
-    fn open(devices: &IMMDeviceEnumerator, which: usize) -> Result<Self> {
+fn default_device_id(devices: &IMMDeviceEnumerator, flow: EDataFlow) -> Option<String> {
+    unsafe { devices.GetDefaultAudioEndpoint(flow, eConsole).ok()?.GetId().ok()?.to_string().ok() }
+}
+
+fn app_gain(gains: &[(String, f32)], program: &str) -> f32 {
+    if program.is_empty() {
+        return 1.0;
+    }
+    gains.iter().find(|(name, _)| !name.is_empty() && name.eq_ignore_ascii_case(program)).map_or(1.0, |(_, g)| g.clamp(0.0, 2.0))
+}
+
+struct MonitorOut {
+    id: String,
+    client: IAudioClient,
+    writer: IAudioRenderClient,
+    size: u32,
+}
+
+impl MonitorOut {
+    fn open(devices: &IMMDeviceEnumerator, id: &str) -> Result<Self> {
         unsafe {
-            let (flow, flags) = if which == SYSTEM { (eRender, AUDCLNT_STREAMFLAGS_LOOPBACK) } else { (eCapture, 0) };
-            let client: IAudioClient = devices.GetDefaultAudioEndpoint(flow, eConsole)?.Activate(CLSCTX_ALL, None)?;
+            let device = devices.GetDevice(PCWSTR(HSTRING::from(id).as_ptr()))?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+            let format = WAVEFORMATEX { wFormatTag: 3, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 8, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1_000_000, 0, &format, None)?;
+            let writer = client.GetService()?;
+            let size = client.GetBufferSize()?;
+            client.Start()?;
+            Ok(Self { id: id.to_owned(), client, writer, size })
+        }
+    }
+
+    fn play(&self, frames: &[[f32; 2]]) -> Result<()> {
+        unsafe {
+            let free = self.size.saturating_sub(self.client.GetCurrentPadding()?);
+            let room = free.min(RATE / 25).min(frames.len() as u32) as usize;
+            if room == 0 {
+                return Ok(());
+            }
+            let start = frames.len() - room;
+            let buffer = self.writer.GetBuffer(room as u32)? as *mut [f32; 2];
+            for (at, &frame) in frames[start..].iter().enumerate() {
+                *buffer.add(at) = [frame[0].clamp(-1.0, 1.0), frame[1].clamp(-1.0, 1.0)];
+            }
+            self.writer.ReleaseBuffer(room as u32, 0)
+        }
+    }
+}
+
+impl Drop for MonitorOut {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.client.Stop();
+        }
+    }
+}
+
+impl Input {
+    fn open_device(devices: &IMMDeviceEnumerator, flow: EDataFlow, flags: u32, id: Option<&str>) -> Result<(Self, String)> {
+        unsafe {
+            let device = match id {
+                Some(id) => devices.GetDevice(PCWSTR(HSTRING::from(id).as_ptr()))?,
+                None => devices.GetDefaultAudioEndpoint(flow, eConsole)?,
+            };
+            let resolved = device.GetId()?.to_string().unwrap_or_default();
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let format = client.GetMixFormat()?;
             let opened = client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, format, None);
             let f = *format;
@@ -451,7 +531,7 @@ impl Input {
             opened?;
             let reader = client.GetService()?;
             client.Start()?;
-            Ok(Self {
+            Ok((Self {
                 client,
                 reader,
                 channels: f.nChannels as usize,
@@ -460,18 +540,26 @@ impl Input {
                 step: f.nSamplesPerSec as f64 / RATE as f64,
                 phase: 0.0,
                 previous: [0.0; 2],
-            })
+            }, resolved))
         }
+    }
+
+    fn open_excluding_self() -> Result<Self> {
+        Self::open_process_mode(std::process::id(), PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE)
     }
 
     /// Opens the sound of one process and the processes it started, with Windows'
     /// process loopback (Windows 10 version 2004 and later).
     pub(crate) fn open_process(pid: u32) -> Result<Self> {
+        Self::open_process_mode(pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)
+    }
+
+    fn open_process_mode(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<Self> {
         unsafe {
             let mut target = AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
                 Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-                    ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
+                    ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: mode },
                 },
             };
             // The parameters travel as a blob that points at `target`. Never let
@@ -679,9 +767,15 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
     };
     let devices: Option<IMMDeviceEnumerator> = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
     let mut lines = [Line::default(), Line::default()];
+    let mut device_ids = [String::new(), String::new()];
+    let mut system_excludes_self = false;
+    let mut extra_line = Line::default();
+    let mut extra_id = String::new();
+    let mut monitor_out: Option<MonitorOut> = None;
     let mut apps: Vec<App> = Vec::new();
     let mut refused: Vec<u32> = Vec::new();
     let mut left_out: Vec<String> = Vec::new();
+    let mut app_gains: Vec<(String, f32)> = Vec::new();
     let mut fresh = VecDeque::new();
     let mut retry = Instant::now();
     let started = Instant::now();
@@ -696,14 +790,72 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
     let mut own: Vec<Vec<[f32; 2]>> = Vec::new();
     while !mixer.stop.load(Relaxed) {
         std::thread::sleep(Duration::from_millis(10));
-        if let (Some(devices), true) = (&devices, Instant::now() >= retry) {
-            for (which, line) in lines.iter_mut().enumerate() {
-                if line.input.is_none() {
-                    line.input = Input::open(devices, which).ok();
+        let dirty = mixer.dirty.swap(false, Relaxed);
+        if let (Some(devices), true) = (&devices, dirty || Instant::now() >= retry) {
+            let wanted_sys = mixer.system_device.lock().unwrap().clone();
+            let wanted_mic = mixer.mic_device.lock().unwrap().clone();
+            let wanted_extra = mixer.extra_input.lock().unwrap().clone();
+            let want_monitor = mixer.monitor.load(Relaxed);
+
+            let want_exclude = want_monitor && wanted_sys.is_none();
+            let default_render = default_device_id(devices, eRender).unwrap_or_default();
+            let target_sys = wanted_sys.as_deref().unwrap_or(&default_render);
+            if lines[SYSTEM].input.is_none() || system_excludes_self != want_exclude || (!want_exclude && device_ids[SYSTEM] != target_sys) {
+                lines[SYSTEM].input = None;
+                system_excludes_self = false;
+                if want_exclude {
+                    if let Ok(input) = Input::open_excluding_self() {
+                        lines[SYSTEM].input = Some(input);
+                        device_ids[SYSTEM].clear();
+                        system_excludes_self = true;
+                    }
+                }
+                if lines[SYSTEM].input.is_none() {
+                    if let Ok((input, id)) = Input::open_device(devices, eRender, AUDCLNT_STREAMFLAGS_LOOPBACK, wanted_sys.as_deref()) {
+                        lines[SYSTEM].input = Some(input);
+                        device_ids[SYSTEM] = id;
+                    }
                 }
             }
+
+            let default_capture = default_device_id(devices, eCapture).unwrap_or_default();
+            let target_mic = wanted_mic.as_deref().unwrap_or(&default_capture);
+            if lines[MICROPHONE].input.is_none() || device_ids[MICROPHONE] != target_mic {
+                lines[MICROPHONE].input = None;
+                if let Ok((input, id)) = Input::open_device(devices, eCapture, 0, wanted_mic.as_deref()) {
+                    lines[MICROPHONE].input = Some(input);
+                    device_ids[MICROPHONE] = id;
+                }
+            }
+
+            match wanted_extra.as_deref() {
+                Some(id) if !id.is_empty() => {
+                    if extra_line.input.is_none() || extra_id != id {
+                        extra_line.input = None;
+                        if let Ok((input, resolved)) = Input::open_device(devices, eCapture, 0, Some(id)) {
+                            extra_line.input = Some(input);
+                            extra_id = resolved;
+                        }
+                    }
+                }
+                _ => {
+                    extra_line.input = None;
+                    extra_id.clear();
+                }
+            }
+
+            if want_monitor && !default_render.is_empty() {
+                if monitor_out.as_ref().is_none_or(|out| out.id != default_render) {
+                    monitor_out = MonitorOut::open(devices, &default_render).ok();
+                }
+            } else {
+                monitor_out = None;
+            }
+
             left_out = mixer.left_out.lock().unwrap().clone();
-            if matches!(layout, Layout::Mixed | Layout::Separate) && left_out.is_empty() {
+            app_gains = mixer.app_gains.lock().unwrap().clone();
+            let custom_gains = app_gains.iter().any(|(_, g)| (*g - 1.0).abs() > 1e-3);
+            if matches!(layout, Layout::Mixed | Layout::Separate) && left_out.is_empty() && !custom_gains {
                 apps.clear();
             } else {
                 let playing = playing(devices);
@@ -732,7 +884,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
             retry = Instant::now() + Duration::from_secs(1);
         }
         let now = (started.elapsed().as_secs_f64() * RATE as f64) as u64;
-        for line in lines.iter_mut().chain(apps.iter_mut().map(|app| &mut app.line)) {
+        for line in lines.iter_mut().chain(std::iter::once(&mut extra_line)).chain(apps.iter_mut().map(|app| &mut app.line)) {
             if line.input.as_mut().is_some_and(|input| input.read(&mut fresh).is_err()) {
                 line.input = None;
             }
@@ -763,8 +915,26 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
             let voice = *mixer.voice.lock().unwrap();
             let open = voice.key.is_none_or(|(key, mutes)| (unsafe { GetAsyncKeyState(key as i32) } < 0) != mutes);
             treatment.run(&voice, open, &mut heard[MICROPHONE]);
+        }
+        if extra_line.input.is_some() {
+            let on = mixer.enabled[MICROPHONE].load(Relaxed);
+            let gain = f32::from_bits(mixer.gain[MICROPHONE].load(Relaxed));
+            for (i, slot) in heard[MICROPHONE].iter_mut().enumerate() {
+                let frame = extra_line.at(sent + i as u64);
+                if on {
+                    slot[0] = (slot[0] + frame[0] * gain).clamp(-1.0, 1.0);
+                    slot[1] = (slot[1] + frame[1] * gain).clamp(-1.0, 1.0);
+                }
+            }
+        }
+        if mixer.enabled[MICROPHONE].load(Relaxed) {
             let peak = heard[MICROPHONE].iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
             mixer.level[MICROPHONE].store(peak.to_bits(), Relaxed);
+            if let Some(out) = &monitor_out {
+                if out.play(&heard[MICROPHONE]).is_err() {
+                    monitor_out = None;
+                }
+            }
         } else {
             mixer.level[MICROPHONE].store(0, Relaxed);
         }
@@ -773,20 +943,24 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
         own.resize_with(apps.len(), Vec::new);
         own.truncate(apps.len());
         let mut slots = mixer.slots.lock().unwrap();
+        let mut adjusted_any = false;
         for (app, sound) in apps.iter_mut().zip(&mut own) {
             sound.clear();
             sound.reserve(frames);
+            let mult = app_gain(&app_gains, &app.name);
+            adjusted_any |= (mult - 1.0).abs() > 1e-3;
+            let app_scale = gain * mult;
             let mut loud = false;
             for i in 0..frames as u64 {
                 let frame = app.line.at(sent + i);
                 loud |= frame[0].abs().max(frame[1].abs()) > AUDIBLE;
-                sound.push(if on && !app.covers { [frame[0] * gain, frame[1] * gain] } else { [0.0; 2] });
+                sound.push(if on && !app.covers { [frame[0] * app_scale, frame[1] * app_scale] } else { [0.0; 2] });
             }
             app.heard = route(&layout, &mut slots, &app.name, &left_out, loud && !app.covers);
         }
         drop(slots);
         let add = |into: &mut [[f32; 2]], sound: &[[f32; 2]]| into.iter_mut().zip(sound).for_each(|(into, frame)| *into = [into[0] + frame[0], into[1] + frame[1]]);
-        if apps.iter().any(|app| app.heard == Heard::LeftOut) {
+        if apps.iter().any(|app| app.heard == Heard::LeftOut) || adjusted_any {
             rest.clear();
             rest.resize(frames, [0f32; 2]);
             for (_, sound) in apps.iter().zip(&own).filter(|(app, _)| app.heard != Heard::LeftOut) {
@@ -828,6 +1002,13 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
                 player.mix(&mut tracks[1], sent);
             }
             player.done(sent + frames as u64);
+        }
+        {
+            let mut levels = mixer.track_levels.lock().unwrap();
+            levels.resize(tracks.len(), 0.0);
+            for (slot, samples) in levels.iter_mut().zip(&tracks) {
+                *slot = samples.iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
+            }
         }
         let pts = offset + (sent as i64) * SECOND / RATE as i64;
         sent += frames as u64;
@@ -949,6 +1130,16 @@ mod tests {
         let list: Vec<(&str, Heard)> = list.iter().map(|(name, to)| (name.as_str(), *to)).collect();
         // Discord holds a track but is not playing; steam's capture is used for nothing.
         assert_eq!(list, [("chrome", Heard::Mix), ("cs2", Heard::Track(2)), ("Spotify", Heard::LeftOut), ("Discord", Heard::Track(3))]);
+    }
+
+    #[test]
+    fn app_gain_matches_case_insensitively_and_clamps() {
+        let gains = vec![("discord".to_owned(), 0.5), ("spotify".to_owned(), 3.0), ("muted".to_owned(), -1.0)];
+        assert!((app_gain(&gains, "Discord") - 0.5).abs() < 1e-6);
+        assert!((app_gain(&gains, "SPOTIFY") - 2.0).abs() < 1e-6);
+        assert!((app_gain(&gains, "muted") - 0.0).abs() < 1e-6);
+        assert!((app_gain(&gains, "cs2") - 1.0).abs() < 1e-6);
+        assert!((app_gain(&gains, "") - 1.0).abs() < 1e-6);
     }
 }
 #[cfg(test)]

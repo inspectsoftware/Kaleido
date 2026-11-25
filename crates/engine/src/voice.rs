@@ -23,6 +23,9 @@ pub struct Voice {
     /// goes on: by how many dB at most. 9 is light, 18 strong. `None`: off.
     /// It delays the microphone by 11 ms.
     pub suppress: Option<f32>,
+    /// Neural noise suppression (RNNoise): removes both steady noise and
+    /// transients such as keyboard clicks and mouse taps. Delays by 10 ms.
+    pub neural_suppress: bool,
     /// Tone: dB added to the bass (under about 200 Hz), to the voice's middle
     /// (around 1.5 kHz) and to the treble (over about 6 kHz).
     pub tone: [f32; 3],
@@ -58,13 +61,14 @@ pub struct Processor {
     /// The sound being held back by the delay.
     held: VecDeque<[f32; 2]>,
     cleaner: Cleaner,
+    neural: Option<NeuralCleaner>,
     tone: Tone,
 }
 
 impl Default for Processor {
     fn default() -> Self {
         // The gate starts shut: the first thing recorded should not be a burst of room noise.
-        Self { loudness: 0.0, gate: 0.0, squeeze: 1.0, limit: 1.0, talk: 1.0, quiet_for: u32::MAX / 2, held: VecDeque::new(), cleaner: Cleaner::default(), tone: Tone::default() }
+        Self { loudness: 0.0, gate: 0.0, squeeze: 1.0, limit: 1.0, talk: 1.0, quiet_for: u32::MAX / 2, held: VecDeque::new(), cleaner: Cleaner::default(), neural: None, tone: Tone::default() }
     }
 }
 
@@ -73,7 +77,9 @@ impl Processor {
     /// talk key says right now.
     pub fn run(&mut self, voice: &Voice, open: bool, frames: &mut [[f32; 2]]) {
         let delay = (voice.delay.as_secs_f32() * RATE) as usize;
-        if let Some(most) = voice.suppress {
+        if voice.neural_suppress {
+            self.neural.get_or_insert_with(NeuralCleaner::new).run(frames);
+        } else if let Some(most) = voice.suppress {
             self.cleaner.run(most, frames);
         }
         self.tone.run(voice.tone, frames);
@@ -349,6 +355,46 @@ fn filter(kind: usize, hertz: f32, db: f32) -> [f32; 5] {
     };
     [b[0] / a[0], b[1] / a[0], b[2] / a[0], a[1] / a[0], a[2] / a[0]]
 }
+
+struct NeuralCleaner {
+    states: [Box<nnnoiseless::DenoiseState<'static>>; 2],
+    coming: Vec<[f32; 2]>,
+    going: VecDeque<[f32; 2]>,
+}
+
+impl NeuralCleaner {
+    fn new() -> Self {
+        let frame = nnnoiseless::DenoiseState::FRAME_SIZE;
+        Self {
+            states: [nnnoiseless::DenoiseState::new(), nnnoiseless::DenoiseState::new()],
+            coming: Vec::with_capacity(frame * 2),
+            going: vec![[0.0; 2]; frame].into(),
+        }
+    }
+
+    fn run(&mut self, frames: &mut [[f32; 2]]) {
+        let size = nnnoiseless::DenoiseState::FRAME_SIZE;
+        self.coming.extend_from_slice(frames);
+        while self.coming.len() >= size {
+            let (mut in_l, mut in_r) = ([0f32; nnnoiseless::DenoiseState::FRAME_SIZE], [0f32; nnnoiseless::DenoiseState::FRAME_SIZE]);
+            let (mut out_l, mut out_r) = ([0f32; nnnoiseless::DenoiseState::FRAME_SIZE], [0f32; nnnoiseless::DenoiseState::FRAME_SIZE]);
+            for i in 0..size {
+                // RNNoise operates on 16-bit PCM scale floats (-32768..32767).
+                in_l[i] = self.coming[i][0] * 32767.0;
+                in_r[i] = self.coming[i][1] * 32767.0;
+            }
+            self.states[0].process_frame(&mut out_l, &in_l);
+            self.states[1].process_frame(&mut out_r, &in_r);
+            for i in 0..size {
+                self.going.push_back([(out_l[i] / 32767.0).clamp(-1.0, 1.0), (out_r[i] / 32767.0).clamp(-1.0, 1.0)]);
+            }
+            self.coming.drain(..size);
+        }
+        for frame in frames {
+            *frame = self.going.pop_front().unwrap_or_default();
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +545,17 @@ mod tests {
         assert!((level_of(1500.0, [0.0, 3.0, 0.0]) - 3.0).abs() < 0.4);
         assert!(level_of(100.0, [0.0, 3.0, 0.0]).abs() < 0.3 && level_of(12_000.0, [0.0, 3.0, 0.0]).abs() < 0.3);
         assert!(level_of(1000.0, [0.0; 3]).abs() < 0.01, "with nothing set, nothing is touched");
+    }
+
+    #[test]
+    fn neural_suppression_removes_broadband_noise_and_keeps_finite() {
+        let voice = Voice { neural_suppress: true, ..Default::default() };
+        let mut processor = Processor::default();
+        let mut noisy = hiss(2.0);
+        let before = rms(&noisy[48_000..]);
+        noisy.chunks_mut(480).for_each(|piece| processor.run(&voice, true, piece));
+        let after = rms(&noisy[48_000..]);
+        assert!(noisy.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
+        assert!(db(after) < db(before) - 10.0, "noise went from {:.1} to {:.1} dB", db(before), db(after));
     }
 }

@@ -204,19 +204,20 @@ on separate tracks.
       of voice chat and music programs are on the Sound page
 - [x] Leaving programs out: a list on the Sound page of programs that are recorded on
       no track and not in the mix, whatever the tracks ("do not record Spotify")
-- [~] Multiple simultaneous audio devices: system output plus one microphone
+- [x] Multiple simultaneous audio devices: system output, primary microphone, and an
+      optional second audio input (extra mic, line-in or capture card audio), each
+      selectable on the Sound page
 - [~] Independent audio tracks: optional, two ways. Mix + separate: track 1 everything
       mixed, 2 games and other programs, 3 microphone, 4 voice chat, 5 music. Per
       program: 1 the mix, 2 the microphone, then four tracks that the first four
       programs to make sound take, each named after its program and kept for good;
       programs after them are in the mix only. Which program gets which track goes by
       who is heard first, not by a fixed order
-- [ ] Microphone monitoring
+- [x] Microphone monitoring: plays the treated microphone onto the default output
+      while system loopback excludes Kaleido itself to avoid echo
 - [x] Audio gain control
-- [~] Noise suppression: steady noise (a fan, hiss, hum) is taken out from under the
-      voice, light or strong. The classic method, not a learned denoiser: noise that
-      changes, such as a keyboard, stays. Measured (12 dB less hiss, a tone under it
-      unchanged), not yet judged by ear
+- [x] Noise suppression: Light and Strong spectral subtraction for steady hiss/hum, plus
+      AI (RNNoise via `nnnoiseless`) for keyboard clicks and room transients
 - [x] Noise gate: three strengths
 - [x] Compressor: one setting, "even out loud and quiet"
 - [x] Limiter: "never clip", on unless turned off
@@ -226,11 +227,12 @@ on separate tracks.
 - [x] Push-to-mute
 - [x] Audio delay adjustment: the microphone, up to 500 ms
 - [~] Audio synchronization correction: by hand, with the microphone delay
-- [~] Automatic microphone detection: uses the default input
-- [~] Device switching without restarting recording: an unplugged device is retried
-      every second; a changed default device is not followed yet
+- [x] Automatic microphone detection: uses the chosen device or follows Windows' default input
+- [x] Device switching without restarting recording: unplugged devices retry every second,
+      and Windows default output/input changes are followed automatically
 - [~] Audio clipping detection: the meter turns red at full scale
-- [ ] Per-application volume control
+- [x] Per-application volume control: per-program gain sliders (0–200 %) in Sound settings
+      and draggable track strips with live per-track meters on the Studio wall
 - [~] Audio track naming: each track of a recording says what it holds ("Everything",
       "Microphone", "Voice chat", "Discord"...), which players and editors show. H.264
       and HEVC clips, written by Windows' writer, do not; the names are not the user's
