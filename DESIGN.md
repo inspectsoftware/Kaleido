@@ -308,12 +308,14 @@ out at once, so it works with the window hidden.
 
 - A running Suite is found by its hidden host window, class `KaleidoSuiteHost`. The
   paths go to it as `WM_COPYDATA` with `dwData` `0x4B53_0001`: UTF-16, joined by `\0`,
-  at most 64 paths a message, sent with `SendMessageTimeoutW` (2 s, abort if hung) so a
+  whole paths up to 64 KiB a message, Suite's own limit, sent with `SendMessageTimeoutW`
+  (2 s, abort if hung) so a
   stuck Suite never stops the window. An empty list only brings Suite to the front.
 - Without one running, Suite is started: the exe `KALEIDO_SUITE_EXE` names, else the
   `InstallLocation` of its uninstall key (`{9D2E4EA7-07F4-4A83-B08B-2CD528374DB0}_is1`,
-  HKCU then HKLM), else `%LOCALAPPDATA%\Programs\Kaleido Suite\KaleidoSuite.exe`. Up to
-  64 paths go on its command line; with more it starts with none and gets them by
+  HKCU then HKLM), else `%LOCALAPPDATA%\Programs\Kaleido Suite\KaleidoSuite.exe`. Paths go
+  on its command line while they fit in 30,000 characters; with more it starts with none
+  and gets them by
   `WM_COPYDATA` once its host window is up. A start that fails says why.
 - A run with `KALEIDO_DATA` set looks only for `KaleidoSuiteHostTest`, starts only the
   Suite `KALEIDO_SUITE_EXE` names and runs it with `KALEIDO_SUITE_DATA` set to

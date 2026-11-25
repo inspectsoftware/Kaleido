@@ -25,7 +25,8 @@ const SUITE_APPID: &str = "{9D2E4EA7-07F4-4A83-B08B-2CD528374DB0}";
 const RELEASES: &str = "https://github.com/inspectsoftware/Kaleido-Suite/releases/latest";
 const COPYDATA_PATHS: usize = 0x4B53_0001;
 const EXE: &str = "KaleidoSuite.exe";
-const BATCH: usize = 64;
+const MAX_UNITS: usize = 32 * 1024;
+const MAX_COMMAND_LINE: usize = 30_000;
 
 pub enum Opened {
     Handed,
@@ -51,7 +52,7 @@ fn open_with(class: &str, exe: Option<&Path>, suite_data: Option<&Path>, paths: 
         return if hand(host, paths) { Opened::Handed } else { Opened::Failed("Kaleido Suite did not answer".into()) };
     }
     let Some(exe) = exe else { return Opened::Missing };
-    let many = paths.len() > BATCH;
+    let many = paths.iter().map(|path| path.as_os_str().len() + 3).sum::<usize>() > MAX_COMMAND_LINE;
     let mut command = Command::new(exe);
     command.current_dir(exe.parent().unwrap_or(Path::new(".")));
     if let Some(data) = suite_data {
@@ -92,12 +93,27 @@ fn hand(host: HWND, paths: &[PathBuf]) -> bool {
         GetWindowThreadProcessId(host, Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
     }
-    let batches: Vec<&[PathBuf]> = if paths.is_empty() { vec![&[]] } else { paths.chunks(BATCH).collect() };
-    batches.into_iter().all(|batch| {
+    batches(paths).into_iter().all(|batch| {
         let data = payload(batch);
         let copy = COPYDATASTRUCT { dwData: COPYDATA_PATHS, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
         unsafe { SendMessageTimeoutW(host, WM_COPYDATA, WPARAM(0), LPARAM(&copy as *const _ as isize), SMTO_ABORTIFHUNG, 2000, None).0 != 0 }
     })
+}
+
+fn batches(paths: &[PathBuf]) -> Vec<&[PathBuf]> {
+    let mut out = Vec::new();
+    let (mut start, mut units) = (0, 0);
+    for (i, path) in paths.iter().enumerate() {
+        let wide = path.as_os_str().encode_wide().count() + usize::from(i > start);
+        if i > start && units + wide > MAX_UNITS {
+            out.push(&paths[start..i]);
+            (start, units) = (i, wide - 1);
+        } else {
+            units += wide;
+        }
+    }
+    out.push(&paths[start..]);
+    out
 }
 
 /// The paths as Kaleido Suite reads them from `WM_COPYDATA`: UTF-16, joined by `\0`.
@@ -227,9 +243,20 @@ mod tests {
         let heard = std::mem::take(&mut *HEARD.lock().unwrap());
         assert!(heard.iter().all(|(kind, _)| *kind == COPYDATA_PATHS));
         let sizes: Vec<usize> = heard.iter().map(|(_, data)| data.split(|unit| *unit == 0).filter(|path| !path.is_empty()).count()).collect();
-        assert_eq!(sizes, [2, 0, 64, 64, 2]);
+        assert_eq!(sizes, [2, 0, 130]);
         assert_eq!(heard[0].1, payload(&fixture()));
-        assert_eq!(heard[4].1, payload(&many[128..]));
+        assert_eq!(heard[2].1, payload(&many));
+    }
+
+    #[test]
+    fn every_batch_fits_in_64_kib_and_keeps_every_path() {
+        let long = |i: usize| PathBuf::from(format!(r"C:\{}\clip {i}.mp4","deep folder ".repeat(40)));
+        let paths: Vec<PathBuf> = (0..300).map(long).collect();
+        let split = batches(&paths);
+        assert!(split.len() > 1);
+        assert!(split.iter().all(|batch| !batch.is_empty() && payload(batch).len() <= MAX_UNITS));
+        assert_eq!(split.concat(), paths);
+        assert_eq!(batches(&[]), [&[] as &[PathBuf]]);
     }
 
     #[test]
