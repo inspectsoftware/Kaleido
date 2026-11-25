@@ -724,8 +724,8 @@ fn contents(t: T, mode: usize) -> &'static [&'static [(&'static str, &'static [&
         (T::Audio, 2) => &[&[("Output", &["Sound for Discord"])]],
         (T::Audio, _) => &[&[("Instant replay", &["Sound"])], &[("Sound", &["Devices", "Programs"])]],
         (T::Mic, _) => &[&[("Sound", &["Microphone"])], &[("Sound", &["Microphone tone"])]],
-        (T::Video, 1) => &[&[("Recording", &["Picture"])], &[("Capture", &[""])]],
-        (T::Video, _) => &[&[("Instant replay", &["Picture"])], &[("Capture", &[""])]],
+        (T::Video, 1) => &[&[("Recording", &["Picture"])], &[("Capture", &["", "Webcam overlay"])]],
+        (T::Video, _) => &[&[("Instant replay", &["Picture"])], &[("Capture", &["", "Webcam overlay"])]],
         (T::Sources, _) => &[&[]],
         (T::Discord, _) => &[&[("Output", &[""])], &[("Output", &["Switching", "Programs on keys"])]],
         (T::Keys, 2) => &[&[("Output", &["Switching"])], &[("Output", &["Programs on keys"])]],
@@ -1194,7 +1194,7 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
     let target = if m == 1 { s.recorded() } else { s.target };
     let display = match target {
         Target::Display(display) | Target::Region(display, _) => Some(display),
-        Target::Window(_) => None,
+        Target::Window(_) | Target::Camera(_) => None,
     };
     if let Some(display) = display {
         let words = if matches!(target, Target::Region(..)) { "Change the part" } else { "Record a part of the screen" };
@@ -1838,7 +1838,7 @@ fn t_sources(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         rows.push((name.split(" · ").next().unwrap_or_default().to_owned(), "beside".into(), true));
     }
     if s.extras.iter().any(Option::is_none) {
-        rows.push(("Add a display or window".into(), String::new(), false));
+        rows.push(("Add a display, camera or window".into(), String::new(), false));
     }
     let shown = rows.len().min(3);
     for (i, (name, note, lit)) in rows.iter().take(shown).enumerate() {
@@ -1880,7 +1880,7 @@ fn sources_editor(ui: &mut Ui, s: &mut State) {
     studio::source_picker(ui, Rect::from_min_size(line.min + vec2(0.0, 2.0), vec2(w * 0.62, 36.0)), s, m);
     let display = match if m == 1 { s.recorded() } else { s.target } {
         Target::Display(display) | Target::Region(display, _) => Some(display),
-        Target::Window(_) => None,
+        Target::Window(_) | Target::Camera(_) => None,
     };
     if let Some(display) = display {
         let b = Rect::from_min_max(pos2(line.left() + w * 0.62 + 8.0, line.top() + 2.0), pos2(line.right(), line.bottom() - 2.0));
@@ -1929,9 +1929,10 @@ fn sources_editor(ui: &mut Ui, s: &mut State) {
         };
         let taken = |target: Target| target == main || s.extras.iter().flatten().any(|also| also.target == target && also.roles & role != 0);
         let choices: Vec<Source> = s.sources.iter().filter(|source| !taken(source.target)).cloned().collect();
-        let mut names: Vec<String> = vec!["Add a display or window…".into()];
+        let mut names: Vec<String> = vec!["Add a display, camera or window…".into()];
         names.extend(choices.iter().map(|source| match source.target {
             Target::Window(_) => format!("Window · {}", source.name),
+            Target::Camera(_) => format!("Camera · {}", source.name),
             _ => source.name.clone(),
         }));
         let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.62 - 46.0)).collect();

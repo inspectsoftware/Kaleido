@@ -168,10 +168,12 @@ unsafe fn device_on(adapter: &IDXGIAdapter1) -> Result<(ID3D11Device, ID3D11Devi
 pub struct Capture {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
-    /// The display, kept to ask for its picture again. `None` when a window is captured.
+    /// The display, kept to ask for its picture again. `None` when a window or camera is captured.
     output: Option<IDXGIOutput1>,
     /// The window captured instead of a display.
     window: Option<WindowFeed>,
+    /// The camera or capture card captured instead of a display, plus last uploaded serial.
+    camera: Option<(crate::camera::CameraFeed, u64)>,
     /// `None` while Windows has taken the desktop away.
     duplication: Option<IDXGIOutputDuplication>,
     /// Since when the desktop is gone, and when to ask for it next.
@@ -222,11 +224,13 @@ impl Capture {
     pub fn reopen(&mut self) -> Result<()> {
         let (device, context) = (self.device.clone(), self.context.clone());
         let feed = self.window.take().map(|feed| (feed.handle, feed.monitor));
+        let cam = self.camera.take().map(|(feed, _)| feed.index);
         self.duplication = None;
-        *self = match (feed, self.output.clone()) {
-            (Some((Some(handle), _)), _) => Self::window_with(handle.0 as isize, device, context)?,
-            (Some((None, Some(monitor))), _) => Self::graphics_on(None, Some(monitor), device, context)?,
-            (None, Some(output)) => Self::display_on(&output, device, context)?,
+        *self = match (feed, cam, self.output.clone()) {
+            (Some((Some(handle), _)), _, _) => Self::window_with(handle.0 as isize, device, context)?,
+            (Some((None, Some(monitor))), _, _) => Self::graphics_on(None, Some(monitor), device, context)?,
+            (None, Some(index), _) => Self::camera_with(index, device, context)?.0,
+            (None, None, Some(output)) => Self::display_on(&output, device, context)?,
             _ => return Err(E_HANDLE.into()),
         };
         Ok(())
@@ -245,7 +249,7 @@ impl Capture {
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, frame_misc)?;
             let mut target = None;
             let _ = device.CreateRenderTargetView(&frame, None, Some(&mut target));
-            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, camera: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -326,7 +330,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let feed = WindowFeed { handle, monitor, pool, session, arrived, cursor: true, resized: None, border };
-            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), camera: None, duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
                 capture.poll(Duration::from_millis(100))?;
@@ -335,9 +339,33 @@ impl Capture {
         }
     }
 
+    /// Captures a webcam or UVC capture card on `display`'s graphics card.
+    pub fn open_camera(index: usize, display: &Display) -> Result<(Self, String)> {
+        let (device, context) = unsafe { device_on(&display.adapter)? };
+        Self::camera_with(index, device, context)
+    }
+
+    fn camera_with(index: usize, device: ID3D11Device, context: ID3D11DeviceContext) -> Result<(Self, String)> {
+        let feed = crate::camera::CameraFeed::open(index)?;
+        let (width, height, name) = (feed.width, feed.height, feed.name.clone());
+        let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
+        let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
+        let mut capture = Self { pointer: None, target: None, device, context, output: None, window: None, camera: Some((feed, 0)), duplication: None, lost: None, recovered: 0, width, height, origin: POINT::default(), clean, frame, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+        let patience = Instant::now() + Duration::from_secs(2);
+        while !capture.seen && Instant::now() < patience {
+            capture.poll(Duration::from_millis(50))?;
+        }
+        Ok((capture, name))
+    }
+
     /// A window is being captured, not a display.
     pub fn is_window(&self) -> bool {
         self.window.as_ref().is_some_and(|feed| feed.handle.is_some())
+    }
+
+    /// A camera or capture card is being captured.
+    pub fn is_camera(&self) -> bool {
+        self.camera.is_some()
     }
 
     /// Windows is drawing a yellow border round the captured window.
@@ -410,7 +438,7 @@ impl Capture {
 
     /// Windows has taken the desktop away for now: the last image stands.
     pub fn lost(&self) -> bool {
-        self.window.is_none() && self.duplication.is_none()
+        self.window.is_none() && self.camera.is_none() && self.duplication.is_none()
     }
 
     /// Waits up to `wait` for the desktop to change and takes the new image.
@@ -425,6 +453,32 @@ impl Capture {
         unsafe {
             if self.window.is_some() {
                 return self.poll_window(wait);
+            }
+            if let Some((feed, seen)) = &mut self.camera {
+                let until = Instant::now() + wait;
+                loop {
+                    let mut uploaded = None;
+                    if let Some(serial) = feed.take_if_newer(*seen, |w, h, bgra| {
+                        if (w, h) == (self.width, self.height) {
+                            self.context.UpdateSubresource(&self.frame, 0, None, bgra.as_ptr() as _, w * 4, 0);
+                        }
+                    }) {
+                        uploaded = Some(serial);
+                    }
+                    if let Some(serial) = uploaded {
+                        *seen = serial;
+                        self.clean_synced = false;
+                        self.frame_dirty = false;
+                        self.last_cursor = None;
+                        self.seen = true;
+                        return Ok(());
+                    }
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Ok(());
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(4)));
+                }
             }
             let faked = LOSE.swap(0, Relaxed);
             if faked == 2 {
@@ -512,6 +566,14 @@ impl Capture {
                     feed.cursor = cursor;
                     let _ = feed.session.SetIsCursorCaptureEnabled(cursor);
                 }
+                if self.frame_dirty {
+                    self.context.CopyResource(&self.frame, &self.clean);
+                    self.frame_dirty = false;
+                    self.last_cursor = None;
+                }
+                return;
+            }
+            if self.camera.is_some() {
                 if self.frame_dirty {
                     self.context.CopyResource(&self.frame, &self.clean);
                     self.frame_dirty = false;

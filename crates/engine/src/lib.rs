@@ -23,6 +23,7 @@
 //!   for every source.
 mod alert;
 mod audio;
+mod camera;
 mod capture;
 mod convert;
 mod desktop;
@@ -45,6 +46,7 @@ mod voice;
 
 pub use alert::{Alert, Place};
 pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
+pub use camera::{CameraInfo, PipShape, WebcamPip, cameras};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, RateControl, codecs};
@@ -84,6 +86,8 @@ pub enum Target {
     /// A part of a display: the display, then left, top, width and height in
     /// its pixels. A part that reaches past the display is cut to fit.
     Region(usize, [u32; 4]),
+    /// A webcam or UVC capture card, by its place in [`cameras`].
+    Camera(usize),
 }
 
 /// Something that can be captured.
@@ -98,14 +102,15 @@ pub struct Source {
     pub target: Target,
 }
 
-/// What can be captured right now: the displays, the primary one first, then
-/// the open windows of other programs.
+/// What can be captured right now: the displays (primary first), connected
+/// cameras and capture cards, then the open windows of other programs.
 pub fn sources() -> Vec<Source> {
     let displays = capture::displays().unwrap_or_default();
     let refresh = displays.first().map_or(60, |display| display.refresh);
     let displays = displays.iter().enumerate().map(|(i, d)| Source { name: d.name.clone(), width: d.width, height: d.height, refresh: d.refresh, target: Target::Display(i) });
+    let cams = camera::cameras().into_iter().map(|c| Source { name: c.name, width: 1920, height: 1080, refresh: 60, target: Target::Camera(c.index) });
     let windows = desktop::windows().into_iter().map(|(handle, name, width, height)| Source { name, width, height, refresh, target: Target::Window(handle) });
-    displays.chain(windows).collect()
+    displays.chain(cams).chain(windows).collect()
 }
 
 /// The programs with a window on display `at` (counted as `Target::Display`
@@ -239,6 +244,8 @@ pub struct Settings {
     pub mic_monitor: bool,
     /// Per-application gain multipliers (lowercase name without ".exe", gain 0.0..=2.0).
     pub app_gains: Vec<(String, f32)>,
+    /// Optional GPU webcam picture-in-picture overlay drawn over the main capture.
+    pub webcam_pip: Option<WebcamPip>,
 }
 
 impl Default for Settings {
@@ -278,6 +285,7 @@ impl Default for Settings {
             extra_input: None,
             mic_monitor: false,
             app_gains: Vec::new(),
+            webcam_pip: None,
         }
     }
 }

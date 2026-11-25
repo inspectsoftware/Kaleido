@@ -65,8 +65,10 @@ wait until the engine is competitive.
       NVIDIA's limit on encoders running at once not yet tried
 - [x] Region/area capture: a part of a display, marked by dragging on the display
       itself, and recorded at its own size
-- [ ] Webcam capture
-- [ ] Capture card input
+- [x] Webcam capture: enumerated via Media Foundation without activating camera LEDs;
+      selectable as main source, synced extra source, or GPU picture-in-picture overlay
+- [x] Capture card input: UVC capture cards appear alongside webcams as camera sources
+      with automatic resolution/frame-rate negotiation and optional second audio input
 - [x] Browser/window capture: as any other window
 - [x] Cursor visibility toggle
 - [x] Mouse click visualization: a ring round the pointer at each click, yellow for
@@ -263,7 +265,9 @@ over RTMP, sent from the same encoder as the recording. Checked against a local 
 - [ ] Scene management
 - [ ] Scene transitions
 - [ ] Source management
-- [ ] Webcam overlays
+- [x] Webcam overlays: optional GPU picture-in-picture overlay in any corner with
+      rectangle, rounded or circle mask and horizontal mirror, drawn into recordings,
+      instant replay and the Discord output window
 - [ ] Browser sources
 - [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay and the output window for Discord, not on the user's screen. No video files yet
 - [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
@@ -273,7 +277,7 @@ over RTMP, sent from the same encoder as the recording. Checked against a local 
       output window for Discord yet: Discord takes a window's sound from the
       program that owns it. Checked by reading a recording back
 - [ ] Text overlays
-- [ ] Chroma key
+- [x] Chroma key: GPU YCbCr green-screen chroma key with spill suppression for webcam overlays
 - [~] Audio mixer: the stream carries the mix of system sound and microphone, with
       their two gain knobs
 - [~] Stream health monitoring: live or connecting, and what is being sent, in Mb/s

@@ -150,6 +150,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.clicks", "Show mouse clicks", "A ring round the pointer at each click: yellow for the left button, red for the right. On displays; a captured window draws its own pointer", Ctl::Toggle, 0),
             item("video.resize", "When the picture changes size", "A game switching resolution, say 2560×1440 to a stretched 1280×960, or a window being resized. Fit and Stretch keep one file at its first size; Stretch fills it, as stretched games look to the player", Ctl::Seg(&["Fit", "Stretch", "New file"]), 0),
         ]),
+        ("Webcam overlay", &[
+            item("pip.place", "Corner", "Where the webcam appears over your capture, instant replay and Discord output", Ctl::Drop(&["Top left", "Top right", "Bottom left", "Bottom right"]), 3),
+            item("pip.size", "Size", "Height of the webcam overlay relative to the video", Ctl::Seg(&["Small", "Medium", "Large"]), 1),
+            item("pip.shape", "Shape", "Rounded corners, plain rectangle, or centered circle", Ctl::Seg(&["Rounded", "Rectangle", "Circle"]), 0),
+            item("pip.mirror", "Mirror horizontally", "Flips the camera like a mirror", Ctl::Toggle, 1),
+            item("pip.chroma", "Green-screen chroma key", "Removes a bright green background on the GPU with spill suppression", Ctl::Toggle, 0),
+        ]),
     ]),
     ("Sound", &[
         ("Devices", &[]),
@@ -313,6 +320,9 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
             if PAGES[page].0 == "Sound" && *group == "Devices" {
                 audio_devices(ui, s);
             } else {
+                if PAGES[page].0 == "Capture" && *group == "Webcam overlay" {
+                    webcam_picker(ui, s);
+                }
                 items.iter().for_each(|it| row(ui, it, s));
             }
         });
@@ -341,6 +351,32 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
 pub const ALSO: &str = "Also record";
 
 /// Device pickers for system audio output, primary microphone and an optional second input.
+fn webcam_picker(ui: &mut Ui, s: &mut State) {
+    let w = ui.available_width();
+    let cameras = s.cameras.clone();
+    let mut names = vec!["Off".to_owned()];
+    names.extend(cameras.iter().map(|c| c.name.clone()));
+    let at = s.pip_camera.as_deref().and_then(|wanted| cameras.iter().position(|c| c.link == wanted || c.name == wanted)).map_or(0, |i| i + 1);
+    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.56 - 46.0)).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let about = if cameras.is_empty() { "No camera or capture card detected. Connect a webcam to place it over your video or record it as a separate source" } else { "Draws this camera over the main video on the GPU (or add it as an extra source in Sources for a separate synced file)" };
+    let title = ui.painter().layout("Camera".to_owned(), kit::f(14.5), kit::TEXT, w * 0.40);
+    let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.40);
+    let h = (title.size().y + desc.size().y + 2.0).max(36.0);
+    let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
+    let title_h = title.size().y;
+    ui.painter().galley(r.left_top(), title, kit::TEXT);
+    ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
+    let pick = Rect::from_min_size(pos2(r.right() - w * 0.56, r.top()), vec2(w * 0.56, 36.0));
+    if let Some(i) = kit::dropdown(ui, pick, "pip-camera", &refs, at) {
+        s.pip_camera = (i > 0).then(|| {
+            let cam = &cameras[i - 1];
+            if cam.link.is_empty() { cam.name.clone() } else { cam.link.clone() }
+        });
+        s.changed = true;
+    }
+}
+
 fn audio_devices(ui: &mut Ui, s: &mut State) {
     let pick_row = |ui: &mut Ui, salt: &'static str, title_s: &str, about: &str, default_label: &str, devices: &[kaleido_engine::SoundOutput], chosen: &mut Option<String>, changed: &mut bool| {
         let w = ui.available_width();
@@ -486,7 +522,7 @@ fn extra_record(ui: &mut Ui, s: &mut State) {
         let w = ui.available_width();
         let (head, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
         ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Also record", kit::f(13.5), kit::DIM);
-        let about = "Up to four more displays or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
+        let about = "Up to four more displays, cameras or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
         let about = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w);
         let (text, _) = ui.allocate_exact_size(about.size() + vec2(0.0, 8.0), Sense::hover());
         ui.painter().galley(text.min, about, kit::DIM);
@@ -495,6 +531,7 @@ fn extra_record(ui: &mut Ui, s: &mut State) {
             let mut names: Vec<String> = vec!["Nothing".to_owned()];
             names.extend(choices.iter().map(|source| match source.target {
                 kaleido_engine::Target::Window(_) => format!("Window · {}", source.name),
+                kaleido_engine::Target::Camera(_) => format!("Camera · {}", source.name),
                 _ => source.name.clone(),
             }));
             // A window that has closed is still the choice, as for the main source.

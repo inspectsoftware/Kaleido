@@ -59,6 +59,7 @@ struct Refresh {
     sources: Vec<kaleido_engine::Source>,
     outputs: Vec<kaleido_engine::SoundOutput>,
     inputs: Vec<kaleido_engine::SoundOutput>,
+    cameras: Vec<kaleido_engine::CameraInfo>,
     items: Vec<state::Item>,
     free: Option<u64>,
 }
@@ -121,6 +122,7 @@ impl App {
         state.sources = kaleido_engine::sources();
         state.outputs = kaleido_engine::sound_outputs();
         state.inputs = kaleido_engine::sound_inputs();
+        state.cameras = kaleido_engine::cameras();
         if state.picked().is_none() {
             state.target = Target::Display(0);
         }
@@ -321,6 +323,7 @@ impl App {
             state.sources = done.sources;
             state.outputs = done.outputs;
             state.inputs = done.inputs;
+            state.cameras = done.cameras;
             state.settle_source();
             state.apply_scan(done.items);
             state.free = done.free;
@@ -336,6 +339,7 @@ impl App {
                     sources: kaleido_engine::sources(),
                     outputs: kaleido_engine::sound_outputs(),
                     inputs: kaleido_engine::sound_inputs(),
+                    cameras: kaleido_engine::cameras(),
                     items: state::scan_folder(&folder),
                     free: win::free_space(&folder),
                 });
@@ -414,6 +418,7 @@ impl App {
                 let picture = match target {
                     Target::Window(handle) => switcher::window_picture(handle, 960),
                     Target::Display(display) | Target::Region(display, _) => switcher::screen_picture(display, 960),
+                    Target::Camera(_) => None,
                 };
                 let _ = give.send(picture.map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba)));
             });

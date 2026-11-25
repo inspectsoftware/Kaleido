@@ -157,6 +157,7 @@ pub enum RateControl {
 impl Encoder {
     /// Finds a hardware encoder that works with the capture device. Each one only
     /// accepts a device on its own GPU, so on a two-GPU laptop the first few can fail.
+    #[allow(dead_code)]
     pub fn new(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32) -> Result<Self> {
         Self::new_with_mode(manager, codec, size, fps, bitrate, RateControl::Cbr)
     }

@@ -30,6 +30,7 @@ pub fn source_picker(ui: &Ui, r: Rect, s: &mut State, mode: usize) {
                 };
                 choices.push((part.0, part.1, true));
             }
+            Target::Camera(_) => choices.push((format!("Camera · {}", source.name), source.target, false)),
             _ => choices.push((format!("Window · {}", source.name), source.target, false)),
         }
     }
@@ -79,6 +80,7 @@ fn record_picker(ui: &Ui, r: Rect, s: &mut State) {
                 };
                 choices.push((part, Some(Target::Display(display)), true));
             }
+            Target::Camera(_) => choices.push((format!("Camera · {}", source.name), Some(source.target), false)),
             _ => choices.push((format!("Window · {}", source.name), Some(source.target), false)),
         }
     }

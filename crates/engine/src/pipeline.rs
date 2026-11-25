@@ -4,6 +4,7 @@ use crate::{
     alert::{self, Board},
     Command, Event, Preview, Quality, Resize, Settings, Snapshot, StreamTo, Target,
     audio::{Audio, Layout},
+    camera::{CameraFeed, PipDrawer},
     capture::{self, Capture},
     desktop,
     convert::Converter,
@@ -726,6 +727,9 @@ struct Pipeline {
     /// The alert picture on show, and what lays it over the frame.
     alerts: Board,
     alert_drawer: Option<alert::Drawer>,
+    /// Optional live webcam picture-in-picture feed and GPU drawer.
+    pip_feed: Option<(usize, CameraFeed)>,
+    pip_drawer: Option<PipDrawer>,
     /// The sound asked for at a hotkey, handed to each sound thread.
     sounds: Deck,
     /// The encoder and the sound that goes with it. They run only while
@@ -789,6 +793,10 @@ pub(crate) fn open_capture(target: Target) -> Result<(Capture, String, u32, Opti
         }
         // A window is drawn by whichever graphics card; the primary display's does the work.
         Target::Window(handle) => (Capture::open_window(handle, first)?, desktop::window_title(handle), first.refresh),
+        Target::Camera(index) => {
+            let (capture, name) = Capture::open_camera(index, first)?;
+            (capture, name, 60)
+        }
     };
     let part = match target {
         Target::Region(_, [left, top, width, height]) => {
@@ -884,6 +892,7 @@ impl Pipeline {
         let preview_reader = capture::Readback::new(device, &preview)?;
 
         let alert_drawer = alert::Drawer::new(&capture.device).ok();
+        let pip_drawer = PipDrawer::new(&capture.device).ok();
         let mut pipeline = Self {
             fixed: fixed(settings),
             name,
@@ -905,6 +914,8 @@ impl Pipeline {
             stage_failed: false,
             alert_drawer,
             alerts,
+            pip_feed: None,
+            pip_drawer,
             sounds,
             encoder: None,
             warming: false,
@@ -952,6 +963,26 @@ impl Pipeline {
                 apply_audio(&audio.mixer, settings, [own.system_audio, own.microphone]);
             }
         }
+        let wanted_cam = settings.webcam_pip.as_ref().map(|p| p.camera).filter(|&idx| settings.source != Target::Camera(idx));
+        match (wanted_cam, self.pip_feed.as_ref().map(|(idx, _)| *idx)) {
+            (Some(want), Some(have)) if want == have => {}
+            (Some(want), _) => {
+                self.pip_feed = None;
+                if let Some(drawer) = &mut self.pip_drawer {
+                    drawer.reset_feed();
+                }
+                if let Ok(feed) = CameraFeed::open(want) {
+                    self.pip_feed = Some((want, feed));
+                }
+            }
+            (None, Some(_)) => {
+                self.pip_feed = None;
+                if let Some(drawer) = &mut self.pip_drawer {
+                    drawer.reset_feed();
+                }
+            }
+            (None, None) => {}
+        }
     }
 
     fn tick(&mut self, settings: &Settings, shared: &Arc<Shared>, stage: Option<&StageWindow>) -> Result<()> {
@@ -962,6 +993,10 @@ impl Pipeline {
 
         let work_started = Instant::now();
         self.capture.compose(settings.cursor, settings.clicks);
+        if let (Some(cfg), Some((_, feed)), Some(drawer)) = (&settings.webcam_pip, &self.pip_feed, &mut self.pip_drawer) {
+            self.capture.before_overlay();
+            drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), feed, cfg);
+        }
         if let Some(drawer) = &mut self.alert_drawer {
             if alert::Drawer::active(&self.alerts) {
                 self.capture.before_overlay();
@@ -1183,6 +1218,12 @@ impl Pipeline {
             return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
         }
         self.stage = None;
+        if let Some(drawer) = &mut self.alert_drawer {
+            drawer.let_go();
+        }
+        if let Some(drawer) = &mut self.pip_drawer {
+            drawer.let_go();
+        }
         self.capture.reopen()?;
         let (device, context) = (&self.capture.device, &self.capture.context);
         let from = (self.capture.width, self.capture.height);
@@ -1385,7 +1426,7 @@ impl Pipeline {
         };
         // Just the window in front: cut its rectangle out of the picture of the display.
         // or, when a part of the display is being captured, just that part.
-        let front = window.then(desktop::foreground_area).flatten().filter(|_| !self.capture.is_window() && self.part.is_none());
+        let front = window.then(desktop::foreground_area).flatten().filter(|_| !self.capture.is_window() && !self.capture.is_camera() && self.part.is_none());
         let cut = match (front, self.part) {
             (Some((_, area)), _) => {
                 let origin = self.capture.origin;

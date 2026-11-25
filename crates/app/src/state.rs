@@ -220,10 +220,14 @@ pub struct State {
     pub outputs: Vec<kaleido_engine::SoundOutput>,
     /// The sound inputs (microphones, line-in) there are, looked at now and then.
     pub inputs: Vec<kaleido_engine::SoundOutput>,
+    /// Connected cameras and UVC capture cards, refreshed in the background.
+    pub cameras: Vec<kaleido_engine::CameraInfo>,
     /// Chosen system output, microphone and optional second audio input device ids.
     pub system_device: Option<String>,
     pub mic_device: Option<String>,
     pub extra_input: Option<String>,
+    /// Selected webcam overlay camera (symbolic link or name), `None` for off.
+    pub pip_camera: Option<String>,
     /// Per-application volume multipliers (lowercase program name -> gain 0.0..=2.0).
     pub app_gains: HashMap<String, f32>,
     /// A still of it, when it is another source than instant replay's: the preview is instant replay's.
@@ -298,9 +302,11 @@ impl State {
             stage_output: None,
             outputs: Vec::new(),
             inputs: Vec::new(),
+            cameras: Vec::new(),
             system_device: None,
             mic_device: None,
             extra_input: None,
+            pip_camera: None,
             app_gains: HashMap::new(),
             scrub: 0.0,
             countdown: None,
@@ -383,9 +389,9 @@ impl State {
             self.target = Target::Display(0);
             self.changed = true;
         }
-        // An extra display that has been unplugged is dropped; a window stays, as above.
+        // An extra display or camera that has been unplugged is dropped; a window stays, as above.
         for slot in &mut self.extras {
-            if slot.is_some_and(|also| matches!(also.target, Target::Display(_)) && !self.sources.iter().any(|source| source.target == also.target)) && !self.sources.is_empty() {
+            if slot.is_some_and(|also| matches!(also.target, Target::Display(_) | Target::Camera(_)) && !self.sources.iter().any(|source| source.target == also.target)) && !self.sources.is_empty() {
                 *slot = None;
                 self.changed = true;
             }
@@ -587,6 +593,23 @@ impl State {
         }
     }
 
+    /// Resolved GPU webcam picture-in-picture overlay config, if enabled and connected.
+    pub fn webcam_pip(&self) -> Option<kaleido_engine::WebcamPip> {
+        let wanted = self.pip_camera.as_deref().filter(|s| !s.is_empty())?;
+        let cam = self.cameras.iter().find(|c| c.link == wanted || c.name == wanted)?;
+        let place = [kaleido_engine::Place::TopLeft, kaleido_engine::Place::TopRight, kaleido_engine::Place::BottomLeft, kaleido_engine::Place::BottomRight][self.get("pip.place")];
+        let size = [0.16, 0.22, 0.30][self.get("pip.size")];
+        let shape = [kaleido_engine::PipShape::Rounded, kaleido_engine::PipShape::Rect, kaleido_engine::PipShape::Circle][self.get("pip.shape")];
+        Some(kaleido_engine::WebcamPip {
+            camera: cam.index,
+            place,
+            size,
+            shape,
+            mirror: self.get("pip.mirror") == 1,
+            chroma_key: self.get("pip.chroma") == 1,
+        })
+    }
+
     /// What the engine should be doing, from what the user has set.
     pub fn settings(&self) -> Settings {
         Settings {
@@ -640,6 +663,7 @@ impl State {
                 gains.sort_by(|a, b| a.0.cmp(&b.0));
                 gains
             },
+            webcam_pip: self.webcam_pip(),
         }
     }
 
@@ -647,7 +671,7 @@ impl State {
     fn display_of(target: Target) -> Option<usize> {
         match target {
             Target::Display(display) | Target::Region(display, _) => Some(display),
-            Target::Window(_) => None,
+            Target::Window(_) | Target::Camera(_) => None,
         }
     }
 
@@ -877,22 +901,26 @@ impl State {
     pub fn save(&self, file: &Path) {
         let mut lines: Vec<String> = self.values.iter().map(|(key, value)| format!("{key}={value}")).collect();
         lines.sort();
-        // A window is only there for this run; the display last used is what is kept.
+        // A window is only there for this run; the display or camera last used is what is kept.
         match self.target {
             Target::Display(display) => lines.push(format!("source={display}")),
             Target::Region(display, [left, top, width, height]) => lines.push(format!("source=part:{display}:{left},{top},{width},{height}")),
+            Target::Camera(index) => lines.push(format!("source=cam:{index}")),
             Target::Window(_) => {}
         }
         // The same for recording's own source.
         match self.rec_target {
             Some(Target::Display(display)) => lines.push(format!("rec.source={display}")),
             Some(Target::Region(display, [left, top, width, height])) => lines.push(format!("rec.source=part:{display}:{left},{top},{width},{height}")),
+            Some(Target::Camera(index)) => lines.push(format!("rec.source=cam:{index}")),
             _ => {}
         }
-        // The same for the sources recorded beside it: a display, its size, its rate and its modes.
+        // The same for the sources recorded beside it: a display or camera, its size, its rate and its modes.
         for (slot, also) in self.extras.iter().enumerate() {
-            if let Some(Extra { target: Target::Display(display), size, rate, roles }) = also {
-                lines.push(format!("also{}={display}:{size}:{rate}:{roles}", slot + 1));
+            match also {
+                Some(Extra { target: Target::Display(display), size, rate, roles }) => lines.push(format!("also{}={display}:{size}:{rate}:{roles}", slot + 1)),
+                Some(Extra { target: Target::Camera(index), size, rate, roles }) => lines.push(format!("also{}=cam:{index}:{size}:{rate}:{roles}", slot + 1)),
+                _ => {}
             }
         }
         if let Some(output) = &self.stage_output {
@@ -906,6 +934,9 @@ impl State {
         }
         if let Some(id) = &self.extra_input {
             lines.push(format!("audio.extra.input={id}"));
+        }
+        if let Some(cam) = &self.pip_camera {
+            lines.push(format!("pip.camera={cam}"));
         }
         let mut gains: Vec<(&String, &f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).collect();
         gains.sort_by(|a, b| a.0.cmp(b.0));
@@ -930,6 +961,9 @@ impl State {
     /// file from an older or newer version does no harm.
     pub fn load(&mut self, file: &Path) {
         let read = |value: &str| {
+            if let Some(cam) = value.strip_prefix("cam:") {
+                return cam.parse().map(Target::Camera).unwrap_or(Target::Display(0));
+            }
             let part = value.strip_prefix("part:").and_then(|rest| rest.split_once(':')).map(|(display, part)| (display.parse(), part.split(',').filter_map(|number| number.parse().ok()).collect::<Vec<u32>>()));
             match part {
                 Some((Ok(display), numbers)) if numbers.len() == 4 => Target::Region(display, [numbers[0], numbers[1], numbers[2], numbers[3]]),
@@ -947,6 +981,7 @@ impl State {
                 "audio.system.device" if !value.is_empty() => self.system_device = Some(value.to_owned()),
                 "audio.mic.device" if !value.is_empty() => self.mic_device = Some(value.to_owned()),
                 "audio.extra.input" if !value.is_empty() => self.extra_input = Some(value.to_owned()),
+                "pip.camera" if !value.is_empty() => self.pip_camera = Some(value.to_owned()),
                 "app.gain" => {
                     if let Some((name, val)) = value.split_once('|') {
                         if let Ok(gain) = val.parse::<f32>() {
@@ -958,15 +993,20 @@ impl State {
                     }
                 }
                 "also1" | "also2" | "also3" | "also4" => {
-                    let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
+                    let (is_cam, rest) = match value.strip_prefix("cam:") {
+                        Some(rest) => (true, rest),
+                        None => (false, value),
+                    };
+                    let numbers: Vec<usize> = rest.split(':').filter_map(|number| number.parse().ok()).collect();
                     let slot = key[4..].parse::<usize>().unwrap_or(1) - 1;
                     // Before 0.29 an extra source was in both modes.
-                    let (display, size, rate, roles) = match numbers[..] {
-                        [display, size, rate] => (display, size, rate, (REPLAY | RECORD) as usize),
-                        [display, size, rate, roles] => (display, size, rate, roles),
+                    let (index, size, rate, roles) = match numbers[..] {
+                        [index, size, rate] => (index, size, rate, (REPLAY | RECORD) as usize),
+                        [index, size, rate, roles] => (index, size, rate, roles),
                         _ => continue,
                     };
-                    self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1), roles: (roles as u8 & (REPLAY | RECORD)).max(1) });
+                    let target = if is_cam { Target::Camera(index) } else { Target::Display(index) };
+                    self.extras[slot] = Some(Extra { target, size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1), roles: (roles as u8 & (REPLAY | RECORD)).max(1) });
                 }
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
@@ -1524,5 +1564,34 @@ mod tests {
         assert_eq!(s.app_gains.len(), 1);
         assert_eq!(s.app_gains[0].0, "discord");
         assert!((s.app_gains[0].1 - 0.65).abs() < 1e-3);
+    }
+
+    #[test]
+    fn camera_source_and_webcam_pip_survive_save_and_load() {
+        let file = std::env::temp_dir().join(format!("kaleido-cam-settings-{}.txt", std::process::id()));
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.cameras = vec![kaleido_engine::CameraInfo { index: 0, name: "Cam Link 4K".into(), link: "\\\\?\\usb#cam0".into() }];
+        state.sources = vec![
+            Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 60, target: Target::Display(0) },
+            Source { name: "Cam Link 4K".into(), width: 1920, height: 1080, refresh: 60, target: Target::Camera(0) },
+        ];
+        state.set_extra(0, Some(Target::Camera(0)));
+        state.pip_camera = Some("\\\\?\\usb#cam0".into());
+        state.set("pip.place", 0);
+        state.set("pip.shape", 2);
+        state.set("pip.chroma", 1);
+        state.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.cameras = state.cameras.clone();
+        loaded.sources = state.sources.clone();
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(loaded.extras[0].map(|e| e.target), Some(Target::Camera(0)));
+        let pip = loaded.settings().webcam_pip.expect("webcam pip resolved");
+        assert_eq!(pip.camera, 0);
+        assert_eq!(pip.place, kaleido_engine::Place::TopLeft);
+        assert_eq!(pip.shape, kaleido_engine::PipShape::Circle);
+        assert!(pip.chroma_key);
     }
 }

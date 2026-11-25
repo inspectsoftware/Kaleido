@@ -178,6 +178,7 @@ pub(crate) fn programs_of(target: crate::Target) -> Vec<String> {
     match target {
         crate::Target::Window(handle) => program_of(handle).into_iter().collect(),
         crate::Target::Display(at) | crate::Target::Region(at, _) => crate::capture::displays().ok().and_then(|all| all.get(at).map(|display| display.area)).map(programs_on).unwrap_or_default(),
+        crate::Target::Camera(_) => Vec::new(),
     }
 }
 
