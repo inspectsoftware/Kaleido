@@ -35,11 +35,13 @@ mod hdr;
 mod mux;
 mod offline;
 mod pipeline;
+mod playback;
 mod pointer;
 mod probe;
 mod reader;
 pub mod replay;
 mod rtmp;
+mod shrink;
 mod sound;
 mod stage;
 mod stage_sound;
@@ -55,10 +57,12 @@ pub use encode::{Codec, RateControl, codecs};
 pub use encode::limit_encoders;
 pub use fmp4::Container;
 pub use gif::gif;
-pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, running, save_picture, thumbnail_file};
+pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, read_picture_bgra, running, save_picture, thumbnail_file};
 pub use offline::OfflineVideo;
+pub use playback::{MediaPlayer, PlaybackState};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, trim, verify};
+pub use shrink::{ShrinkPlan, shrink_plan, shrink_video};
 pub use sound::{Sound, decode_full};
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
@@ -382,6 +386,9 @@ pub enum Command {
     SaveClip { last: Duration },
     /// Of the whole source, or of just the window in front.
     Screenshot { window: bool },
+    /// One-off cropped screenshot of `part` (`[left, top, width, height]`) on `display`
+    /// without changing the active capture source or region.
+    ScreenshotRegion { display: usize, part: [u32; 4] },
     /// Mark this moment. The mark is kept with the recording that is running,
     /// and with every clip saved later that reaches back to it.
     Bookmark,

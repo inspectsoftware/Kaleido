@@ -1,6 +1,6 @@
 //! What a saved file holds: its length, picture size, frame rate, codec and audio
 //! tracks. For the library, which lists files it did not write itself.
-use std::{path::Path, time::Duration};
+use std::{io::Read, path::Path, time::Duration};
 use windows::{
     Win32::{
         Graphics::Imaging::{CLSID_WICImagingFactory, IWICImagingFactory, WICDecodeMetadataCacheOnDemand},
@@ -21,6 +21,8 @@ pub struct Info {
     /// "H.264", "HEVC", "AV1", "PNG", "JPEG", or empty when unknown.
     pub codec: String,
     pub audio_tracks: u32,
+    /// Names of audio tracks read from MP4 `hdlr` boxes, in track order.
+    pub audio_track_names: Vec<String>,
 }
 
 /// Reads what `file` holds. `None` if it is not a video or picture Windows can open.
@@ -88,9 +90,115 @@ unsafe fn video(file: &Path) -> Option<Info> {
                     info.codec = if format == MFVideoFormat_HEVC { "HEVC" } else if format == MFVideoFormat_H264 { "H.264" } else if format == MFVideoFormat_AV1 { "AV1" } else { "" }.to_owned();
                 }
             }
+            let (names, _) = read_mp4_meta(file);
+            info.audio_track_names = names;
             Some(info)
         })();
         let _ = MFShutdown();
         read
+    }
+}
+
+/// Returns true if an MP4 file is fragmented (contains an `mvex` box inside `moov`).
+pub(crate) fn is_fragmented_file(file: &Path) -> bool {
+    read_mp4_meta(file).1
+}
+
+fn read_mp4_meta(file: &Path) -> (Vec<String>, bool) {
+    let Ok(mut f) = std::fs::File::open(file) else { return (Vec::new(), false) };
+    let mut head = vec![0u8; 512 * 1024];
+    let n = f.read(&mut head).unwrap_or(0);
+    head.truncate(n);
+    parse_mp4_meta(&head)
+}
+
+/// Extracts audio track names (`hdlr` handler names of `soun` tracks) and whether
+/// `moov` contains `mvex` (fragmented MP4) from MP4 header bytes.
+pub(crate) fn parse_mp4_meta(data: &[u8]) -> (Vec<String>, bool) {
+    let mut names = Vec::new();
+    let mut fragmented = false;
+    let Some(moov) = find_box(data, b"moov") else { return (names, false) };
+    let mut at = 0;
+    while let Some((kind, body, next)) = next_box(moov, at) {
+        if kind == b"mvex" {
+            fragmented = true;
+        } else if kind == b"trak" {
+            if let Some(mdia) = find_box(body, b"mdia") {
+                if let Some(hdlr) = find_box(mdia, b"hdlr") {
+                    if hdlr.len() >= 24 && &hdlr[8..12] == b"soun" {
+                        let raw = &hdlr[24..];
+                        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                        let mut name = String::from_utf8_lossy(&raw[..end]).trim().to_owned();
+                        // QuickTime writers sometimes prefix with a 1-byte Pascal length.
+                        if name.as_bytes().first().is_some_and(|&c| c < 0x20) {
+                            name = name[1..].trim().to_owned();
+                        }
+                        if name.is_empty() {
+                            name = format!("Track {}", names.len() + 1);
+                        }
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        at = next;
+    }
+    (names, fragmented)
+}
+
+fn next_box(data: &[u8], at: usize) -> Option<(&[u8], &[u8], usize)> {
+    if at + 8 > data.len() {
+        return None;
+    }
+    let size32 = u32::from_be_bytes(data[at..at + 4].try_into().ok()?) as usize;
+    let kind = &data[at + 4..at + 8];
+    let (hdr, size) = if size32 == 1 {
+        if at + 16 > data.len() {
+            return None;
+        }
+        (16, u64::from_be_bytes(data[at + 8..at + 16].try_into().ok()?) as usize)
+    } else if size32 == 0 {
+        (8, data.len() - at)
+    } else {
+        (8, size32)
+    };
+    if size < hdr || at + size > data.len() {
+        return None;
+    }
+    Some((kind, &data[at + hdr..at + size], at + size))
+}
+
+fn find_box<'a>(data: &'a [u8], want: &[u8; 4]) -> Option<&'a [u8]> {
+    let mut at = 0;
+    while let Some((kind, body, next)) = next_box(data, at) {
+        if kind == want {
+            return Some(body);
+        }
+        at = next;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        encode::Codec,
+        fmp4::{Fmp4, VideoFormat},
+        replay::{Packet, SECOND, Track},
+    };
+
+    #[test]
+    fn mp4_meta_reads_audio_track_names_and_fragmented_flag() {
+        let path = std::env::temp_dir().join(format!("kaleido-probe-meta-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::H264, size: (640, 360), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
+        let mut f = Fmp4::create(&path, &video, &["Everything".into(), "Microphone".into(), "Discord".into()]).unwrap();
+        f.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 30, key: true, data: vec![0, 0, 0, 1, 0x65, 1].into() }).unwrap();
+        f.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let (names, frag) = parse_mp4_meta(&bytes);
+        assert!(frag);
+        assert_eq!(names, ["Everything", "Microphone", "Discord"]);
     }
 }

@@ -101,11 +101,13 @@ pub struct Shared {
     pub stage_pairs: Arc<Mutex<Vec<String>>>,
     /// Current output folder, for "Open recordings folder" in the tray menu.
     pub folder: Arc<Mutex<std::path::PathBuf>>,
+    /// One-off drag-to-snip region screenshot requested from hotkey or tray menu.
+    pub snip: Arc<AtomicBool>,
 }
 
 /// The action number that opens the output window's switcher for the mouse:
 /// in the overlay and the tray menu. Not a hotkey: the switcher has keys of its own.
-pub const CHOOSE: usize = 21;
+pub const CHOOSE: usize = 22;
 
 /// A program's name for a message: its open window's, or its file's.
 fn program_name(program: &str) -> String {
@@ -226,6 +228,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 Some(sound) => engine.send(Command::Sound(sound)),
                 None => shared.events.lock().unwrap().push(Event::Failed(format!("Sound {} has no file yet (Alerts page)", action - 16))),
             },
+            21 => shared.snip.store(true, Relaxed),
             _ => {}
         };
         while !shared.stop.load(Relaxed) {
@@ -509,6 +512,7 @@ unsafe fn menu(
         }
         let _ = AppendMenuW(menu, MF_STRING, 3, &label("Screenshot", key_of(3)));
         let _ = AppendMenuW(menu, MF_STRING, 5, &label("Screenshot window", key_of(5)));
+        let _ = AppendMenuW(menu, MF_STRING, 21, &label("Screenshot region", key_of(21)));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
         let _ = AppendMenuW(menu, MF_STRING | if replay_on { MF_CHECKED } else { MF_UNCHECKED }, MENU_TOGGLE_REPLAY, w!("Instant Replay"));

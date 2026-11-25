@@ -1331,17 +1331,25 @@ fn t_shot(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let b = frame(&p, r, T::Shot, false, false, hot);
     let fmt = Rect::from_min_size(pos2(r.right() - 16.0 - 104.0, r.top() + 13.0), vec2(104.0, 24.0));
     seg_setting(ui, fmt, "shot.format", s, None);
-    let bw = (b.width() - 8.0) / 2.0;
-    for (i, (g, name, k)) in [(ico::MONITOR, "Display", "key.shot"), (ico::WINDOW, "Window", "key.window")].into_iter().enumerate() {
-        let c = Rect::from_min_size(pos2(b.left() + i as f32 * (bw + 8.0), b.top() + 2.0), vec2(bw, 78.0));
+    let bw = (b.width() - 12.0) / 3.0;
+    for (i, (g, name, k)) in [(ico::MONITOR, "Display", "key.shot"), (ico::WINDOW, "Window", "key.window"), (kit::ico::CROP, "Region", "key.snip")].into_iter().enumerate() {
+        let c = Rect::from_min_size(pos2(b.left() + i as f32 * (bw + 6.0), b.top() + 2.0), vec2(bw, 78.0));
         let resp = hit(ui, c, ("shot", i));
         rrect(&p, c, 10.0, if resp.hovered() { CAP } else { CHIP });
         edge(&p, c, 10.0, if resp.hovered() { al(LIT, 0.5) } else { EDGE_HI }, 1.0);
         glyph(&p, pos2(c.center().x, c.top() + 20.0), Align2::CENTER_CENTER, g, 18.0, TXT);
         text(&p, pos2(c.center().x, c.top() + 42.0), Align2::CENTER_CENTER, name, sb(12.5), TXT);
-        keys(&p, pos2(c.center().x, c.bottom() - 15.0), Align2::CENTER_CENTER, &val(s, k), 9.5, false);
+        let combo = val(s, k);
+        if keys_w(&p, &combo, 9.5) < c.width() - 8.0 {
+            keys(&p, pos2(c.center().x, c.bottom() - 15.0), Align2::CENTER_CENTER, &combo, 9.5, false);
+        } else {
+            text(&p, pos2(c.center().x, c.bottom() - 15.0), Align2::CENTER_CENTER, &elide(&p, &combo, sb(10.0), c.width() - 8.0), sb(10.0), DIM);
+        }
         if resp.clicked() {
-            s.actions.push(Action::Screenshot { window: i == 1 });
+            match i {
+                2 => s.actions.push(Action::SnipRegion),
+                _ => s.actions.push(Action::Screenshot { window: i == 1 }),
+            }
         }
     }
     let last = s.items.iter().filter(|item| item.kind == FileKind::Screenshot).map(|item| item.modified).max();

@@ -7,12 +7,14 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{FILETIME, HWND, LPARAM, RECT, SIZE, SYSTEMTIME},
+        Foundation::{FILETIME, GlobalFree, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, SYSTEMTIME},
         Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Diagnostics::Debug::MessageBeep,
+            Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
             Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
             Threading::GetCurrentThreadId,
@@ -20,7 +22,7 @@ use windows::{
         },
         UI::{
             Shell::{
-                FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Videos, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
+                DROPFILES, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Videos, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
                 SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW,
             },
             WindowsAndMessaging::{EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, WS_EX_TOOLWINDOW},
@@ -271,6 +273,100 @@ pub fn program_icon(program: &Path, size: i32) -> Option<(usize, usize, Vec<u8>)
             }
         }
         (w > 0 && rows == h).then_some((w as usize, h as usize, pixels))
+    }
+}
+
+/// Places file paths on the Windows clipboard (`CF_HDROP`) so Ctrl+V pastes
+/// clips or recordings straight into Discord, Slack, or Explorer.
+pub fn copy_files_to_clipboard(paths: &[PathBuf]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for path in paths {
+        wide.extend(path.as_os_str().encode_wide());
+        wide.push(0);
+    }
+    wide.push(0);
+    let total = size_of::<DROPFILES>() + wide.len() * 2;
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(mem);
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(mem));
+            let _ = CloseClipboard();
+            return false;
+        }
+        *(ptr as *mut DROPFILES) = DROPFILES {
+            pFiles: size_of::<DROPFILES>() as u32,
+            pt: POINT::default(),
+            fNC: false.into(),
+            fWide: true.into(),
+        };
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), (ptr as *mut u8).add(size_of::<DROPFILES>()) as *mut u16, wide.len());
+        let _ = GlobalUnlock(mem);
+        const CF_HDROP: u32 = 15;
+        let ok = SetClipboardData(CF_HDROP, Some(HANDLE(mem.0))).is_ok();
+        if !ok {
+            let _ = GlobalFree(Some(mem));
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Copies a saved screenshot image onto the Windows clipboard as a 32-bit DIB
+/// (`CF_DIB`) so Ctrl+V pastes the picture inline in Discord or chat apps.
+pub fn copy_image_to_clipboard(path: &Path) -> bool {
+    let Some((w, h, bgra)) = kaleido_engine::read_picture_bgra(path) else { return false };
+    let row = w as usize * 4;
+    let total = size_of::<BITMAPINFOHEADER>() + bgra.len();
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, total) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(mem);
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(mem));
+            let _ = CloseClipboard();
+            return false;
+        }
+        *(ptr as *mut BITMAPINFOHEADER) = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: h as i32,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: 0,
+            biSizeImage: bgra.len() as u32,
+            ..Default::default()
+        };
+        // Bottom-up DIB rows maximize compatibility across Discord, browsers and Paint.
+        let pixels = (ptr as *mut u8).add(size_of::<BITMAPINFOHEADER>());
+        for y in 0..h as usize {
+            let src = &bgra[(h as usize - 1 - y) * row..(h as usize - y) * row];
+            std::ptr::copy_nonoverlapping(src.as_ptr(), pixels.add(y * row), row);
+        }
+        let _ = GlobalUnlock(mem);
+        const CF_DIB: u32 = 8;
+        let ok = SetClipboardData(CF_DIB, Some(HANDLE(mem.0))).is_ok();
+        if !ok {
+            let _ = GlobalFree(Some(mem));
+        }
+        let _ = CloseClipboard();
+        ok
     }
 }
 

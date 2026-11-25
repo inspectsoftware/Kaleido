@@ -17,6 +17,15 @@ pub enum Action {
     Clip,
     /// Of the whole display, or of just the window in front.
     Screenshot { window: bool },
+    /// Drag a one-off rectangle on screen to save a region screenshot.
+    SnipRegion,
+    /// Copy file(s) or a single screenshot image to the Windows clipboard.
+    CopyClipboard(Vec<PathBuf>),
+    /// In-app media player controls for the Library / Trim view.
+    PlayToggle,
+    PlaySeek(Duration),
+    PlayTrack(usize),
+    PlayMute,
     PickFolder,
     /// Pick the picture or the sound for an alert, by its setting's key.
     PickFile(&'static str, settings::Media),
@@ -62,6 +71,8 @@ pub enum Ask {
     Verify(PathBuf),
     /// Save the part of a video between two moments as a GIF beside it.
     Gif(PathBuf, Duration, Duration),
+    /// Re-encode the part of a video to fit under a Discord target size in bytes.
+    Shrink(PathBuf, Duration, Duration, u64),
     /// The trim view has closed: let go of its file.
     Close,
 }
@@ -110,6 +121,11 @@ pub struct Trim {
     pub marks: Vec<f32>,
     /// The copy is being written.
     pub saving: bool,
+    /// In-app playback state (synced from `MediaPlayer`).
+    pub playing: bool,
+    pub track: usize,
+    pub track_names: Vec<String>,
+    pub muted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -527,7 +543,7 @@ impl State {
     /// as its text, and as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4", "key.snip"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -787,8 +803,13 @@ impl State {
     /// must be known, and worth cutting.
     pub fn start_trim(&mut self, path: &Path) {
         let Some(detail) = self.details.get(path) else { return };
-        let Some(length) = detail.info.as_ref().map(|info| info.length.as_secs_f32()).filter(|&length| length >= 1.0) else { return };
-        self.trim = Some(Trim { path: path.to_owned(), length, from: 0.0, to: length, at: 0.0, asked: -1.0, frame: None, viewable: true, marks: detail.marks.clone(), saving: false });
+        let Some(info) = detail.info.as_ref().filter(|info| info.length.as_secs_f32() >= 1.0) else { return };
+        let length = info.length.as_secs_f32();
+        let mut track_names = info.audio_track_names.clone();
+        while track_names.len() < info.audio_tracks as usize {
+            track_names.push(format!("Track {}", track_names.len() + 1));
+        }
+        self.trim = Some(Trim { path: path.to_owned(), length, from: 0.0, to: length, at: 0.0, asked: -1.0, frame: None, viewable: true, marks: detail.marks.clone(), saving: false, playing: false, track: 0, track_names, muted: false });
     }
 
     pub fn end_trim(&mut self) {
@@ -1255,10 +1276,11 @@ mod tests {
         state.words.insert("sound.p2", " C:\\Sounds\\horn.mp3 ".into());
         state.set("sound.volume", 1);
         assert_eq!(state.sounds()[1], Some(kaleido_engine::Sound { file: PathBuf::from("C:\\Sounds\\horn.mp3"), volume: 0.5 }));
-        // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
+        // Hotkey numbers count from 1: the sounds' four come after the pictures' four, then region snip.
         let keys = state.hotkeys();
-        assert_eq!(keys.len(), 20);
-        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Alt + 5", "Ctrl + Alt + 6", "Ctrl + Alt + 7", "Ctrl + Alt + 8"]);
+        assert_eq!(keys.len(), 21);
+        assert_eq!(keys[16..20].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Alt + 5", "Ctrl + Alt + 6", "Ctrl + Alt + 7", "Ctrl + Alt + 8"]);
+        assert_eq!(keys[20].0, "Alt + A");
         assert!(keys.iter().all(|(_, key)| key.is_some()));
         let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
         assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");
@@ -1376,7 +1398,7 @@ mod tests {
         state.read_new(); // nothing asked for: the files are seconds old, perhaps still being written
         assert!(state.actions.is_empty());
         let clip = state.items.iter().find(|item| item.kind == FileKind::Clip).unwrap().clone();
-        let read = Info { length: Duration::from_secs(20), size: (2560, 1440), fps: 60.0, codec: "HEVC".into(), audio_tracks: 1 };
+        let read = Info { length: Duration::from_secs(20), size: (2560, 1440), fps: 60.0, codec: "HEVC".into(), audio_tracks: 1, audio_track_names: vec!["Everything".into()] };
         state.details.insert(clip.path.clone(), Detail { stamp: (clip.modified, clip.bytes), info: Some(read), marks: vec![4.0], thumb: None, thumb_asked: false, seen: 0.0 });
         assert_eq!(titles(&state), ["Starfall Clip"]);
         state.search = "60 fps".into();

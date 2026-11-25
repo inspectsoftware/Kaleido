@@ -191,6 +191,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + B"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + S"), 0),
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + X"), 0),
+            item("key.snip", "Region screenshot", "Drag a rectangle on screen for a one-off screenshot without changing your recording region", Ctl::Key("Alt + A"), 0),
             item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
         ]),
     ]),
@@ -235,6 +236,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("out.games", "A folder for each game or program", "Files are named after the program in front when they start", Ctl::Toggle, 1),
             item("out.limit", "Keep at most", "Past this, Kaleido deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
             item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
+            item("shot.copy", "Copy screenshots to clipboard", "Automatically puts each new screenshot on the clipboard so Ctrl+V pastes straight into Discord or chat", Ctl::Toggle, 0),
         ]),
         ("Kaleido itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),

@@ -56,6 +56,10 @@ pub mod ico {
     pub const FOLDER: &str = "\u{E838}";
     pub const DOWN: &str = "\u{E70D}";
     pub const PLAY: &str = "\u{E768}";
+    pub const PAUSE: &str = "\u{E769}";
+    pub const VOLUME: &str = "\u{E767}";
+    pub const COPY: &str = "\u{E8C8}";
+    pub const CROP: &str = "\u{E7A8}";
     pub const SEARCH: &str = "\u{E721}";
     pub const STAR: &str = "\u{E734}";
     pub const STAR_FILL: &str = "\u{E735}";

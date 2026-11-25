@@ -306,8 +306,11 @@ over RTMP, sent from the same encoder as the recording. Checked against a local 
       with the old F-key defaults takes the new ones; keys the user set stay
 - [x] Screenshot current monitor
 - [x] Screenshot active window
-- [~] Screenshot selected region: while a part of a display is being captured, a
-      screenshot is of that part. There is no one-off "drag and shoot"
+- [x] Screenshot selected region: one-off drag-to-snip region screenshot (`Alt + A`
+      or Region button on the Screenshot tile) without changing the active recording region;
+      screenshots also respect an active capture region
+- [x] Copy to clipboard: copy clips/recordings (`CF_HDROP`) or screenshots (`CF_DIB`) from
+      the library to paste directly into Discord or chat, plus optional auto-copy for new screenshots
 - [ ] HDR screenshots
 - [~] PNG, JPEG and WebP: PNG and JPEG. Windows has no WebP encoder to use
 - [x] Lossless screenshot option
@@ -342,8 +345,10 @@ Users should not have to dig through Windows folders to find their clips.
       list of collections
 - [x] Clip metadata: kind, program, date, size, length, picture size, frame rate,
       codec, audio tracks
-- [~] Video playback: picture by picture in the trim view; playing with sound opens
-      the file in the user's own player
+- [x] Video playback: in-app playback with synchronized WASAPI audio, Spacebar toggle,
+      mute, seeking, and multi-track audio soloing (reading MP4 track names)
+- [x] Shrink for Discord: 1-click GPU target-size re-encoding (10 MB, 25 MB, 50 MB) from
+      the library or trim selection
 - [x] Basic trimming: a copy of the part between two marks, with every audio track,
       nothing encoded again. It starts on the keyframe at or before the start mark,
       up to 2 s earlier

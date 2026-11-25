@@ -53,6 +53,11 @@ impl OfflineVideo {
     /// an AAC track only when it is not silent.
     #[allow(clippy::too_many_arguments)]
     pub fn create(path: &Path, container: Container, codec: Codec, size: (u32, u32), fps: u32, bitrate_kbps: u32, rate_control: RateControl, sound: &[[f32; 2]]) -> std::result::Result<Self, String> {
+        Self::create_with_audio_kbps(path, container, codec, size, fps, bitrate_kbps, rate_control, sound, 192)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn create_with_audio_kbps(path: &Path, container: Container, codec: Codec, size: (u32, u32), fps: u32, bitrate_kbps: u32, rate_control: RateControl, sound: &[[f32; 2]], audio_kbps: u32) -> std::result::Result<Self, String> {
         let (width, height) = size;
         if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
             return Err(format!("The video size {width}×{height} must be even and not zero."));
@@ -64,7 +69,7 @@ impl OfflineVideo {
 
         let has_sound = sound.iter().any(|s| s[0].abs() > 1e-6 || s[1].abs() > 1e-6);
         if has_sound {
-            output.audio = encode_aac_offline(sound, 192).map_err(|e| format!("Audio encode failed: {}", e.message()))?.into();
+            output.audio = encode_aac_offline(sound, audio_kbps).map_err(|e| format!("Audio encode failed: {}", e.message()))?.into();
         }
 
         let (device, context, encoder) = create_encoder_on_any_gpu(codec, size, fps, bitrate_bps, rate_control)?;

@@ -81,6 +81,15 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                     let done = kaleido_engine::gif(&path, from, to, &into);
                     (path, Found::Made(done.map(|()| (into, "GIF saved"))))
                 }
+                Ask::Shrink(path, from, to, target_bytes) => {
+                    let mb = (target_bytes >> 20).max(1);
+                    let into = unused(&path, &format!(" {mb}MB"), "mp4");
+                    let done = kaleido_engine::shrink_video(&path, from, to, target_bytes, &into);
+                    if let (Ok(()), Some(beside)) = (&done, &beside) {
+                        let _ = std::fs::copy(kaleido_engine::thumbnail_file(beside, &path), kaleido_engine::thumbnail_file(beside, &into));
+                    }
+                    (path, Found::Made(done.map(|()| (into, "Shrunk for Discord"))))
+                }
                 Ask::Trim(path, from, to) => {
                     let copy = unused(&path, " trim", "mp4");
                     let done = kaleido_engine::trim(&path, from, to, &copy).map_err(|e| format!("The trimmed copy could not be saved: {}", e.message()));
@@ -180,7 +189,7 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
     card(ui, r, PANEL);
     let inner = r.shrink(10.0);
     // Said plainly under everything, because it is not what the handles suggest.
-    let note = "The copy starts on the keyframe at or before From, up to 2 s earlier. Nothing is encoded again, and the original stays.";
+    let note = "Space plays/pauses with audio. Save copy starts on the keyframe at or before From without re-encoding; Discord shrink re-encodes on GPU to fit the size cap.";
     ui.painter().text(pos2(inner.left() + 10.0, inner.bottom() - 8.0), Align2::LEFT_CENTER, elide(ui, note, f(12.0), inner.width() - 20.0), f(12.0), FAINT);
     let controls = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 56.0), pos2(inner.right(), inner.bottom() - 22.0));
     let track = Rect::from_min_max(pos2(inner.left() + 10.0, controls.top() - 42.0), pos2(inner.right() - 10.0, controls.top() - 8.0));
@@ -196,6 +205,9 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
             p.galley(view.center() - text.size() / 2.0, text, DIM);
         }
     }
+    if ui.input(|i| i.key_pressed(Key::Space)) && !ui.ctx().egui_wants_keyboard_input() {
+        s.actions.push(Action::PlayToggle);
+    }
 
     // The shortest part that can be kept.
     let least = 0.5f32.min(trim.length);
@@ -210,6 +222,7 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
         let held = ends.into_iter().filter(|(_, away)| *away <= 10.0).min_by(|a, b| a.1.total_cmp(&b.1)).map_or(0, |(end, _)| end);
         ui.data_mut(|data| data.insert_temp(id, held));
     }
+    let mut sought = false;
     if let Some(pointer) = resp.interact_pointer_pos() {
         let time = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) * trim.length;
         match if resp.dragged() { ui.data(|data| data.get_temp::<u8>(id)).unwrap_or(0) } else { 0 } {
@@ -217,6 +230,7 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
             2 => (trim.to, trim.at) = (time.max(trim.from + least), time.max(trim.from + least)),
             _ => trim.at = time,
         }
+        sought = true;
     }
     let x = |time: f32| lerp(track.left()..=track.right(), (time / trim.length).clamp(0.0, 1.0));
     let y = track.center().y;
@@ -238,8 +252,16 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
         trim.saving = true;
         s.actions.push(Action::Ask(Ask::Trim(trim.path.clone(), part.0, part.1)));
     }
+    // Quick Discord target-size shrink (10 MB, 25 MB, 50 MB).
+    for (mb, label) in [(50u64, "50 MB"), (25, "25 MB"), (10, "10 MB")] {
+        if button(ui, row.right(button_w(ui, "", label, false)), ("trim-shrink", mb), "", label, false, Kind::Plain).on_hover_text(format!("Shrink selection on GPU to fit under {mb} MB for Discord")).clicked() && !trim.saving {
+            trim.saving = true;
+            s.say(format!("Shrinking selection to fit under {mb} MB…"), false);
+            s.actions.push(Action::Ask(Ask::Shrink(trim.path.clone(), part.0, part.1, mb << 20)));
+        }
+    }
     // A GIF is for short moments: it has no sound, 15 pictures a second, and grows fast.
-    if button(ui, row.right(button_w(ui, "", "Save GIF", false)), "trim-gif", "", "Save GIF", false, Kind::Plain).on_hover_text("The part between the two ends as a GIF: no sound, 480 pixels at most, 30 seconds at most").clicked() && !trim.saving {
+    if button(ui, row.right(button_w(ui, "", "GIF", false)), "trim-gif", "", "GIF", false, Kind::Plain).on_hover_text("The part between the two ends as a GIF: no sound, 480 pixels at most, 30 seconds at most").clicked() && !trim.saving {
         if trim.to - trim.from > 30.0 {
             s.say("A GIF can be 30 seconds at most: bring the two ends closer together", true);
         } else {
@@ -247,15 +269,36 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
             s.actions.push(Action::Ask(Ask::Gif(trim.path.clone(), part.0, part.1)));
         }
     }
-    let cancel = button(ui, row.right(button_w(ui, "", "Cancel", false)), "trim-cancel", "", "Cancel", false, Kind::Ghost).clicked();
-    let mut left = row.0.left() + 10.0;
-    for (label, time) in [("From", trim.from), ("To", trim.to), ("Keeps", trim.to - trim.from)] {
+    let cancel = button(ui, row.right(button_w(ui, "", "Close", false)), "trim-cancel", "", "Close", false, Kind::Ghost).clicked();
+
+    let play_ico = if trim.playing { ico::PAUSE } else { ico::PLAY };
+    if icon_button(ui, row.left(34.0), "trim-play", play_ico).on_hover_text("Play / Pause (Space)").clicked() {
+        s.actions.push(Action::PlayToggle);
+    }
+    if icon_button(ui, row.left(34.0), "trim-mute", ico::VOLUME).on_hover_text(if trim.muted { "Unmute audio" } else { "Mute audio" }).clicked() {
+        s.actions.push(Action::PlayMute);
+    }
+    if trim.track_names.len() > 1 {
+        let refs: Vec<&str> = trim.track_names.iter().map(String::as_str).collect();
+        let w = (row.0.width() * 0.36).clamp(96.0, 150.0);
+        if let Some(i) = dropdown(ui, row.left(w), "trim-track", &refs, trim.track.min(refs.len() - 1)) {
+            s.actions.push(Action::PlayTrack(i));
+        }
+    }
+    let mut left = row.0.left() + 8.0;
+    for (label, time) in [("At", trim.at), ("Keeps", trim.to - trim.from)] {
+        if left + 80.0 > row.0.right() {
+            break;
+        }
         p.text(pos2(left, controls.center().y), Align2::LEFT_CENTER, label, f(12.0), DIM);
-        left += text_w(ui, label, f(12.0)) + 8.0;
-        left = digits(ui, pos2(left, controls.center().y), Align2::LEFT_CENTER, &clock(time), 2.0, TEXT).right() + 18.0;
+        left += text_w(ui, label, f(12.0)) + 6.0;
+        left = digits(ui, pos2(left, controls.center().y), Align2::LEFT_CENTER, &clock(time), 2.0, TEXT).right() + 14.0;
     }
 
-    if trim.viewable && (trim.at - trim.asked).abs() > 0.004 {
+    if sought {
+        trim.asked = trim.at;
+        s.actions.push(Action::PlaySeek(Duration::from_secs_f32(trim.at)));
+    } else if !trim.playing && trim.viewable && (trim.at - trim.asked).abs() > 0.004 {
         trim.asked = trim.at;
         s.actions.push(Action::Ask(Ask::Frame(trim.path.clone(), Duration::from_secs_f32(trim.at))));
     }
@@ -476,16 +519,24 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     }
     y = well.bottom();
     let mut row = Row(Rect::from_min_size(pos2(inner.left(), y + 10.0), vec2(inner.width(), 34.0)));
-    let play = if item.kind == FileKind::Screenshot { "Open" } else { "Play" };
-    if button(ui, row.left(button_w(ui, ico::PLAY, play, false)), "play", ico::PLAY, play, false, Kind::Plain).clicked() {
-        s.actions.push(Action::Open(item.path.clone()));
-    }
-    // A video whose length is known can be trimmed.
     let detail = s.details.get(&item.path);
     let trimmable = detail.and_then(|detail| detail.info.as_ref()).is_some_and(|info| info.length.as_secs_f32() >= 1.0) && item.kind != FileKind::Screenshot;
+    let play = if item.kind == FileKind::Screenshot { "Open" } else { "Play" };
+    if button(ui, row.left(button_w(ui, ico::PLAY, play, false)), "play", ico::PLAY, play, false, Kind::Plain).clicked() {
+        if trimmable {
+            s.end_trim();
+            s.start_trim(&item.path);
+            s.actions.push(Action::PlayToggle);
+        } else {
+            s.actions.push(Action::Open(item.path.clone()));
+        }
+    }
     if trimmable && button(ui, row.left(button_w(ui, ico::CUT, "Trim", false)), "trim", ico::CUT, "Trim", false, Kind::Plain).clicked() {
         s.end_trim();
         s.start_trim(&item.path);
+    }
+    if icon_button(ui, row.right(34.0), "copy-clip", ico::COPY).on_hover_text(if item.kind == FileKind::Screenshot { "Copy image to clipboard" } else { "Copy file to clipboard (Ctrl+V into Discord)" }).clicked() {
+        s.actions.push(Action::CopyClipboard(vec![item.path.clone()]));
     }
     if item.kind != FileKind::Screenshot && icon_button(ui, row.right(34.0), "verify", ico::CHECK).on_hover_text("Check that the file is whole").clicked() {
         s.say("Reading the file through", false);
@@ -504,6 +555,20 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     let suite_row = Rect::from_min_size(pos2(inner.left(), row.0.bottom() + 8.0), vec2(inner.width(), 32.0));
     if button(ui, suite_row, "details-open-suite", ico::FILM, "Open in Kaleido Suite", false, Kind::Plain).clicked() {
         s.actions.push(Action::OpenInSuite(vec![item.path.clone()]));
+    }
+    if trimmable {
+        let len = s.details.get(&item.path).and_then(|d| d.info.as_ref()).map_or(Duration::ZERO, |i| i.length);
+        let shrink_y = suite_row.bottom() + 8.0;
+        if shrink_y + 32.0 < foot.top() - 6.0 {
+            let bw = (inner.width() - GAP * 2.0) / 3.0;
+            for (i, mb) in [10u64, 25, 50].into_iter().enumerate() {
+                let r = Rect::from_min_size(pos2(inner.left() + i as f32 * (bw + GAP), shrink_y), vec2(bw, 30.0));
+                if button(ui, r, ("detail-shrink", mb), "", &format!("Discord {mb}MB"), false, Kind::Plain).on_hover_text(format!("Shrink whole video on GPU to fit under {mb} MB")).clicked() {
+                    s.say(format!("Shrinking to fit under {mb} MB…"), false);
+                    s.actions.push(Action::Ask(Ask::Shrink(item.path.clone(), Duration::ZERO, len, mb << 20)));
+                }
+            }
+        }
     }
 }
 
@@ -531,6 +596,9 @@ fn several(ui: &mut Ui, inner: Rect, s: &mut State) {
     }
     if wide(ui, "many-suite", ico::FILM, "Open all in Kaleido Suite") {
         s.actions.push(Action::OpenInSuite(files.clone()));
+    }
+    if wide(ui, "many-clipboard", ico::COPY, "Copy to clipboard") {
+        s.actions.push(Action::CopyClipboard(files.clone()));
     }
     if wide(ui, "many-copy", ico::FOLDER, "Copy to a folder") {
         s.actions.push(Action::CopyOut(files.clone()));

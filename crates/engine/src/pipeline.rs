@@ -1478,6 +1478,7 @@ impl Pipeline {
             }
             Command::Stream(None) => self.stream = None,
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
+            Command::ScreenshotRegion { display, part } => self.screenshot_region(display, part, settings, shared, writers),
             // The engine loop handles these itself.
             Command::Record(true) | Command::SaveClip { .. } | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) | Command::Alert(_) | Command::Sound(_) => {}
         }
@@ -1540,6 +1541,51 @@ impl Pipeline {
                         rgba = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
                         (width, height) = ((right - left) as u32, (bottom - top) as u32);
                     }
+                }
+                desktop::save_picture(&path, width, height, &rgba, jpeg)
+            })();
+            match written {
+                Ok(()) => shared.emit(Event::ScreenshotSaved(path)),
+                Err(e) => shared.fail(format!("The screenshot could not be saved: {}", e.message())),
+            }
+        }));
+    }
+
+    fn screenshot_region(&mut self, display: usize, part: [u32; 4], settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
+        let same_display = matches!(settings.source, Target::Display(d) | Target::Region(d, _) if d == display);
+        let grab = if same_display {
+            match capture::Grab::of(&self.capture.device, &self.capture.context, &self.capture.frame) {
+                Ok(grab) => Some(grab),
+                Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
+            }
+        } else {
+            None
+        };
+        let jpeg = settings.jpeg_screenshots;
+        let path = match file(settings, "Screenshot ", if jpeg { "jpg" } else { "png" }) {
+            Ok(path) => path,
+            Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
+        };
+        let shared = shared.clone();
+        writers.push(std::thread::spawn(move || {
+            let written = (|| -> Result<()> {
+                unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+                let (mut width, mut height, mut rgba) = match grab {
+                    Some(grab) => grab.wait()?,
+                    None => {
+                        let displays = capture::displays()?;
+                        let disp = displays.get(display).or_else(|| displays.first()).ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
+                        let cap = Capture::open(disp)?;
+                        capture::Grab::of(&cap.device, &cap.context, &cap.frame)?.wait()?
+                    }
+                };
+                let [l, t, w, h] = part;
+                let (left, top) = ((l as usize).min(width as usize), (t as usize).min(height as usize));
+                let (right, bottom) = (((l + w) as usize).min(width as usize), ((t + h) as usize).min(height as usize));
+                if right > left && bottom > top {
+                    let rows = rgba.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
+                    rgba = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
+                    (width, height) = ((right - left) as u32, (bottom - top) as u32);
                 }
                 desktop::save_picture(&path, width, height, &rgba, jpeg)
             })();

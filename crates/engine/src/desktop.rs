@@ -225,6 +225,23 @@ pub(crate) fn is_window(handle: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(handle as _))).as_bool() }
 }
 
+/// Reads a saved image (PNG, JPEG, BMP, GIF) to tightly packed BGRA32 rows using WIC.
+pub fn read_picture_bgra(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = factory.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnLoad).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let conv = factory.CreateFormatConverter().ok()?;
+        conv.Initialize(&frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let (mut w, mut h) = (0, 0);
+        conv.GetSize(&mut w, &mut h).ok()?;
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ok()?;
+        Some((w, h, bgra))
+    }
+}
+
 /// The program in front, unless that is the desktop itself or Kaleido.
 pub fn foreground() -> Option<Foreground> {
     foreground_area().map(|(front, _)| front)

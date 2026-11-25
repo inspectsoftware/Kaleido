@@ -89,8 +89,11 @@ struct App {
     refresh: Option<std::sync::mpsc::Receiver<Refresh>>,
     occluded: bool,
     occluded_checked: f64,
-    /// A part of a display being marked on the display itself, and for which mode.
+    /// A part of a display being marked on the display itself, and for which mode
+    /// (0 instant replay, 1 recording, 2 one-off region screenshot).
     marking: Option<(region::Marking, usize)>,
+    /// Active in-app video+audio player for the Library / Trim view, plus last frame serial.
+    player: Option<(kaleido_engine::MediaPlayer, u64)>,
     /// A still of recording's own source being taken, and when the last was asked for.
     rec_still: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
     rec_still_asked: f64,
@@ -149,7 +152,7 @@ impl App {
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, updater, shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        Self { state, engine, shared, background: Some(background), settings_file, reader, updater, shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, player: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -173,6 +176,13 @@ impl App {
         }
         if self.shared.open_suite.swap(false, Relaxed) {
             open_in_suite(&mut self.state, &self.shared, &[]);
+        }
+        if self.shared.snip.swap(false, Relaxed) && self.marking.is_none() {
+            let display = match self.state.target {
+                Target::Display(d) | Target::Region(d, _) => d,
+                _ => 0,
+            };
+            self.marking = region::start_snip(display).map(|m| (m, 2));
         }
         let manual = self.shared.check_update.swap(false, Relaxed);
         if self.shared.show.swap(false, Relaxed) {
@@ -376,7 +386,13 @@ impl App {
                 Event::RecordingSaved(_) => state.say("Recording saved", false),
                 // The main source's file says it for all of them.
                 Event::AlsoSaved(_) => {}
-                Event::ScreenshotSaved(_) => state.say("Screenshot saved", false),
+                Event::ScreenshotSaved(path) => {
+                    if state.get("shot.copy") == 1 && win::copy_image_to_clipboard(&path) {
+                        state.say("Screenshot saved & copied to clipboard", false);
+                    } else {
+                        state.say("Screenshot saved", false);
+                    }
+                }
                 Event::Bookmarked => state.say("Bookmark set", false),
                 Event::Failed(why) => state.say(why, true),
             }
@@ -390,18 +406,49 @@ impl App {
         if let Some((done, mode)) = self.marking.as_ref().and_then(|(marking, mode)| marking.done().map(|part| ((marking.display, part), *mode))) {
             self.marking = None;
             if let (display, Some(part)) = done {
-                let target = Target::Region(display, part);
-                match mode {
-                    1 => state.rec_target = (target != state.target).then_some(target),
-                    _ => {
-                        state.target = target;
-                        state.pick = None;
+                if mode == 2 {
+                    self.engine.send(Command::ScreenshotRegion { display, part });
+                } else {
+                    let target = Target::Region(display, part);
+                    match mode {
+                        1 => state.rec_target = (target != state.target).then_some(target),
+                        _ => {
+                            state.target = target;
+                            state.pick = None;
+                        }
                     }
+                    state.changed = true;
+                    let which = if mode == 1 { "Recording" } else { "Instant replay" };
+                    state.say(format!("{which} captures a part of display {}: {}×{}", display + 1, part[2], part[3]), false);
                 }
-                state.changed = true;
-                let which = if mode == 1 { "Recording" } else { "Instant replay" };
-                state.say(format!("{which} captures a part of display {}: {}×{}", display + 1, part[2], part[3]), false);
             }
+        }
+        // Sync in-app media player with Trim view.
+        if let Some(trim) = &mut state.trim {
+            if self.player.as_ref().is_none_or(|(p, _)| p.path() != trim.path) {
+                let player = kaleido_engine::MediaPlayer::open(&trim.path, Duration::from_secs_f32(trim.length), trim.track_names.clone());
+                self.player = Some((player, 0));
+            }
+            if let Some((player, last_serial)) = &mut self.player {
+                let snap = player.snapshot();
+                trim.playing = snap.playing;
+                trim.track = snap.track;
+                trim.viewable = snap.viewable;
+                if !snap.track_names.is_empty() {
+                    trim.track_names = snap.track_names;
+                }
+                if snap.playing {
+                    trim.at = snap.position.as_secs_f32().clamp(0.0, trim.length);
+                    trim.asked = trim.at;
+                }
+                if let Some((serial, w, h, rgba)) = player.take_frame(*last_serial) {
+                    *last_serial = serial;
+                    let image = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                    update_texture(&mut trim.frame, ui.ctx(), "trim-frame", image);
+                }
+            }
+        } else if self.player.is_some() {
+            self.player = None;
         }
         if let Some(taken) = self.rec_still.as_ref().and_then(|taking| taking.try_recv().ok()) {
             self.rec_still = None;
@@ -449,6 +496,64 @@ impl App {
                 Action::Pause => self.engine.send(Command::Pause(!state.snap.paused)),
                 Action::Clip => self.engine.send(Command::SaveClip { last: state.clip() }),
                 Action::Screenshot { window } => self.engine.send(Command::Screenshot { window }),
+                Action::SnipRegion => {
+                    if self.marking.is_none() {
+                        let display = match state.target {
+                            Target::Display(d) | Target::Region(d, _) => d,
+                            _ => 0,
+                        };
+                        self.marking = region::start_snip(display).map(|m| (m, 2));
+                        if self.marking.is_none() {
+                            state.say("No display found for region screenshot", true);
+                        }
+                    }
+                }
+                Action::CopyClipboard(paths) => {
+                    let copied = if paths.len() == 1 && matches!(paths[0].extension().and_then(|e| e.to_str()), Some("png" | "jpg" | "jpeg" | "bmp")) {
+                        win::copy_image_to_clipboard(&paths[0])
+                    } else {
+                        win::copy_files_to_clipboard(&paths)
+                    };
+                    if copied {
+                        state.say("Copied to clipboard", false);
+                    } else {
+                        state.say("Could not copy to clipboard", true);
+                    }
+                }
+                Action::PlayToggle => {
+                    if let Some(trim) = &mut state.trim {
+                        if self.player.as_ref().is_none_or(|(p, _)| p.path() != trim.path) {
+                            let player = kaleido_engine::MediaPlayer::open(&trim.path, Duration::from_secs_f32(trim.length), trim.track_names.clone());
+                            self.player = Some((player, 0));
+                        }
+                        if let Some((player, _)) = &self.player {
+                            if trim.playing {
+                                player.pause();
+                            } else {
+                                player.seek(Duration::from_secs_f32(trim.at));
+                                player.play();
+                            }
+                        }
+                    }
+                }
+                Action::PlaySeek(at) => {
+                    if let Some((player, _)) = &self.player {
+                        player.seek(at);
+                    }
+                }
+                Action::PlayTrack(track) => {
+                    if let Some((player, _)) = &self.player {
+                        player.set_track(track);
+                    }
+                }
+                Action::PlayMute => {
+                    if let Some(trim) = &mut state.trim {
+                        trim.muted = !trim.muted;
+                        if let Some((player, _)) = &self.player {
+                            player.set_volume(if trim.muted { 0.0 } else { 1.0 });
+                        }
+                    }
+                }
                 Action::PickFolder => {
                     if let Some(folder) = win::pick_folder(&state.folder) {
                         state.folder = folder;
@@ -925,7 +1030,7 @@ mod shots {
             let path = state.folder.join(app).join(format!("{name}.mp4"));
             let modified = SystemTime::now() - Duration::from_secs(minutes_old * 60);
             let video = kind != FileKind::Screenshot;
-            let info = kaleido_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: 5 };
+            let info = kaleido_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: 5, audio_track_names: vec!["Everything".into(), "Games".into(), "Microphone".into(), "Discord".into(), "Spotify".into()] };
             state.details.insert(path.clone(), Detail { stamp: (modified, 0), info: Some(info), marks: Vec::new(), thumb: None, thumb_asked: n == 4, seen: 0.0 });
             state.items.push(Item { path, name: name.into(), app: app.into(), kind, bytes: (seconds + 1) * (3 << 20), modified });
         }
