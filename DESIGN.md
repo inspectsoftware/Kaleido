@@ -268,7 +268,8 @@ The rest of the app's files:
 | `studio.rs` | What the preview needs besides its picture: the source picker, marking a part of a display, the encoder's name. |
 | `region.rs` | Marking a part of a display on the display itself: it dims, a drag draws the part, which can be moved and resized before it is taken. Kept out of capture like the overlay. |
 | `kit.rs` | The shared look: colours, fonts and the painted widgets every surface uses. |
-| `background.rs` | The background thread: tray icon and menu, global hotkeys, the save sound, the mark, the overlay and the switcher. |
+| `background.rs` | The background thread: tray icon and menu, global hotkeys, CLI `--cmd` `WM_COPYDATA` receiver, per-game profile watcher, the save sound, the mark, the overlay and the switcher. |
+| `api.rs` | Optional loopback-only (`127.0.0.1`) RFC 6455 WebSocket + HTTP JSON server with optional token authentication for Stream Deck, Loupedeck and local automation scripts. |
 | `stage_place.rs` | Where the output window sits: out of sight past the edge of every display, or as a normal window the user sizes. |
 | `win.rs` | The Windows calls the window needs: known folders, the folder picker, opening files, the Recycle Bin, start with Windows. |
 

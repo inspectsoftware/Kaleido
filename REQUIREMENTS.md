@@ -336,6 +336,9 @@ over RTMP, sent from the same encoder as the recording. Checked against a local 
 - [x] Named profiles & per-game auto-switching: save/load/delete capture and encoding
       profiles without overwriting library favorites, tags, or hotkeys, and map
       `program=Profile` rules to switch automatically when a game comes to the front
+- [x] Local automation & hardware decks: optional loopback-only (`127.0.0.1`) RFC 6455
+      WebSocket & HTTP JSON control API with optional token auth, plus CLI `--cmd <action>`
+      IPC forwarding via `WM_COPYDATA` for Stream Deck, Loupedeck and scripts
 - [~] GIF recording: a GIF is made from a saved clip (the trim view), not recorded
       as one
 

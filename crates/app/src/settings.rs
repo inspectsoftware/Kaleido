@@ -249,6 +249,11 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("Profiles", &[
             item("profiles.rules", "Per-game auto-profiles", "Switch profiles when a game or app comes to the front: program=Profile, separated by commas (e.g. cs2=FPS, blender=4K)", Ctl::Text("cs2=FPS, blender=4K"), 0),
         ]),
+        ("Automation", &[
+            item("api.on", "Local WebSocket & HTTP API", "Listen on 127.0.0.1 for Stream Deck, Loupedeck, scripts and local tools (GET /status, POST /cmd/<action>, or WebSocket JSON commands)", Ctl::Toggle, 0),
+            item("api.port", "Port", "Loopback port (1024–65535, default 4455)", Ctl::Text("4455"), 0),
+            item("api.token", "Access token", "Optional secret required via ?token= or Authorization: Bearer", Ctl::Secret("Leave blank for no token"), 0),
+        ]),
         ("Kaleido itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),
             item("app.mark", "A mark on screen", "A small sign in a corner that Kaleido is recording. It is seen but never recorded, and clicks go through it. Not shown over games that take the whole screen for themselves", Ctl::Seg(&["Never", "While recording", "Also for replay"]), 1),

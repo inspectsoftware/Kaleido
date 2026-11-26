@@ -13,7 +13,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
             Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
             Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW},
@@ -43,6 +43,9 @@ const TRAY_CALLBACK: u32 = WM_APP + 5;
 /// Windows is shutting down, or an installer asked us to close. Set from the
 /// hidden window's own message handler, which has nowhere else to put it.
 static ENDING: AtomicBool = AtomicBool::new(false);
+/// `WM_COPYDATA` tag for CLI `--cmd <action>` messages forwarded by a second instance.
+const COPYDATA_CMD: usize = 0x4B44_0001;
+static CLI_COMMANDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// What the window shares with the background thread.
 #[derive(Clone, Default)]
@@ -101,6 +104,8 @@ pub struct Shared {
     pub folder: Arc<Mutex<std::path::PathBuf>>,
     /// One-off drag-to-snip region screenshot requested from hotkey or tray menu.
     pub snip: Arc<AtomicBool>,
+    /// Live stream toggle requested via remote API or CLI `--cmd`.
+    pub stream_toggle: Arc<AtomicBool>,
     /// Per-game automatic profile switching rules `(program, profile_name)`.
     pub profile_rules: Arc<Mutex<Vec<(String, String)>>>,
     /// Profile name requested by automatic per-game switching for the UI thread to load.
@@ -133,9 +138,30 @@ pub fn hand_over_to_running() -> bool {
     }
 }
 
+/// Forwards a `--cmd <action>` CLI string to a running Kaleido instance via `WM_COPYDATA`.
+pub fn send_cli_command(cmd: &str) -> bool {
+    unsafe {
+        let Ok(running) = FindWindowW(class(), None) else { return false };
+        let bytes = cmd.as_bytes();
+        let copy = COPYDATASTRUCT { dwData: COPYDATA_CMD, cbData: bytes.len() as u32, lpData: bytes.as_ptr() as *mut _ };
+        SendMessageTimeoutW(running, WM_COPYDATA, WPARAM(0), LPARAM(&copy as *const _ as isize), SMTO_ABORTIFHUNG, 2000, None).0 != 0
+    }
+}
+
 unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_CLOSE || (message == WM_ENDSESSION && wparam.0 != 0) {
         ENDING.store(true, Relaxed);
+        return LRESULT(0);
+    }
+    if message == WM_COPYDATA {
+        let copy = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+        if copy.dwData == COPYDATA_CMD && copy.cbData > 0 && copy.cbData <= 4096 && !copy.lpData.is_null() {
+            let bytes = unsafe { std::slice::from_raw_parts(copy.lpData as *const u8, copy.cbData as usize) };
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                CLI_COMMANDS.lock().unwrap().push(text.to_owned());
+                return LRESULT(1);
+            }
+        }
         return LRESULT(0);
     }
     if message == TRAY {
@@ -375,6 +401,12 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             if ENDING.swap(false, Relaxed) {
                 shared.quit.store(true, Relaxed);
                 wake();
+            }
+            let cli_cmds = std::mem::take(&mut *CLI_COMMANDS.lock().unwrap());
+            for raw in cli_cmds {
+                if let Some(cmd) = crate::api::parse_command(&raw) {
+                    crate::api::dispatch(&cmd, &engine, &shared, &wake);
+                }
             }
             let events = engine.events();
             if !events.is_empty() {

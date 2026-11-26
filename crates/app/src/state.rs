@@ -1148,7 +1148,7 @@ impl State {
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
         for (k, v) in &self.words {
-            if !matches!(*k, "profiles.rules" | "stream.key") {
+            if !matches!(*k, "profiles.rules" | "stream.key" | "api.token") {
                 lines.push(format!("{k}={v}"));
             }
         }
@@ -1170,6 +1170,7 @@ impl State {
         let keep_pairs = self.pairs.clone();
         let keep_rules = self.words.get("profiles.rules").cloned().unwrap_or_default();
         let keep_stream_key = self.words.get("stream.key").cloned().unwrap_or_default();
+        let keep_api_token = self.words.get("api.token").cloned().unwrap_or_default();
         self.app_gains.clear();
         self.rec_target = None;
         self.extras = [None; EXTRAS];
@@ -1185,6 +1186,7 @@ impl State {
         self.pairs = keep_pairs;
         self.words.insert("profiles.rules", keep_rules);
         self.words.insert("stream.key", keep_stream_key);
+        self.words.insert("api.token", keep_api_token);
         self.active_profile = Some(clean);
         self.changed = true;
         true

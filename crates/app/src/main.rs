@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+mod api;
 mod auto;
 mod background;
 mod hook;
@@ -80,6 +81,9 @@ struct App {
     reader: library::Reader,
     /// Background auto-updater checking GitHub releases and commits.
     updater: updater::UpdateWorker,
+    /// Optional loopback HTTP/WebSocket automation server for Stream Deck & scripts.
+    api_server: api::Server,
+    wake_ctx: Context,
     /// The preview picture now on screen.
     shown: u64,
     /// When the display list and the output folder were last looked at.
@@ -152,7 +156,17 @@ impl App {
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        Self { state, engine, shared, background: Some(background), settings_file, reader, updater, shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, player: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } }
+        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, player: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } };
+        app.sync_api();
+        app
+    }
+
+    fn sync_api(&mut self) {
+        let on = self.state.get("api.on") == 1;
+        let port = self.state.words.get("api.port").and_then(|s| s.trim().parse::<u16>().ok()).filter(|&p| p >= 1024).unwrap_or(4455);
+        let token = self.state.words.get("api.token").map(|s| s.trim().to_owned()).unwrap_or_default();
+        let wake_ctx = self.wake_ctx.clone();
+        self.api_server.sync(on, port, token, self.engine.clone(), self.shared.clone(), Arc::new(move || wake_ctx.request_repaint()));
     }
 
     /// Runs whether the window is showing or not: what the tray asked for, and
@@ -187,6 +201,9 @@ impl App {
                 self.state.say(format!("Switched to profile '{name}'"), false);
                 self.carry_out();
             }
+        }
+        if self.shared.stream_toggle.swap(false, Relaxed) {
+            self.engine.send(Command::Stream(if self.state.snap.streaming.is_some() { None } else { self.state.stream_to() }));
         }
         let manual = self.shared.check_update.swap(false, Relaxed);
         if self.shared.show.swap(false, Relaxed) {
@@ -307,6 +324,7 @@ impl App {
             *self.shared.profile_rules.lock().unwrap() = state.profile_rules();
             win::start_with_windows(state.get("app.startup") == 1);
             state.save(&self.settings_file);
+            self.sync_api();
         }
     }
 
@@ -695,6 +713,7 @@ impl App {
     /// Ends the background thread, so that ours is the last hold on the engine:
     /// dropping it then completes any open recording.
     fn shut_down(&mut self) {
+        self.api_server.shutdown();
         self.shared.stop.store(true, Relaxed);
         if let Some(background) = self.background.take() {
             let _ = background.join();
@@ -723,6 +742,14 @@ impl Drop for App {
 }
 
 fn main() -> eframe::Result {
+    // `--cmd <action>` forwards a control verb to the running instance and exits immediately.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--cmd") {
+        if let Some(cmd) = args.get(pos + 1) {
+            let _ = background::send_cli_command(cmd);
+        }
+        return Ok(());
+    }
     // One Kaleido at a time: a second start just brings the first one's window up.
     if background::hand_over_to_running() {
         return Ok(());
