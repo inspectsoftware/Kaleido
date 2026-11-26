@@ -1739,3 +1739,30 @@ fn replay_and_recording_have_their_own_picture() {
     assert_eq!(c.size.1, 1080, "the clip is instant replay's");
     assert!(r.length > Duration::from_secs(3));
 }
+
+/// A stream ends while its own H.264 encoder is busy, again and again, and the
+/// engine lives on. NVIDIA's encoder took the process down with an access
+/// violation on a Media Foundation work queue thread within a few of these
+/// when it was let go of with frames still in flight. The server on this PC
+/// hangs up at once, so each stream ends without waiting on the network.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn streams_end_one_after_another() {
+    use kaleido_engine::StreamTo;
+    let server = std::net::TcpListener::bind("127.0.0.1:19399").unwrap();
+    std::thread::spawn(move || server.incoming().for_each(drop));
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-stream-ends");
+    let source = std::env::var("KALEIDO_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let settings = Settings { source: Target::Display(source), height: Some(720), fps: 60, codec: codec(), replay: None, folder, system_audio: true, microphone: false, ..Default::default() };
+    let engine = Engine::start(settings);
+    watch(&engine, Duration::from_secs(2));
+    for n in 0..40 {
+        let to = StreamTo { url: "rtmp://127.0.0.1:19399/live".into(), key: "test-key".into(), extra_destinations: Vec::new(), adaptive_bitrate: false, height: Some(720), fps: 30, bitrate: 4_000_000, delay: Duration::ZERO, mute_apps: Vec::new() };
+        engine.send(Command::Stream(Some(to)));
+        watch(&engine, Duration::from_millis(300 + n * 37 % 900));
+        engine.send(Command::Stream(None));
+        watch(&engine, Duration::from_millis(300));
+    }
+    let state = engine.snapshot();
+    assert!(state.streaming.is_none() && watch(&engine, Duration::from_secs(1)) > 10, "the engine stopped: {:?}", state.problem);
+}

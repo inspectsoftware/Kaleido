@@ -15,6 +15,7 @@ mod api;
 mod auto;
 mod background;
 mod chrome;
+mod crash;
 mod home;
 mod hook;
 mod hotkey;
@@ -929,6 +930,7 @@ impl Drop for App {
 }
 
 fn main() -> eframe::Result {
+    crash::keep_evidence();
     // `--cmd <action>` forwards a control verb to the running instance and exits immediately.
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--cmd") {
