@@ -25,6 +25,8 @@ pub enum Found {
     Thumbnail(Option<Picture>),
     /// The picture a video shows at the moment asked for. `None`: Windows cannot decode it.
     Frame(Option<Picture>),
+    /// Fast hover-scrub preview frame for a library card.
+    HoverFrame(Option<Picture>),
     /// A file made from this one (a trimmed copy, a GIF) with what to say about
     /// it, or why there is none, in words for the user.
     Made(Result<(PathBuf, &'static str), String>),
@@ -42,8 +44,9 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
     let (ask, asked) = channel::<Ask>();
     let (tell, told) = channel();
     std::thread::spawn(move || {
-        // The video open in the trim view.
+        // The video open in the trim view, and a lightweight 384×216 reader for card hover-scrubbing.
         let mut viewer: Option<(PathBuf, Viewer)> = None;
+        let mut hover_viewer: Option<(PathBuf, Viewer)> = None;
         let mut waiting = VecDeque::new();
         loop {
             if waiting.is_empty() {
@@ -54,8 +57,11 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
             }
             waiting.extend(asked.try_iter());
             let Some(ask) = waiting.pop_front() else { continue };
-            // Of several pictures asked for while the user drags, only the newest is still wanted.
+            // Of several pictures asked for while the user drags or scrubs, only the newest is still wanted.
             if matches!(ask, Ask::Frame(..)) && waiting.iter().any(|later| matches!(later, Ask::Frame(..))) {
+                continue;
+            }
+            if matches!(ask, Ask::HoverFrame(..)) && waiting.iter().any(|later| matches!(later, Ask::HoverFrame(..))) {
                 continue;
             }
             let (path, found) = match ask {
@@ -75,6 +81,13 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                     }
                     let picture = viewer.as_mut().and_then(|(_, viewer)| viewer.frame(at));
                     (path, Found::Frame(picture))
+                }
+                Ask::HoverFrame(path, at) => {
+                    if hover_viewer.as_ref().is_none_or(|(open, _)| *open != path) {
+                        hover_viewer = Viewer::open_within(&path, (384, 216)).map(|viewer| (path.clone(), viewer));
+                    }
+                    let picture = hover_viewer.as_mut().and_then(|(_, viewer)| viewer.frame_mode(at, false));
+                    (path, Found::HoverFrame(picture))
                 }
                 Ask::Gif(path, from, to) => {
                     let into = unused(&path, "", "gif");
@@ -104,6 +117,7 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                 Ask::Verify(path) => (path.clone(), Found::Verified(kaleido_engine::verify(&path))),
                 Ask::Close => {
                     viewer = None;
+                    hover_viewer = None;
                     continue;
                 }
             };
@@ -146,6 +160,13 @@ pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
                     Some(picture) => trim.frame = Some(texture("frame", picture)),
                     // No picture at the first try: Windows cannot decode this video.
                     None => trim.viewable = trim.frame.is_some(),
+                }
+            }
+            Found::HoverFrame(picture) => {
+                if let (Some((hp, _, _, tex)), Some(picture)) = (&mut s.hover_scrub, picture) {
+                    if *hp == path {
+                        *tex = Some(texture("hover-frame", picture));
+                    }
                 }
             }
             Found::Made(Ok((copy, saved))) => {
@@ -357,37 +378,143 @@ fn thumbnail(ui: &Ui, r: Rect, s: &mut State, item: &Item) {
     }
 }
 
-/// The files that pass the filters, newest first, in as many columns as fit.
-/// Only the rows on screen are drawn, so only their thumbnails are read.
+/// One logical capture session shown as a single library card (holding 1 or more synced angles).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Session {
+    primary: usize,
+    angles: Vec<usize>,
+    day: (u16, u16, u16),
+}
+
+/// Session grouping key for multi-source saves sharing a Kaleido timestamp stem
+/// (e.g. `"Starfall Clip 2026-11-14 20-15-02"` and `"... · Display 2"`).
+fn session_key(item: &Item) -> Option<(String, String, u8)> {
+    let at = crate::state::stamp(&item.name)?;
+    let end = at + crate::state::STAMP_LEN;
+    let after = &item.name[end..];
+    let base = match after.split_once(" · ") {
+        Some((prefix, _)) => format!("{}{prefix}", &item.name[..end]),
+        None => item.name.clone(),
+    };
+    let kind = match item.kind {
+        FileKind::Recording => 0,
+        FileKind::Clip => 1,
+        FileKind::Screenshot => 2,
+    };
+    Some((item.app.to_lowercase(), base.to_lowercase(), kind))
+}
+
+/// Short angle name for an item inside a multi-source session (`"Main"`, `"Display 2"`, etc.).
+fn angle_label(item: &Item) -> String {
+    let Some(at) = crate::state::stamp(&item.name) else { return "Main".to_owned() };
+    let after = &item.name[at + crate::state::STAMP_LEN..];
+    match after.split_once(" · ") {
+        Some((_, label)) if !label.trim().is_empty() => label.trim().to_owned(),
+        _ => "Main".to_owned(),
+    }
+}
+
+/// Groups multi-source files sharing a Kaleido timestamp stem into single sessions,
+/// keeping the newest-first ordering and preferring the main angle as `primary`.
+fn group_sessions(items: &[Item], shown: &[usize]) -> Vec<Session> {
+    let mut sessions: Vec<Session> = Vec::new();
+    let mut keys: std::collections::HashMap<(String, String, u8), usize> = std::collections::HashMap::new();
+    for &i in shown {
+        let item = &items[i];
+        let (y, m, d, ..) = win::local(item.modified);
+        if let Some(key) = session_key(item) {
+            if let Some(&pos) = keys.get(&key) {
+                let s = &mut sessions[pos];
+                let is_main = angle_label(item) == "Main";
+                if is_main && angle_label(&items[s.primary]) != "Main" {
+                    s.primary = i;
+                }
+                s.angles.push(i);
+                continue;
+            }
+            keys.insert(key, sessions.len());
+        }
+        sessions.push(Session { primary: i, angles: vec![i], day: (y, m, d) });
+    }
+    sessions
+}
+
+/// Human-friendly section header for a local calendar day relative to `today`.
+fn day_label(day: (u16, u16, u16), today: (u16, u16, u16), yesterday: (u16, u16, u16)) -> String {
+    if day == today {
+        "Today".to_owned()
+    } else if day == yesterday {
+        "Yesterday".to_owned()
+    } else {
+        format!("{:04}-{:02}-{:02}", day.0, day.1, day.2)
+    }
+}
+
+/// The files that pass the filters, grouped by multi-source session and day, newest first.
 fn cards(ui: &mut Ui, r: Rect, s: &mut State) {
     let shown = s.shown();
     if shown.is_empty() {
+        s.hover_scrub = None;
         card(ui, r, PANEL);
         let why = if s.items.is_empty() { "Nothing saved yet" } else { "No file matches" };
         ui.painter().text(r.center(), Align2::CENTER_CENTER, why, f(13.5), FAINT);
         return;
     }
+    let sessions = group_sessions(&s.items, &shown);
+    let now = SystemTime::now();
+    let (ty, tm, td, ..) = win::local(now);
+    let (yy, ym, yd, ..) = win::local(now.checked_sub(Duration::from_secs(86_400)).unwrap_or(now));
     let columns = ((r.width() + GAP) / 228.0).floor().max(1.0) as usize;
     let w = ((r.width() - GAP * (columns - 1) as f32) / columns as f32).floor();
     let h = ((w - 8.0) * 9.0 / 16.0).round() + 54.0;
     let mut child = ui.new_child(UiBuilder::new().max_rect(r));
     child.spacing_mut().item_spacing.y = GAP;
-    let faded = ScrollArea::vertical().auto_shrink(false).show_rows(&mut child, h, shown.len().div_ceil(columns), |ui, rows| {
-        for row in rows {
-            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-            for (column, &i) in shown[row * columns..].iter().take(columns).enumerate() {
-                file_card(ui, Rect::from_min_size(pos2(line.left() + (w + GAP) * column as f32, line.top()), vec2(w, h)), s, i);
+    let mut hovered_any = false;
+    let faded = ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        let mut idx = 0;
+        while idx < sessions.len() {
+            let day = sessions[idx].day;
+            let mut end = idx + 1;
+            while end < sessions.len() && sessions[end].day == day {
+                end += 1;
             }
+            let group = &sessions[idx..end];
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+            if ui.is_rect_visible(head) {
+                let label = format!("{} · {}", day_label(day, (ty, tm, td), (yy, ym, yd)), group.len());
+                ui.painter().text(head.left_center() + vec2(4.0, 1.0), Align2::LEFT_CENTER, label, sb(12.0), DIM);
+            }
+            for chunk in group.chunks(columns) {
+                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+                if !ui.is_rect_visible(line) {
+                    continue;
+                }
+                for (column, session) in chunk.iter().enumerate() {
+                    let card_r = Rect::from_min_size(pos2(line.left() + (w + GAP) * column as f32, line.top()), vec2(w, h));
+                    if file_card(ui, card_r, s, session) {
+                        hovered_any = true;
+                    }
+                }
+            }
+            ui.add_space(6.0);
+            idx = end;
         }
     });
+    if !hovered_any {
+        s.hover_scrub = None;
+    }
     fade_scroll(child.painter(), &faded, BG);
 }
 
-/// One file: a click picks it, a double click plays it, the star keeps it.
-fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
+/// One session card: a click picks it, a double click plays it, hovering a video scrubs it.
+fn file_card(ui: &Ui, r: Rect, s: &mut State, session: &Session) -> bool {
+    let i = session.primary;
     let item = s.items[i].clone();
     let resp = ui.interact(r, ui.scope_id().with(("file", i)), Sense::click());
-    let picked = s.selected.as_ref() == Some(&item.path) || s.also.contains(&item.path);
+    let picked = session.angles.iter().any(|&a| {
+        let p = &s.items[a].path;
+        s.selected.as_ref() == Some(p) || s.also.contains(p)
+    });
     let over = ui.rect_contains_pointer(r);
     card(ui, r, if over || picked { RAISED } else { PANEL });
     let p = ui.painter();
@@ -395,11 +522,56 @@ fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
         p.rect_stroke(r, R, Stroke::new(1.0, LIT), StrokeKind::Inside);
     }
     let pic = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(r.width() - 8.0, ((r.width() - 8.0) * 9.0 / 16.0).round()));
-    thumbnail(ui, pic, s, &item);
-
     let info = s.details.get(&item.path).and_then(|detail| detail.info.clone());
+
+    let mut scrubbing = false;
+    let mut scrub_frac = 0.0f32;
+    let mut scrub_secs = 0u32;
+    if item.kind != FileKind::Screenshot {
+        if let Some(len) = info.as_ref().map(|info| info.length.as_secs_f32()).filter(|&l| l >= 1.0) {
+            if let Some(ptr) = ui.ctx().pointer_hover_pos().filter(|&pt| pic.contains(pt)) {
+                scrubbing = true;
+                scrub_frac = ((ptr.x - pic.left()) / pic.width()).clamp(0.0, 1.0);
+                scrub_secs = (scrub_frac * len) as u32;
+                let need_ask = match &s.hover_scrub {
+                    Some((hp, asked_t, prev_frac, _)) if *hp == item.path => {
+                        s.t - *asked_t >= 0.16 && (scrub_frac - *prev_frac).abs() >= 0.04
+                    }
+                    _ => true,
+                };
+                if need_ask {
+                    let prev_tex = s.hover_scrub.as_ref().filter(|(hp, ..)| *hp == item.path).and_then(|(.., t)| t.clone());
+                    s.hover_scrub = Some((item.path.clone(), s.t, scrub_frac, prev_tex));
+                    s.actions.push(Action::Ask(Ask::HoverFrame(item.path.clone(), Duration::from_secs_f32(scrub_frac * len))));
+                }
+            }
+        }
+    }
+
+    let hover_tex = scrubbing.then(|| s.hover_scrub.as_ref().filter(|(hp, ..)| *hp == item.path).and_then(|(.., t)| t.clone())).flatten();
+    if let Some(tex) = hover_tex {
+        p.rect_filled(pic, R - 4.0, Color32::BLACK);
+        picture(ui, pic, &tex, R - 4.0);
+    } else {
+        thumbnail(ui, pic, s, &item);
+    }
+    if scrubbing {
+        let bar = Rect::from_min_max(pos2(pic.left(), pic.bottom() - 3.0), pic.right_bottom());
+        p.rect_filled(bar, 1.0, Color32::from_black_alpha(180));
+        let fill = Rect::from_min_max(bar.min, pos2(lerp(bar.left()..=bar.right(), scrub_frac), bar.bottom()));
+        p.rect_filled(fill, 1.0, LIT);
+    }
+
+    if session.angles.len() > 1 {
+        let badge = format!("{} angles", session.angles.len());
+        let bw = text_w(ui, &badge, sb(11.0)) + 10.0;
+        let tag = Rect::from_min_size(pic.left_top() + vec2(5.0, 5.0), vec2(bw, 18.0));
+        p.rect_filled(tag, 3.0, Color32::from_black_alpha(205));
+        p.text(tag.center() - vec2(0.0, 0.5), Align2::CENTER_CENTER, badge, sb(11.0), LIT);
+    }
+
     if let Some(length) = info.as_ref().map(|info| info.length).filter(|length| !length.is_zero()) {
-        let text = mmss(length.as_secs() as u32);
+        let text = if scrubbing { format!("{} / {}", mmss(scrub_secs), mmss(length.as_secs() as u32)) } else { mmss(length.as_secs() as u32) };
         let w = text_w(ui, &text, sb(11.0)) + 10.0;
         let tag = Rect::from_min_size(pic.right_bottom() - vec2(w + 5.0, 23.0), vec2(w, 18.0));
         p.rect_filled(tag, 3.0, Color32::from_black_alpha(190));
@@ -421,7 +593,8 @@ fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
     // "1080p60" for a video, "1920×1080" for a picture.
     let held = info.filter(|info| info.size.1 > 0).map_or(String::new(), |info| if info.fps > 0.0 { format!("{}p{:.0}", info.size.1, info.fps) } else { format!("{}×{}", info.size.0, info.size.1) });
     p.text(pos2(r.right() - 8.0, y + 36.0), Align2::RIGHT_CENTER, &held, f(12.0), FAINT);
-    let when = elide(ui, &format!("{} · {}", ago(item.modified), size(item.bytes)), f(12.0), r.width() - 24.0 - text_w(ui, &held, f(12.0)));
+    let total_bytes: u64 = session.angles.iter().map(|&a| s.items[a].bytes).sum();
+    let when = elide(ui, &format!("{} · {}", ago(item.modified), size(total_bytes)), f(12.0), r.width() - 24.0 - text_w(ui, &held, f(12.0)));
     p.text(pos2(x, y + 36.0), Align2::LEFT_CENTER, when, f(12.0), DIM);
 
     if resp.double_clicked() {
@@ -429,6 +602,7 @@ fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
     } else if resp.clicked() {
         s.pick(&item.path, ui.input(|i| i.modifiers.command));
     }
+    scrubbing
 }
 
 /// The picked file: what it holds, and what can be done with it. Under it, how
@@ -464,6 +638,35 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     let name_h = name.size().y;
     p.galley(pos2(inner.left(), y), name, TEXT);
     y += name_h + 10.0;
+
+    // Multi-angle session switcher when extra sources were saved alongside this file.
+    if let Some(key) = session_key(&item) {
+        let mates: Vec<(String, PathBuf)> = s.items.iter().filter(|other| session_key(other).as_ref() == Some(&key)).map(|other| (angle_label(other), other.path.clone())).collect();
+        if mates.len() > 1 {
+            let mut ax = inner.left();
+            for (mi, (label, path)) in mates.iter().enumerate() {
+                let bw = (text_w(ui, label, sb(11.5)) + 16.0).min(inner.width() * 0.45);
+                if ax + bw > inner.right() {
+                    break;
+                }
+                let active = *path == item.path;
+                let br = Rect::from_min_size(pos2(ax, y), vec2(bw, 24.0));
+                if button(ui, br, ("angle-pick", mi), "", label, active, Kind::Plain).clicked() {
+                    s.selected = Some(path.clone());
+                }
+                ax += bw + 4.0;
+            }
+            let all_w = text_w(ui, "Pick all", sb(11.5)) + 14.0;
+            if ax + all_w <= inner.right() {
+                let ar = Rect::from_min_size(pos2(inner.right() - all_w, y), vec2(all_w, 24.0));
+                if button(ui, ar, "angle-all", "", "Pick all", false, Kind::Ghost).clicked() {
+                    s.selected = Some(mates[0].1.clone());
+                    s.also = mates[1..].iter().map(|(_, p)| p.clone()).collect();
+                }
+            }
+            y += 30.0;
+        }
+    }
 
     let (year, month, day, hour, minute) = win::local(item.modified);
     let kind = match item.kind {
@@ -605,5 +808,36 @@ fn several(ui: &mut Ui, inner: Rect, s: &mut State) {
     }
     if wide(ui, "many-none", "", "Pick none") {
         (s.selected, s.also) = (None, Default::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk(name: &str, app: &str, kind: FileKind) -> Item {
+        Item { path: PathBuf::from(format!("C:\\Clips\\{app}\\{name}.mp4")), name: name.into(), app: app.into(), kind, bytes: 1000, modified: SystemTime::UNIX_EPOCH }
+    }
+
+    #[test]
+    fn group_sessions_merges_multi_angle_saves_and_formats_day_labels() {
+        let items = vec![
+            mk("Starfall Clip 2026-11-14 20-15-02 · Display 2", "Starfall", FileKind::Clip),
+            mk("Starfall Clip 2026-11-14 20-15-02", "Starfall", FileKind::Clip),
+            mk("Starfall Clip 2026-11-14 20-15-02 · Cam Link", "Starfall", FileKind::Clip),
+            mk("Starfall Clip 2026-11-14 20-18-00", "Starfall", FileKind::Clip),
+        ];
+        let sessions = group_sessions(&items, &[0, 1, 2, 3]);
+        assert_eq!(sessions.len(), 2);
+        assert_eq!(sessions[0].primary, 1, "main angle becomes primary even if extra appears first");
+        assert_eq!(sessions[0].angles, [0, 1, 2]);
+        assert_eq!(angle_label(&items[1]), "Main");
+        assert_eq!(angle_label(&items[0]), "Display 2");
+        assert_eq!(angle_label(&items[2]), "Cam Link");
+        assert_eq!(sessions[1].angles, [3]);
+
+        assert_eq!(day_label((2026, 11, 26), (2026, 11, 26), (2026, 11, 25)), "Today");
+        assert_eq!(day_label((2026, 11, 25), (2026, 11, 26), (2026, 11, 25)), "Yesterday");
+        assert_eq!(day_label((2026, 11, 14), (2026, 11, 26), (2026, 11, 25)), "2026-11-14");
     }
 }

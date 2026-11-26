@@ -300,6 +300,11 @@ are lines in the settings file.
 - Tags are the user's own words for a file, kept in the settings file and searched
   with everything else. `verify` reads a video through without decoding it.
 
+- Multi-source saves sharing a Kaleido timestamp stem (`group_sessions`, unit tested)
+  collapse into one card with an angle-count badge and an inline angle switcher in
+  details, arranged under local day timeline headers (`Today`, `Yesterday`, `YYYY-MM-DD`).
+- Hovering horizontally over a video card lazily requests coalesced 384×216 keyframe
+  scrub previews (`Ask::HoverFrame`) from the reader thread without stalling UI frames.
 - Ctrl and a click picks several files; the details then offer what can be done to
   all of them: favorite, copy to clipboard, copy to a folder, Recycle Bin.
 

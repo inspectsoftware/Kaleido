@@ -339,9 +339,12 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Video thumbnail generation: Kaleido keeps a small picture of each clip and
       recording as it makes it, and uses Windows' thumbnail for other files. Its own
       is needed for HEVC, which Windows cannot decode without an extra codec
-- [~] Timeline previews: the trim view shows the picture at any moment of a video
-      Windows can decode (H.264 always; HEVC only with Windows' extra codec). No
-      preview while hovering over a card
+- [x] Timeline previews: the trim view shows the picture at any moment of a video
+      Windows can decode, and hovering across a video card in the library lazily scrubs
+      a live 384×216 preview with progress indicator
+- [x] Grouped multi-source sessions & day timeline: synced extra-source saves group into
+      a single card with an angle-count badge and per-angle switcher in details, organized
+      under Today / Yesterday / date timeline headers
 - [x] Search by filename
 - [x] Search by application/game: the folder a file is in is searched
 - [x] Search by recording date: written as 2026-11-14

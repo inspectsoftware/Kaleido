@@ -69,6 +69,8 @@ pub enum Ask {
     Thumbnail(PathBuf),
     /// The picture a video shows at a moment, for the trim view.
     Frame(PathBuf, Duration),
+    /// Fast low-res scrub preview frame while hovering a video card in the library.
+    HoverFrame(PathBuf, Duration),
     /// Save the part of a video between two moments as a new file beside it, preserving bookmarks.
     Trim(PathBuf, Duration, Duration, Vec<Duration>),
     /// Read a video through, to see that it is whole.
@@ -275,6 +277,8 @@ pub struct State {
     /// shared by several files is a collection.
     pub tags: HashMap<PathBuf, String>,
     pub details: HashMap<PathBuf, Detail>,
+    /// Active hover-scrub preview on a library video card: `(path, last_asked_t, frac, texture)`.
+    pub hover_scrub: Option<(PathBuf, f64, f32, Option<TextureHandle>)>,
     pub trim: Option<Trim>,
     /// Where the engine keeps each file's thumbnail and bookmarks. `None`, as in tests: it keeps none.
     pub thumbs: Option<PathBuf>,
@@ -343,6 +347,7 @@ impl State {
             favorites: BTreeSet::new(),
             tags: HashMap::new(),
             details: HashMap::new(),
+            hover_scrub: None,
             trim: None,
             thumbs: None,
             free: None,
@@ -1308,10 +1313,13 @@ pub fn stamped(name: &str) -> bool {
 const STAMP: &str = "dddd-dd-dd dd-dd-dd";
 
 /// Where in a name the time stamp starts.
-fn stamp(name: &str) -> Option<usize> {
+pub(crate) fn stamp(name: &str) -> Option<usize> {
     let shape = STAMP.as_bytes();
     name.as_bytes().windows(shape.len()).position(|part| part.iter().zip(shape).all(|(have, want)| if *want == b'd' { have.is_ascii_digit() } else { have == want }))
 }
+
+/// The length of Kaleido's file timestamp (`YYYY-MM-DD HH-MM-SS`).
+pub(crate) const STAMP_LEN: usize = STAMP.len();
 
 /// A gain knob covers -30 dB to +6 dB.
 pub fn decibels(knob: f32) -> f32 {
