@@ -109,8 +109,10 @@ wait until the engine is competitive.
       are along its top. Settings is a page of its own; the gear is gone. Under every page
       the control bar saves a clip, records, pauses, takes a screenshot of the display, the
       window or a region, bookmarks, goes live, puts a scene on air and opens the overlay,
-      and it can be popped out of the way. Home and Live are empty pages for now, and the
-      popped-out controls window is not there yet
+      and it can be popped out of the way. Home shows what is running with its controls,
+      storage, what is new and the newest captures round a blueprint of the pipeline
+      whose parts open the pages. Live is an empty page for now, and the popped-out
+      controls window is not there yet
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay

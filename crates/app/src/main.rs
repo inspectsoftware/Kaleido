@@ -814,6 +814,9 @@ impl App {
                 Action::InstallUpdate(info) => {
                     let _ = self.updater.tx.send(updater::UpdateAsk::Install(info));
                 }
+                Action::CheckUpdate => {
+                    let _ = self.updater.tx.send(updater::UpdateAsk::Check { manual: true });
+                }
                 Action::SwitchScene(index) => {
                     if index < state.scenes.len() {
                         state.active_scene = index;
@@ -1078,7 +1081,7 @@ mod shots {
     /// be checked without a display or an encoder, each page at the size the
     /// layout is drawn for: `target/shots/home.png`, `studio.png`, `live.png`,
     /// `settings.png`; Studio with the controls popped out to `popped.png`, and
-    /// Home to `home-popped.png`; the screenshot and profile menus open to
+    /// Home to `home-popped.png`, and Home at a small zoom to `home-zoom-small.png`; the screenshot and profile menus open to
     /// `bar-menu.png` and `top-menu.png`; Studio's other modes, its Audio tile
     /// open, and smaller and wider windows to `wall-*.png`.
     #[test]
@@ -1129,6 +1132,31 @@ mod shots {
         state.free = Some(212 << 30);
         state.load = (Some(7.0), Some(31.0));
         state.preview_tint = Some(kit::average(&gradient()));
+        state.snap.stream_megabits = 6.1;
+        state.words.insert("stream.key", "live_made_up".into());
+        state.words.insert("stream.extra", "rtmps://a.rtmps.youtube.com/live2|made-up".into());
+        state.words.insert("profiles.rules", "starfall=Starfall, cs2=Counter-Strike 2".into());
+        state.set("app.startup", 1);
+        state.set("privacy.on", 1);
+        let picture = |name: &str, rect| kaleido_engine::SceneLayer { name: name.into(), visible: true, rect, opacity: 1.0, kind: kaleido_engine::LayerKind::Image(PathBuf::from(r"C:\Pictures\cam.png")) };
+        let mut gameplay = kaleido_engine::Scene { name: "Gameplay".into(), layers: vec![kaleido_engine::SceneLayer::main_capture(), picture("Webcam", [0.7, 0.62, 0.26, 0.32])] };
+        gameplay.layers.push(kaleido_engine::SceneLayer { name: "Alerts".into(), visible: true, rect: [0.38, 0.7, 0.26, 0.16], opacity: 1.0, kind: kaleido_engine::LayerKind::Web { url: "https://streamlabs.com/alert-box".into(), refresh_secs: 0 } });
+        gameplay.layers.push(kaleido_engine::SceneLayer { name: "Keys".into(), visible: false, rect: [0.06, 0.74, 0.24, 0.14], opacity: 1.0, kind: kaleido_engine::LayerKind::Text("WASD".into()) });
+        state.scenes = vec![gameplay, kaleido_engine::Scene::default_main()];
+        let made = [
+            ("Starfall Clip 2026-11-26 20-15-02", "Starfall", state::FileKind::Clip, 20, 3),
+            ("Counter-Strike 2 Clip 2026-11-26 19-52-40", "Counter-Strike 2", state::FileKind::Clip, 45, 26),
+            ("Starfall 2026-11-26 18-30-11", "Starfall", state::FileKind::Recording, 1840, 70),
+            ("Screenshot 2026-11-26 18-12-45", "Starfall", state::FileKind::Screenshot, 0, 130),
+            ("Valorant Clip 2026-11-25 23-04-00", "Valorant", state::FileKind::Clip, 30, 1300),
+        ];
+        for (name, app, kind, seconds, minutes_old) in made {
+            let path = state.folder.join(app).join(format!("{name}.mp4"));
+            let modified = std::time::SystemTime::now() - Duration::from_secs(minutes_old * 60);
+            let info = kaleido_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: 60.0, codec: "HEVC".into(), audio_tracks: 1, audio_track_names: Vec::new() };
+            state.details.insert(path.clone(), state::Detail { stamp: (modified, 0), info: Some(info), marks: Vec::new(), thumb: None, thumb_asked: true, seen: 0.0 });
+            state.items.push(state::Item { path, name: name.into(), app: app.into(), kind, bytes: (seconds + 1) * (3 << 20), modified });
+        }
         let state = std::cell::RefCell::new(state);
         let shot_with = |size: Vec2, pixels_per_point: f32, name: &str, menu: Option<&str>| {
             let mut step = 0;
@@ -1137,10 +1165,14 @@ mod shots {
                 step += 1;
                 if step == 1 {
                     state.preview = None;
+                    state.details.values_mut().for_each(|detail| detail.thumb = None);
                     return first_pass(ui, size);
                 }
                 if state.preview.is_none() {
                     state.preview = Some(ui.ctx().load_texture("preview", gradient(), TextureOptions::LINEAR));
+                }
+                for detail in state.details.values_mut().filter(|detail| detail.thumb.is_none()) {
+                    detail.thumb = Some(ui.ctx().load_texture("thumbnail", gradient(), TextureOptions::LINEAR));
                 }
                 if let Some(menu) = menu.filter(|_| step == 2) {
                     ui.ctx().data_mut(|data| data.insert_temp(chrome::id(menu).with("menu"), true));
@@ -1156,6 +1188,7 @@ mod shots {
         let page = |page: Page| state.borrow_mut().page = page;
         let design = layout::DESIGN;
         shot(design, "home.png");
+        shot_at(design, 0.6, "home-zoom-small.png");
         page(Page::Studio);
         shot(design, "studio.png");
         shot_at(design, 0.6, "studio-zoom-small.png");

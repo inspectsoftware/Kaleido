@@ -166,9 +166,34 @@ cluster along the top, the page's body under it in three columns (`layout::Body`
 points, the rest, 300, 20 apart, 24 from the window's edges), the control bar docked
 under the centre column, and the corner stats under the side columns (`chrome.rs`).
 Each page's body is one function in its own module, `show(ui, body, state)`:
-`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`. Home and
-Live are placeholders, and Studio, Library and Settings are still the old wall,
-library and settings list in the new frame, until each is built to variant F.
+`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`. Live is a
+placeholder, and Studio, Library and Settings are still the old wall, library and
+settings list in the new frame, until each is built to variant F.
+
+Home (`home.rs`) is built to F, less the Screenshot, Bookmark and Pause buttons under
+its title, which repeat the control bar. On the left, "Home" and one sentence of what is
+happening now (what replay keeps, what is recorded, where it is live and on which
+scene), then "Running now": instant replay (its toggle, `replay.on`), recording and
+live (their red times; live names its places from `State::stream_to` and the rate it
+sends), the profile (what picked it, from the per-game rules; Change opens the same
+menu as the top cluster's) and the privacy shield (its toggle, `privacy.on`), then the
+performance strip, from the same numbers as the corner stats. Under it, "Storage and
+settings": the folder, the library's files and size, free space, the clean-up limit
+and the hotkeys (each opening its Settings page), starting with Windows
+(`app.startup`), and the version with Check (`Action::CheckUpdate`, a manual updater
+check) or Update when a newer one is known. In the centre, the blueprint: Kaleido's
+pipeline as an exploded isometric line drawing painted with the egui painter straight
+on the canvas, F's SVG geometry in a 720 by 782 sheet fitted to the centre column. Its
+five plates, bottom to top, are the files and stream (a pane per place it streams to),
+the encoder chip, the replay buffer (its bars filled as far as replay is kept), the
+scene (its real layers where they sit, a hidden one dashed) and the display (with the
+capture's width and height on dimension lines). A label on the left of each says what
+it is doing now. Lines are in points, never under a pixel, so the drawing is crisp at
+every zoom. A plate, or the lettered callouts A Studio, B Live, C Library and D
+Settings, lights up under the pointer and opens its page. On the right, "New in"
+the version's major and minor, `home::NEW`, each opening its page, and "Recent
+captures": the four newest files with their thumbnails, kind, length, size and age;
+a click opens one in the library, "All" the library.
 The overlay's Gallery and Settings, the tray menu's Library and starting Kaleido
 again open their page through `Shared::show_view` (`Page::of_view`).
 
@@ -347,7 +372,7 @@ are lines in the settings file.
   state, off screen and at the zoom the window would have at that size, to
   `target/shots/`: a picture of each page (`home.png`, `studio.png`, `live.png`,
   `library.png`, `settings.png`), the control bar popped out (`popped.png`,
-  `home-popped.png`), the screenshot and profile menus open (`bar-menu.png`,
+  `home-popped.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and profile menus open (`bar-menu.png`,
   `top-menu.png`), Studio's other modes and sizes (`wall-*.png`), and the overlay, painted
   on the CPU, to `overlay.png`, which must match egui's own render of it, and the
   switcher, painted on the CPU, to

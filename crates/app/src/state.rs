@@ -110,6 +110,8 @@ pub enum Action {
     DeleteProfile(String),
     /// Download and install a newer Kaleido release, then restart cleanly.
     InstallUpdate(UpdateInfo),
+    /// Look for a newer Kaleido now, and say what was found.
+    CheckUpdate,
     /// Switch active multi-layer scene with GPU transition.
     SwitchScene(usize),
     /// Pick an image file to append as a layer to scene `usize`.
