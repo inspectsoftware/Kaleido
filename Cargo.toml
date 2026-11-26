@@ -5,7 +5,7 @@ members = ["crates/app", "crates/engine"]
 [workspace.package]
 # The installer and the updater take the version from this line. tools/release.ps1
 # sets it when a release is cut: see CONTRIBUTING.md.
-version = "0.32.0"
+version = "0.32.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
