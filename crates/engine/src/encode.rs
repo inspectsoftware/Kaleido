@@ -401,6 +401,22 @@ impl Encoder {
         }
     }
 
+    /// Dynamically updates target video bitrate on the fly via `ICodecAPI` (best effort),
+    /// used by adaptive stream bitrate control during congestion or recovery.
+    pub fn set_bitrate(&mut self, bitrate: u32) -> bool {
+        let clamped = bitrate.clamp(500_000, 100_000_000);
+        if let Ok(options) = self.core.transform.cast::<ICodecAPI>() {
+            let _guard = self.core.transform_lock.lock().unwrap();
+            unsafe {
+                if options.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &number(clamped)).is_ok() {
+                    self.bitrate = clamped;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Collects the packets finished since the last call. Never waits.
     pub fn poll(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
         packets.extend(self.packets.try_iter());

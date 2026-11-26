@@ -575,27 +575,30 @@ impl State {
         programs(self.words.get(list).map_or("", String::as_str))
     }
 
-    /// Where and how a live stream goes out: service address (or custom URL),
-    /// independent resolution/fps/CBR bitrate, broadcast delay and VOD-safe muted apps.
-    /// `None` while there is no stream key.
+    /// Where and how a live stream goes out: service address (or custom RTMP/RTMPS/SRT URL),
+    /// extra multistream destinations, adaptive bitrate, independent resolution/fps/CBR bitrate,
+    /// broadcast delay and VOD-safe muted apps. `None` while there is no stream key (except SRT).
     pub fn stream_to(&self) -> Option<StreamTo> {
         let typed = |key: &str| self.words.get(key).map_or("", |text| text.trim()).to_owned();
-        let key = typed("stream.key");
-        if key.is_empty() {
-            return None;
-        }
         let url = match self.get("stream.to") {
             0 => "rtmp://live.twitch.tv/app".to_owned(),
             1 => "rtmps://a.rtmps.youtube.com/live2".to_owned(),
             2 => "rtmps://fa723fc1b171.global-contribute.live-video.net/app".to_owned(),
             _ => typed("stream.url"),
         };
+        let key = typed("stream.key");
+        let is_srt = url.starts_with("srt://");
+        if url.is_empty() || (!is_srt && key.is_empty()) {
+            return None;
+        }
+        let extra_destinations = parse_extra_destinations(&typed("stream.extra"));
+        let adaptive_bitrate = self.get("stream.adapt") == 1;
         let height = [None, Some(1080), Some(720)][self.get("stream.size")];
         let fps = [30, 60][self.get("stream.rate")];
         let bitrate = [4, 6, 8, 12, 20][self.get("stream.bitrate")] * 1_000_000;
         let delay = Duration::from_secs([0, 5, 15, 30, 60][self.get("stream.delay")]);
         let mute_apps = self.programs("apps.stream.mute");
-        Some(StreamTo { url, key, height, fps, bitrate, delay, mute_apps })
+        Some(StreamTo { url, key, extra_destinations, adaptive_bitrate, height, fps, bitrate, delay, mute_apps })
     }
 
     /// The hotkeys in the order of what they set off (clip, record, screenshot,
@@ -1263,7 +1266,7 @@ impl State {
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
         for (k, v) in &self.words {
-            if !matches!(*k, "profiles.rules" | "stream.key" | "api.token") {
+            if !matches!(*k, "profiles.rules" | "stream.key" | "stream.extra" | "api.token") {
                 lines.push(format!("{k}={v}"));
             }
         }
@@ -1285,6 +1288,7 @@ impl State {
         let keep_pairs = self.pairs.clone();
         let keep_rules = self.words.get("profiles.rules").cloned().unwrap_or_default();
         let keep_stream_key = self.words.get("stream.key").cloned().unwrap_or_default();
+        let keep_stream_extra = self.words.get("stream.extra").cloned().unwrap_or_default();
         let keep_api_token = self.words.get("api.token").cloned().unwrap_or_default();
         self.app_gains.clear();
         self.rec_target = None;
@@ -1302,6 +1306,7 @@ impl State {
         self.pairs = keep_pairs;
         self.words.insert("profiles.rules", keep_rules);
         self.words.insert("stream.key", keep_stream_key);
+        self.words.insert("stream.extra", keep_stream_extra);
         self.words.insert("api.token", keep_api_token);
         self.active_profile = Some(clean);
         self.changed = true;
@@ -1331,6 +1336,26 @@ pub fn list_profiles(dir: &Path) -> Vec<String> {
 pub fn delete_profile(dir: &Path, name: &str) -> bool {
     let clean = clean_profile_name(name);
     !clean.is_empty() && std::fs::remove_file(dir.join(format!("{clean}.profile"))).is_ok()
+}
+
+/// Parses comma/newline-separated extra multistream destinations (`url|key` or `srt://host:port?...`).
+pub fn parse_extra_destinations(text: &str) -> Vec<(String, String)> {
+    text.split([',', '\n'])
+        .filter_map(|entry| {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                return None;
+            }
+            if let Some((url, key)) = entry.split_once('|') {
+                let (u, k) = (url.trim(), key.trim());
+                (!u.is_empty() && (!k.is_empty() || u.starts_with("srt://"))).then(|| (u.to_owned(), k.to_owned()))
+            } else if entry.starts_with("srt://") {
+                Some((entry.to_owned(), String::new()))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// Parses `"cs2=FPS, blender=4K"` into normalized `(program, profile_name)` rules.
@@ -1599,7 +1624,15 @@ mod tests {
         assert!(kick.url.starts_with("rtmps://") && kick.delay == Duration::from_secs(30));
         loaded.set("stream.to", 3);
         loaded.words.insert("stream.url", "rtmps://10.0.0.2/live".into());
-        assert_eq!(loaded.stream_to().unwrap().url, "rtmps://10.0.0.2/live");
+        loaded.words.insert("stream.extra", "rtmps://yt.example/live2|yt_key, srt://10.0.0.3:9000?latency=150".into());
+        let custom = loaded.stream_to().unwrap();
+        assert_eq!(custom.url, "rtmps://10.0.0.2/live");
+        assert!(custom.adaptive_bitrate);
+        assert_eq!(custom.extra_destinations, vec![("rtmps://yt.example/live2".into(), "yt_key".into()), ("srt://10.0.0.3:9000?latency=150".into(), String::new())]);
+        // SRT works as primary destination without a separate RTMP stream key.
+        loaded.words.insert("stream.key", String::new());
+        loaded.words.insert("stream.url", "srt://127.0.0.1:9000?streamid=live".into());
+        assert_eq!(loaded.stream_to().unwrap().url, "srt://127.0.0.1:9000?streamid=live");
         loaded.words.insert("overlay.text", " @kaleido ".into());
         assert_eq!(loaded.settings().text_overlay, Some(("@kaleido".into(), kaleido_engine::Place::TopRight)));
     }

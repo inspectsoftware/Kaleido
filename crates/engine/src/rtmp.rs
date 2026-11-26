@@ -313,21 +313,21 @@ impl Incoming {
 }
 
 /// Optional broadcast delay buffer holding packets in memory until `delay` has elapsed.
-struct DelayQueue {
+pub(crate) struct DelayQueue {
     delay: Duration,
     queue: VecDeque<(Instant, Packet)>,
 }
 
 impl DelayQueue {
-    fn new(delay: Duration) -> Self {
+    pub(crate) fn new(delay: Duration) -> Self {
         Self { delay, queue: VecDeque::new() }
     }
 
-    fn push(&mut self, at: Instant, packet: Packet) {
+    pub(crate) fn push(&mut self, at: Instant, packet: Packet) {
         self.queue.push_back((at, packet));
     }
 
-    fn pop_due(&mut self, now: Instant) -> Option<Packet> {
+    pub(crate) fn pop_due(&mut self, now: Instant) -> Option<Packet> {
         if self.queue.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= self.delay) {
             self.queue.pop_front().map(|(_, p)| p)
         } else {
@@ -335,7 +335,7 @@ impl DelayQueue {
         }
     }
 
-    fn next_wait(&self, now: Instant) -> Option<Duration> {
+    pub(crate) fn next_wait(&self, now: Instant) -> Option<Duration> {
         self.queue.front().map(|(at, _)| self.delay.saturating_sub(now.saturating_duration_since(*at)))
     }
 }
@@ -361,7 +361,98 @@ pub struct Health {
     /// The server could not be reached, time after time: the stream is over.
     pub gave_up: AtomicBool,
     /// The time of the newest packet handed over, to tell how far the thread is behind.
-    newest: AtomicI64,
+    pub(crate) newest: AtomicI64,
+}
+
+/// Unified live stream target: RTMP/RTMPS or SRT UDP Caller.
+pub enum LiveOut {
+    Rtmp(Stream),
+    Srt(crate::srt::SrtStream),
+}
+
+impl LiveOut {
+    pub fn start(url: &str, key: &str, delay: Duration, shared: Arc<Shared>) -> Result<Self, String> {
+        if url.trim().starts_with("srt://") {
+            Ok(Self::Srt(crate::srt::SrtStream::start(url, delay, shared)?))
+        } else {
+            Ok(Self::Rtmp(Stream::start(url, key, delay, shared)?))
+        }
+    }
+
+    pub fn format(&self, video: &VideoFormat, fps: u32, bitrate: u32) {
+        match self {
+            Self::Rtmp(s) => s.format(video, fps, bitrate),
+            Self::Srt(s) => s.format(video),
+        }
+    }
+
+    pub fn send(&self, packet: &Packet) {
+        match self {
+            Self::Rtmp(s) => s.send(packet),
+            Self::Srt(s) => s.send(packet),
+        }
+    }
+
+    pub fn health(&self) -> &Arc<Health> {
+        match self {
+            Self::Rtmp(s) => &s.health,
+            Self::Srt(s) => &s.health,
+        }
+    }
+
+    pub fn since(&self) -> Instant {
+        match self {
+            Self::Rtmp(s) => s.since,
+            Self::Srt(s) => s.since,
+        }
+    }
+}
+
+/// Adaptive bitrate controller: steps bitrate down 25% when frames are skipped due
+/// to congestion (down to 40% floor), and recovers +15% after 20 s of clean delivery.
+pub struct BitrateAdapter {
+    target: u32,
+    current: u32,
+    floor: u32,
+    last_skipped: u64,
+    last_change: Instant,
+    clean_since: Instant,
+}
+
+impl BitrateAdapter {
+    pub fn new(target: u32, now: Instant) -> Self {
+        let floor = ((target as f64 * 0.40) as u32).max(800_000).min(target);
+        Self { target, current: target, floor, last_skipped: 0, last_change: now, clean_since: now }
+    }
+
+    pub fn update(&mut self, skipped: u64, now: Instant) -> Option<u32> {
+        if skipped > self.last_skipped {
+            self.last_skipped = skipped;
+            self.clean_since = now;
+            if now.saturating_duration_since(self.last_change) >= Duration::from_secs(5) && self.current > self.floor {
+                let next = ((self.current as f64 * 0.75) as u32).max(self.floor);
+                if next < self.current {
+                    self.current = next;
+                    self.last_change = now;
+                    return Some(next);
+                }
+            }
+            return None;
+        }
+        if self.current < self.target
+            && now.saturating_duration_since(self.clean_since) >= Duration::from_secs(20)
+            && now.saturating_duration_since(self.last_change) >= Duration::from_secs(10)
+        {
+            let next = ((self.current as f64 * 1.15) as u32).min(self.target);
+            if next > self.current {
+                self.current = next;
+                self.last_change = now;
+                self.clean_since = now;
+                return Some(next);
+            }
+        }
+        None
+    }
 }
 
 pub struct Stream {
@@ -710,5 +801,22 @@ mod tests {
         // Past 4.6 hours the time is written in full, after the header and after every marker.
         let late = chunked(6, 9, 1, 0x0100_0000, &content[..6], 4);
         assert_eq!(late, [&[6, 0xFF, 0xFF, 0xFF, 0, 0, 6, 9, 1, 0, 0, 0][..], &[1, 0, 0, 0], &[0, 1, 2, 3], &[0xC6, 1, 0, 0, 0], &[4, 5]].concat());
+    }
+
+    #[test]
+    fn bitrate_adapter_steps_down_on_drops_and_recovers_after_clean_window() {
+        let t0 = Instant::now();
+        let mut ab = BitrateAdapter::new(6_000_000, t0);
+        // Drop before 5 s cooldown does not oscillate.
+        assert_eq!(ab.update(3, t0 + Duration::from_secs(2)), None);
+        // Drop after 5 s steps down 25% -> 4.5 Mb/s.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(6)), Some(4_500_000));
+        // Clean for 19 s: no recovery yet.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(25)), None);
+        // Clean for 20 s: steps up +15% -> 5.175 Mb/s.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(26)), Some(5_175_000));
+        // Clean another 20 s: steps up +15% -> 5.95125 Mb/s, then clamps at 6.0 Mb/s.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(47)), Some(5_951_250));
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(68)), Some(6_000_000));
     }
 }

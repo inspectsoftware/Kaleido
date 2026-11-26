@@ -245,14 +245,16 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Stream", &[
         ("", &[
-            item("stream.to", "Stream to", "Pick Twitch, YouTube, Kick (encrypted RTMPS) or a custom RTMP/RTMPS server. Uses an independent H.264 CBR stream encoder whenever local recording uses another codec, HDR or bitrate", Ctl::Seg(&["Twitch", "YouTube", "Kick", "Custom"]), 0),
-            item("stream.url", "Server", "For Custom only: rtmp:// or rtmps://server/app", Ctl::Text("rtmps://server/app"), 0),
-            item("stream.key", "Stream key", "From the service's dashboard. Whoever has it can stream as you. Kept in Kaleido's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
+            item("stream.to", "Stream to", "Pick Twitch, YouTube, Kick (encrypted RTMPS) or a custom RTMP/RTMPS/SRT server. Uses an independent H.264 CBR stream encoder whenever local recording uses another codec, HDR or bitrate", Ctl::Seg(&["Twitch", "YouTube", "Kick", "Custom"]), 0),
+            item("stream.url", "Server", "For Custom only: rtmp://, rtmps://server/app, or srt://host:port?streamid=...", Ctl::Text("rtmps://server/app or srt://host:9000"), 0),
+            item("stream.key", "Stream key", "From the service's dashboard (not needed for SRT). Kept in Kaleido's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
+            item("stream.extra", "Extra destinations (multistream)", "Optional additional RTMP, RTMPS or SRT targets separated by commas: rtmps://server/app|key or srt://host:9000?streamid=... (reuses the same encode)", Ctl::Text("rtmps://a.rtmps.youtube.com/live2|key, srt://host:9000"), 0),
         ]),
         ("Stream encoder", &[
             item("stream.size", "Resolution", "Independent from local recording. Scaled on the GPU and encoded as H.264 CBR", Ctl::Drop(&["Source", "1080p", "720p"]), 1),
             item("stream.rate", "Frame rate", "", Ctl::Seg(&["30 fps", "60 fps"]), 1),
             item("stream.bitrate", "Bit rate", "Constant bit rate (CBR) sent to the service (Twitch recommends 6 Mb/s)", Ctl::Drop(&["4 Mb/s", "6 Mb/s", "8 Mb/s", "12 Mb/s", "20 Mb/s"]), 1),
+            item("stream.adapt", "Adaptive bitrate", "Automatically lowers stream bitrate when the network drops frames and gradually recovers when stable", Ctl::Toggle, 1),
             item("stream.delay", "Stream delay", "Holds packets in memory before transmitting to prevent stream sniping", Ctl::Seg(&["Off", "5 s", "15 s", "30 s", "60 s"]), 0),
             item("apps.stream.mute", "Muted on stream (VOD safe)", "Programs excluded from the live stream audio mix while still recorded locally (e.g. Spotify for Twitch VODs)", Ctl::Words("spotify"), 0),
         ]),

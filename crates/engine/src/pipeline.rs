@@ -13,7 +13,7 @@ use crate::{
     fmp4::{Fmp4, VideoFormat},
     mux::Mux,
     replay::{self, Packet, ReplayBuffer, SECOND, Track},
-    rtmp::Stream,
+    rtmp::{BitrateAdapter, LiveOut},
     sound::{self, Deck},
     stage::{Stage, StageFeed, StageMode, StageWindow},
 };
@@ -553,7 +553,7 @@ pub(crate) fn run(inbox: Receiver<Message>, shared: Arc<Shared>, mut settings: S
             // The display changed size, the GPU reset, or the encoder gave up.
             // Dropping the pipeline completes the recording; say why, start again,
             // and go on recording in a new file.
-            resume_stream = running.stream.as_ref().map(|(_, _, to)| to.clone());
+            resume_stream = running.stream.as_ref().map(|(_, to, _)| to.clone());
             if running.recording.is_some() {
                 resume = true;
                 shared.fail("Capture had to start again, so the recording goes on in a new file");
@@ -840,9 +840,9 @@ struct Pipeline {
     warming: bool,
     replay: Option<ReplayBuffer>,
     recording: Option<Recording>,
-    /// The live stream, whether it has been told the video's format yet, and
-    /// where it goes (to go there again if capture has to start afresh).
-    stream: Option<(Stream, bool, StreamTo)>,
+    /// Live stream targets (`(output, format_sent)`), their config (for restart),
+    /// and optional adaptive bitrate controller.
+    stream: Option<(Vec<(LiveOut, bool)>, StreamTo, Option<BitrateAdapter>)>,
     /// Independent H.264 CBR + AAC stream encoder when local settings differ from the stream's.
     stream_out: Option<StreamOut>,
     /// What the stream had sent when the snapshot's numbers were last worked out.
@@ -1238,10 +1238,13 @@ impl Pipeline {
             self.preview_reader.request(&self.capture.context, &self.preview.0);
         }
 
-        // A stream that could not reach its server, time after time, is over.
-        if self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.gave_up.load(Relaxed)) {
-            self.stream = None;
-            self.stream_out = None;
+        // Drop any multistream target that gave up; end the stream once none remain.
+        if let Some((targets, ..)) = &mut self.stream {
+            targets.retain(|(out, _)| !out.health().gave_up.load(Relaxed));
+            if targets.is_empty() {
+                self.stream = None;
+                self.stream_out = None;
+            }
         }
         // Recording's own encoder and sound, while recording wants them.
         self.encode_record(settings, shared, writers)?;
@@ -1354,15 +1357,17 @@ impl Pipeline {
                         let ok = next.pass(&packet, || formats(&self.encoder, &self.fixed));
                         self.recording = ok.then_some(next);
                         if self.stream_out.is_none() {
-                            if let (Some((stream, told, _)), Some((encoder, _))) = (&mut self.stream, &self.encoder) {
-                                if !*told {
-                                    if let Some(video) = encoder.format() {
-                                        stream.format(&video, self.enc_fps, self.bitrate);
-                                        *told = true;
+                            if let (Some((targets, ..)), Some((encoder, _))) = (&mut self.stream, &self.encoder) {
+                                for (out, told) in targets.iter_mut() {
+                                    if !*told {
+                                        if let Some(video) = encoder.format() {
+                                            out.format(&video, self.enc_fps, self.bitrate);
+                                            *told = true;
+                                        }
                                     }
-                                }
-                                if *told {
-                                    stream.send(&packet);
+                                    if *told {
+                                        out.send(&packet);
+                                    }
                                 }
                             }
                         }
@@ -1382,16 +1387,18 @@ impl Pipeline {
                 }
             }
             if self.stream_out.is_none() {
-                if let (Some((stream, told, _)), Some((encoder, _))) = (&mut self.stream, &self.encoder) {
-                    // The stream needs to know the video before it can take a packet.
-                    if !*told {
-                        if let Some(video) = encoder.format() {
-                            stream.format(&video, self.enc_fps, self.bitrate);
-                            *told = true;
+                if let (Some((targets, ..)), Some((encoder, _))) = (&mut self.stream, &self.encoder) {
+                    // Each stream target needs to know the video format before taking packets.
+                    for (out, told) in targets.iter_mut() {
+                        if !*told {
+                            if let Some(video) = encoder.format() {
+                                out.format(&video, self.enc_fps, self.bitrate);
+                                *told = true;
+                            }
                         }
-                    }
-                    if *told {
-                        stream.send(&packet);
+                        if *told {
+                            out.send(&packet);
+                        }
                     }
                 }
             }
@@ -1544,7 +1551,7 @@ impl Pipeline {
 
     /// Independent H.264 CBR + AAC stream encoder when local settings differ from the stream's.
     fn encode_stream(&mut self, settings: &Settings) -> Result<()> {
-        let (Some(out), Some((stream, told, _))) = (&mut self.stream_out, &mut self.stream) else { return Ok(()) };
+        let (Some(out), Some((targets, ..))) = (&mut self.stream_out, &mut self.stream) else { return Ok(()) };
         let frame = frame_at(self.tick, out.fps, self.fps);
         let slots = cfr_frames(out.frame, frame, settings.cfr, out.fps as u64);
         if !slots.is_empty() {
@@ -1565,14 +1572,16 @@ impl Pipeline {
                 out.encoder.force_keyframe();
                 continue;
             }
-            if !*told {
-                if let Some(video) = out.encoder.format() {
-                    stream.format(&video, out.fps, out.bitrate);
-                    *told = true;
+            for (target, told) in targets.iter_mut() {
+                if !*told {
+                    if let Some(video) = out.encoder.format() {
+                        target.format(&video, out.fps, out.bitrate);
+                        *told = true;
+                    }
                 }
-            }
-            if *told {
-                stream.send(&packet);
+                if *told {
+                    target.send(&packet);
+                }
             }
         }
         Ok(())
@@ -1669,9 +1678,23 @@ impl Pipeline {
             self.shown.fps_history.push(self.shown.encoded_fps);
             let extra = self.shown.fps_history.len().saturating_sub(120);
             self.shown.fps_history.drain(..extra);
-            let sent = self.stream.as_ref().map_or(0, |(stream, ..)| stream.health.bytes.load(Relaxed));
+            let sent: u64 = self.stream.as_ref().map_or(0, |(targets, ..)| targets.iter().map(|(s, _)| s.health().bytes.load(Relaxed)).sum());
             self.shown.stream_megabits = sent.saturating_sub(self.stream_sent) as f32 * 8.0 / 1e6 / elapsed.as_secs_f32();
             self.stream_sent = sent;
+            // Adaptive bitrate adjustment when congestion skips frames or after clean recovery.
+            let next_bitrate = self.stream.as_mut().and_then(|(targets, _, adapter)| {
+                let skipped: u64 = targets.iter().map(|(s, _)| s.health().skipped.load(Relaxed)).sum();
+                adapter.as_mut()?.update(skipped, Instant::now())
+            });
+            if let Some(new_bps) = next_bitrate {
+                if let Some(out) = &mut self.stream_out {
+                    if out.encoder.set_bitrate(new_bps) {
+                        out.bitrate = new_bps;
+                    }
+                } else if let Some((enc, _)) = &mut self.encoder {
+                    let _ = enc.set_bitrate(new_bps);
+                }
+            }
             self.window_start = Instant::now();
             if let (Some((_, audio)), Some(sound)) = (&self.encoder, shared.sound.lock().unwrap().as_mut()) {
                 sound.names = audio.names();
@@ -1705,9 +1728,9 @@ impl Pipeline {
         }
         self.shown.recording = self.recording.as_ref().filter(|r| r.is_active()).map(Recording::length);
         self.shown.paused = flags.1;
-        self.shown.streaming = self.stream.as_ref().map(|(stream, ..)| stream.since.elapsed());
-        self.shown.stream_live = self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.live.load(Relaxed));
-        self.shown.stream_skipped = self.stream.as_ref().map_or(0, |(stream, ..)| stream.health.skipped.load(Relaxed));
+        self.shown.streaming = self.stream.as_ref().and_then(|(targets, ..)| targets.first().map(|(s, _)| s.since().elapsed()));
+        self.shown.stream_live = self.stream.as_ref().is_some_and(|(targets, ..)| targets.iter().any(|(s, _)| s.health().live.load(Relaxed)));
+        self.shown.stream_skipped = self.stream.as_ref().map_or(0, |(targets, ..)| targets.iter().map(|(s, _)| s.health().skipped.load(Relaxed)).sum());
         self.shown.replay = self.replay.as_ref().map(|r| (r.kept(), r.bytes()));
         self.shown.replay_on_disk = self.replay.as_ref().is_some_and(|r| r.is_on_disk());
         (self.shown.frozen, self.shown.recovered, self.shown.bordered) = (self.capture.lost(), self.capture.recovered, self.capture.bordered());
@@ -1796,18 +1819,25 @@ impl Pipeline {
                         Err(e) => return shared.fail(format!("Could not start dedicated stream encoder: {}", e.message())),
                     }
                 };
-                match Stream::start(&to.url, &to.key, to.delay, shared.clone()) {
-                    Ok(stream) => {
-                        if dedicated.is_none() {
-                            if let Some((encoder, _)) = &self.encoder {
-                                encoder.force_keyframe();
-                            }
-                        }
-                        self.stream_out = dedicated;
-                        (self.stream, self.stream_sent) = (Some((stream, false, to)), 0);
-                    }
-                    Err(why) => shared.fail(why),
+                let mut targets = Vec::new();
+                match LiveOut::start(&to.url, &to.key, to.delay, shared.clone()) {
+                    Ok(primary) => targets.push((primary, false)),
+                    Err(why) => return shared.fail(why),
                 }
+                for (extra_url, extra_key) in &to.extra_destinations {
+                    match LiveOut::start(extra_url, extra_key, to.delay, shared.clone()) {
+                        Ok(extra) => targets.push((extra, false)),
+                        Err(why) => shared.fail(format!("Extra destination skipped ({extra_url}): {why}")),
+                    }
+                }
+                if dedicated.is_none() {
+                    if let Some((encoder, _)) = &self.encoder {
+                        encoder.force_keyframe();
+                    }
+                }
+                let adapter = to.adaptive_bitrate.then(|| BitrateAdapter::new(to.bitrate, Instant::now()));
+                self.stream_out = dedicated;
+                (self.stream, self.stream_sent) = (Some((targets, to, adapter)), 0);
             }
             Command::Stream(None) => {
                 self.stream = None;

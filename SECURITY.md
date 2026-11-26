@@ -27,8 +27,8 @@ updater.
   library are parsed by Kaleido or by Windows' decoders on its behalf.
 - **Capture exclusion.** Kaleido's own mark, overlay and switcher are kept out of
   capture. A way round that matters.
-- **Stream keys and local API.** Stream keys and optional local automation API tokens
+- **Stream keys and local API.** Stream keys, extra multistream destinations, and optional local automation API tokens
   are stored in `%APPDATA%\Kaleido\settings.txt` (excluded from exported profiles).
   `rtmps://` streams (YouTube, Kick, custom) use Windows Schannel TLS with system root
-  certificate validation; `rtmp://` is unencrypted. The optional WebSocket/HTTP control
+  certificate validation; `rtmp://` and unencrypted `srt://` streams are not TLS-encrypted. The optional WebSocket/HTTP control
   API binds strictly to `127.0.0.1` (loopback only) and supports an optional bearer/query token.

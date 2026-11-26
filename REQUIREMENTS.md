@@ -278,8 +278,8 @@ and shares the main encoder when settings match.
 - [x] YouTube Live integration: built-in RTMPS ingest address and stream key
 - [x] Kick integration: built-in encrypted RTMPS ingest address via Windows Schannel TLS
 - [x] Custom RTMP/RTMPS: any `rtmp://` or `rtmps://` server with custom port support
-- [ ] SRT support
-- [ ] Multiple simultaneous streaming destinations
+- [x] SRT support: pure-Rust SRT v1.4/1.5 UDP Caller (`srt://host:port[?streamid=...&latency=120]`) with HSv5 handshake, 188-byte MPEG-TS muxer (PAT/PMT/PCR/H.264/AAC-ADTS), NAK retransmission buffer, ACK/ACKACK/keepalive, and automatic reconnect
+- [x] Multiple simultaneous streaming destinations: multistream to primary plus comma-separated extra RTMP/RTMPS/SRT destinations (`stream.extra`) sharing one GPU encode with zero extra encoding overhead
 - [ ] Scene management
 - [ ] Scene transitions
 - [ ] Source management
@@ -307,7 +307,7 @@ and shares the main encoder when settings match.
 - [x] Stream recording while broadcasting: shares one encoder when settings match, or runs
       an independent H.264 CBR stream encoder beside local HEVC/AV1/HDR10/4K recordings
 - [x] Stream delay: configurable broadcast delay (Off, 5 s, 15 s, 30 s, 60 s)
-- [ ] Stream bitrate adaptation
+- [x] Stream bitrate adaptation: optional adaptive bitrate controller (`stream.adapt`) that steps encoder bitrate down 25% (to a 40% floor) via `ICodecAPI` on network frame skips and smoothly recovers +15% after 20 s of clean delivery
 - [x] Stream profiles: independent stream resolution (Source / 1080p / 720p), frame rate
       (30 / 60 fps), and CBR bit rate (4–20 Mb/s), saved inside named Kaleido profiles
 - [~] Virtual camera: dynamically probes Windows 11 `mfsensorgroup.dll` (`MFCreateVirtualCamera`)

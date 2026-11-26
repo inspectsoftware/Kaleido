@@ -47,10 +47,12 @@ mod rtmp;
 mod scaler;
 mod shrink;
 mod sound;
+mod srt;
 mod stage;
 mod stage_sound;
 mod telemetry;
 mod tls;
+mod ts;
 mod vcam;
 mod voice;
 mod vst3;
@@ -523,10 +525,14 @@ pub enum Command {
 /// Where and how a live stream goes out.
 #[derive(Clone, PartialEq)]
 pub struct StreamTo {
-    /// The service's address for taking in streams: `rtmp://...` or `rtmps://...`.
+    /// Primary service address: `rtmp://...`, `rtmps://...`, or `srt://host:port[?streamid=...]`.
     pub url: String,
-    /// The key the service gave the user. It is a secret.
+    /// The key the service gave the user (empty for SRT). It is a secret.
     pub key: String,
+    /// Optional additional simultaneous destinations `(url, key)` for multistreaming.
+    pub extra_destinations: Vec<(String, String)>,
+    /// Automatically step bitrate down on network frame drops and recover when stable.
+    pub adaptive_bitrate: bool,
     /// Stream output height (`None` keeps the source size).
     pub height: Option<u32>,
     /// Stream frame rate (30 or 60 fps).
