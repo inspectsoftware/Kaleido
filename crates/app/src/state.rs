@@ -298,6 +298,8 @@ pub struct State {
     pub pinned: bool,
     /// Where that window's top left corner was last, in screen pixels.
     pub popped_at: Option<[i32; 2]>,
+    /// That window's size, in points, once it is resized.
+    pub popped_size: Option<[f32; 2]>,
     /// What the output window was last told to show, by the switcher, a hotkey or the overlay.
     pub on_show: Option<String>,
     /// The average colour of the preview, for the glow behind it.
@@ -412,6 +414,7 @@ impl State {
             popped: false,
             pinned: true,
             popped_at: None,
+            popped_size: None,
             on_show: None,
             preview_tint: None,
             load: (None, None),
@@ -1184,6 +1187,9 @@ impl State {
         if let Some([x, y]) = self.popped_at {
             lines.push(format!("controls.at={x},{y}"));
         }
+        if let Some([w, h]) = self.popped_size {
+            lines.push(format!("controls.size={w:.0},{h:.0}"));
+        }
         // After the numbers, so that these are the lines that count for their keys.
         lines.extend(self.words.iter().chain(&self.keys).map(|(key, text)| format!("{key}={text}")));
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
@@ -1269,6 +1275,13 @@ impl State {
                     if let Some((x, y)) = value.split_once(',') {
                         if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
                             self.popped_at = Some([x, y]);
+                        }
+                    }
+                }
+                "controls.size" => {
+                    if let Some((w, h)) = value.split_once(',') {
+                        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                            self.popped_size = Some([w, h]);
                         }
                     }
                 }
@@ -1745,12 +1758,12 @@ mod tests {
     fn the_popped_controls_come_back_where_they_were() {
         let file = std::env::temp_dir().join(format!("kaleido-popped-test-{}.txt", std::process::id()));
         let mut state = State::new(PathBuf::from("C:\\Clips"));
-        (state.popped, state.pinned, state.popped_at) = (true, false, Some([-1910, 640]));
+        (state.popped, state.pinned, state.popped_at, state.popped_size) = (true, false, Some([-1910, 640]), Some([1100.0, 48.0]));
         state.save(&file);
         let mut loaded = State::new(PathBuf::from("C:\\Clips"));
         loaded.load(&file);
         let _ = std::fs::remove_file(&file);
-        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at), (true, false, Some([-1910, 640])));
+        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at, loaded.popped_size), (true, false, Some([-1910, 640]), Some([1100.0, 48.0])));
     }
 
     #[test]

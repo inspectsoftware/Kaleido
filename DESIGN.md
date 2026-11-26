@@ -214,22 +214,46 @@ display, the window in front or a region (or text off the screen), a bookmark, g
 live (or the Stream page when no key is set), the scene on air, and the overlay. Its
 keys are the hotkey settings'. Pop out sets `State::popped`: the bar's place shows a
 chip that docks it again, and the controls move into a window of their own, so they
-can be used while a game is in front. `chrome::window` draws it (416 by 174 points):
-a title strip with the mark, "Kaleido controls", the pin (`State::pinned`, always on
-top, on by default) and Dock, then the bar's controls in three rows, from the same
-code as the docked bar (`chrome::controls` lays them out by `Rows`). The strip moves
-the window (`ViewportCommand::StartDrag`); Dock or closing it docks the bar. A menu
-that does not fit opens over the controls and the window grows to show it whole.
+can be used while a game is in front. `chrome::window` draws it from the same code
+as the docked bar (`chrome::Bar` says the controls, `chrome::controls` carries out their
+clicks), laid out by the window's shape (`chrome::lie`). As tall as the stacked controls
+(174 points; 416 wide at first): a title strip with the mark, "Kaleido controls", the pin
+(`State::pinned`, always on top, on by default) and Dock, then the controls in three
+rows. Shorter: one straight line like the taskbar, with no title strip: the mark, Save
+clip, instant replay's strip, recording, pause, the screenshot and the bookmark, a rule,
+going live and the scene, a rule, the overlay, and the pin and Dock at the right end.
+Where the line is too narrow, instant replay's strip narrows and then goes before
+anything else does; then the controls say less, one step at a time (`chrome::Leave`):
+the keys, then the words of Dock, the overlay, the bookmark, the scene, the screenshot,
+going live, recording and Save clip, down to their icons, each with its tooltip. The
+widths that decide it are the controls' own, measured as they are drawn, so nothing is
+ever clipped or overlaps. A press on any part of the window no control takes (the mark,
+the title strip, the room between controls) moves it; one on its sides (5 points) or
+corners (12) resizes it, down to the least size of either layout with everything said
+as icons (`Popped::least`). Dock or closing it docks the bar. A menu that does not fit
+grows the window, below the controls or, with no room on the display under it, above
+them (it moves up as far, so the controls stay where they are), and shrinks it back
+when it closes.
 `main::pop_out` shows it as an egui immediate viewport, borderless, at the main
 window's zoom. It is made hidden, found by its title among this thread's windows
 (`win::own_window`), kept out of capture (`WDA_EXCLUDEFROMCAPTURE`, like the overlay
 and the switcher), never brought to the front by a click (`WS_EX_NOACTIVATE`, set
 again after each change winit makes to the window, which writes its style anew), so
-the game stays in front and a window shot still takes it, put where it was (`State::popped_at`, screen pixels; `win::place`
+the game stays in front and a window shot still takes it, put where it was (`State::popped_at`,
+screen pixels) at the size it was given (`State::popped_size`, points; `win::place`
 moves it wholly onto the display most of it is on, or with nowhere stored or no such
 display to the bottom right corner of the main window's display; again whenever its
-size changes), and then shown. It is made once the main window's zoom has settled.
-Where it is moved, whether it is popped and pinned are saved with the settings
+size in pixels changes), and then shown. It is made once the main window's zoom has
+settled. Never active, it never has the focus Windows' own moving and sizing need (and
+egui sends `StartDrag` only to a focused window, so it was dropped), so `pop_out` moves
+and sizes it itself: when a press takes hold it notes where the pointer is on the screen
+(`win::cursor`) and the window's edges, and while the button is held it sets the edges
+that follow the pointer from how far the pointer has moved (`win::dragged`, which keeps
+it at least one of the least sizes, whichever is nearer), never from the pointer in the
+window, which moves with it. When the button is let go it is put wholly on a display,
+no larger than it, and where it is and its size are kept. The egui builder goes on
+saying the size it was made at, so egui never sizes it back.
+Where it is moved, its size, whether it is popped and pinned are saved with the settings
 (`controls.*`), so it pops out again after a restart. Being an immediate viewport, it
 is drawn inside the main window's pass, after the page and before the actions are
 carried out, so its clicks become actions like the bar's in the same `frame`. eframe
@@ -278,7 +302,10 @@ happens after a save; its … menu changes its picture a click at a time), recor
 and chips, each a menu of its setting; its … menu the countdown and starting by
 itself) and screenshots (PNG or JPEG, the three kinds with their keys, and the last
 one, which opens in the library, with Copy text, which reads its text). Instant
-replay's ticks, there and in the control bar (docked or popped out), take a click or
+replay's ticks, there and in the control bar (docked or popped out), are one row of
+equal segments laid out by the row's width alone (`chrome::ticks`): as replay fills,
+only their colour changes, the segment it ends in lit part way, and the words beside
+them keep room for the most they say, so nothing moves as the seconds pass. They take a click or
 a drag (`chrome::replay_ticks`): the moment under the pointer, of what is kept, is
 decoded (`Action::PreviewReplay`, at most four times a second while dragging) and
 shown in place of the program, as Peek shows the moment halfway back (at most 15
@@ -507,7 +534,10 @@ favourites and tags are lines in the settings file.
   `target/shots/`: a picture of each page (`home.png`, `studio.png`, `live.png`,
   `library.png`, `settings.png`), the control bar popped out (`popped.png`,
   `home-popped.png`) and the window it pops out into, drawn on its own
-  (`popped-window.png`; with the screenshot menu open, `popped-window-menu.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and
+  (`popped-window.png`; with the screenshot menu open, `popped-window-menu.png`), in one
+  line as wide as a taskbar (`popped-line.png`; with the scene menu open above it,
+  `popped-line-menu.png`), narrower (`popped-line-narrow.png`, `popped-line-least.png`)
+  and with instant replay half full and full (`replay-half.png`, `replay-full.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and
   profile menus open (`bar-menu.png`, `top-menu.png`), Studio with other steps of its mic
   chain open, at other sizes and with more scenes than its tray shows (`studio-*.png`),
   Settings with more profiles than its tray shows (`settings-many.png`), and the overlay, painted

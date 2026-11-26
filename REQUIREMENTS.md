@@ -111,7 +111,11 @@ wait until the engine is competitive.
       window or a region, bookmarks, goes live, puts a scene on air and opens the overlay.
       It pops out into a small window of its own that stays on top of a game (or not,
       unpinned), works while the main window is minimised or in the tray, is never
-      recorded or streamed, and comes back where it was after a restart. Home shows what
+      recorded or streamed, and comes back where it was after a restart, at the size it
+      was given. It moves by any part no control takes and resizes from its edges: wide
+      and short, the controls lie in one straight line like the taskbar, leaving out
+      instant replay's strip, then their keys, then the words of the least used down to
+      their icons as it narrows; tall enough, they stack under a title strip. Home shows what
       is running with its controls, storage, what is new and the newest captures round a
       blueprint of the pipeline whose parts open the pages. Studio and Live are built to
       the redesign

@@ -104,62 +104,109 @@ fn update_texture(slot: &mut Option<TextureHandle>, ctx: &Context, name: &str, i
 #[derive(Default)]
 struct Controls {
     window: Option<windows::Win32::Foundation::HWND>,
-    /// The zoom its size was last set for.
-    zoom: f32,
-    /// How tall it must be, as it said last.
-    height: f32,
-    /// Its size on the screen when it was last put wholly on a display.
+    /// The size it was made at, in points, which its builder goes on saying so
+    /// that egui leaves its size to `pop_out`.
+    made: Vec2,
+    /// Its size on the screen, in pixels, when it was last put wholly on a display.
     size: [i32; 2],
+    /// While a press holds it: its edges and the pointer on the screen when the
+    /// press took hold, and the edges that follow the pointer.
+    held: Option<([i32; 4], [i32; 2], [bool; 4])>,
+    /// How much it has grown above and below the controls, in points, to show an open menu whole.
+    spare: [f32; 2],
 }
 
 /// The controls' own window while they are popped out: always on top while
 /// pinned, kept out of capture, never taken to the front by a click (so a window
-/// shot still takes the game), and where it was last. It is drawn in the main
-/// window's pass, so what is clicked in it is carried out with the main window's
-/// actions, whether that window is on screen, minimised or in the tray. It is
-/// made once the main window's zoom has settled, so it is made at its size.
+/// shot still takes the game), and where it was last, at the size it was last
+/// given. It is drawn in the main window's pass, so what is clicked in it is
+/// carried out with the main window's actions, whether that window is on screen,
+/// minimised or in the tray. It is made once the main window's zoom has settled,
+/// so it is made at its size.
+///
+/// Being never active, it never has the focus that Windows' own moving and
+/// resizing need (egui does not even ask for them without it), so this moves and
+/// resizes it: from where the pointer is on the screen and where the window was
+/// when the press took hold, never from the pointer in the window, which moves
+/// with it.
 fn pop_out(ctx: &Context, state: &mut State, controls: &mut Controls, icon: &Arc<IconData>) {
     if !state.popped {
         *controls = Controls::default();
         return;
     }
     let id = ViewportId::from_hash_of(chrome::CONTROLS);
-    let size = vec2(chrome::CONTROLS_SIZE.x, controls.height.max(chrome::CONTROLS_SIZE.y));
+    let size = state.popped_size.map_or(chrome::CONTROLS_SIZE, Vec2::from);
+    if controls.window.is_none() {
+        controls.made = size;
+    }
     let level = if state.pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
-    let builder = ViewportBuilder::default().with_title(chrome::CONTROLS).with_icon(icon.clone()).with_inner_size(size).with_resizable(false).with_decorations(false).with_window_level(level).with_visible(controls.window.is_some());
-    let (height, closed) = ctx.show_viewport_immediate(id, builder, |ui, _| (chrome::window(ui, state), ui.input(|i| i.viewport().close_requested())));
-    controls.height = height;
+    let builder = ViewportBuilder::default().with_title(chrome::CONTROLS).with_icon(icon.clone()).with_inner_size(controls.made).with_resizable(false).with_decorations(false).with_window_level(level).with_visible(controls.window.is_some());
+    let spare = controls.spare;
+    let (asks, pixels_per_point, closed) = ctx.show_viewport_immediate(id, builder, |ui, _| (chrome::window(ui, state, spare), ui.pixels_per_point(), ui.input(|i| i.viewport().close_requested())));
     if closed {
         (state.popped, state.changed) = (false, true);
         return;
     }
-    let zoom = ctx.zoom_factor();
-    match controls.window {
+    let window = match controls.window {
+        Some(window) => window,
         None => {
-            if let Some(window) = win::own_window(chrome::CONTROLS) {
-                win::keep_out_of_capture(window);
-                win::never_activate(window);
-                state.popped_at = Some(win::place(window, state.popped_at, win::own_window(TITLE)));
-                *controls = Controls { window: Some(window), zoom, height, size: [0, 0] };
-                ctx.request_repaint();
+            let Some(window) = win::own_window(chrome::CONTROLS) else { return };
+            win::keep_out_of_capture(window);
+            *controls = Controls { window: Some(window), made: size, ..Controls::default() };
+            ctx.request_repaint();
+            window
+        }
+    };
+    win::never_activate(window);
+    let px = |points: f32| (points * pixels_per_point).round() as i32;
+    let home = win::own_window(TITLE);
+
+    match (controls.held, asks.held) {
+        (Some((from, pressed, follow)), Some(_)) => {
+            let at = win::cursor().unwrap_or(pressed);
+            let least = asks.least.map(|least| [px(least.x), px(least.y)]);
+            win::set_edges(window, win::dragged(from, follow, [at[0] - pressed[0], at[1] - pressed[1]], &least));
+            ctx.request_repaint();
+            return;
+        }
+        (Some(_), None) => {
+            controls.held = None;
+            if let Some([left, top, right, bottom]) = win::edges_of(window) {
+                let display = win::display_of(window);
+                let size = [(right - left).min(display[2] - display[0]), (bottom - top).min(display[3] - display[1])];
+                state.popped_size = Some(size.map(|side| side as f32 / pixels_per_point));
+                state.popped_at = Some(win::place(window, Some([left, top]), size, home));
+                (controls.size, state.changed) = (size, true);
             }
         }
-        Some(window) => {
-            win::never_activate(window);
-            if zoom != controls.zoom {
-                controls.zoom = zoom;
-                ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(size));
-            }
-            if let Some((mut at, now)) = win::window_at(window) {
-                if now != controls.size {
-                    controls.size = now;
-                    at = win::place(window, Some(at), win::own_window(TITLE));
-                }
-                if state.popped_at != Some(at) {
-                    (state.popped_at, state.changed) = (Some(at), true);
-                }
+        (None, Some(follow)) => {
+            if let (Some(pressed), Some([x, y])) = (win::cursor(), state.popped_at) {
+                controls.held = Some(([x, y, x + controls.size[0], y + controls.size[1]], pressed, follow));
+                controls.spare = [0.0; 2];
+                return;
             }
         }
+        (None, None) => {}
+    }
+
+    let size = [px(size.x), px(size.y)];
+    if size != controls.size {
+        controls.size = size;
+        let at = win::place(window, state.popped_at, size, home);
+        if state.popped_at != Some(at) {
+            (state.popped_at, state.changed) = (Some(at), true);
+        }
+    }
+    let Some([x, y]) = state.popped_at else { return };
+    let [w, h] = size;
+    controls.spare = match asks.menu {
+        Some([below, _]) if y + h + px(below) <= win::display_of(window)[3] => [0.0, below],
+        Some([_, above]) => [above, 0.0],
+        None => [0.0; 2],
+    };
+    let wanted = [x, y - px(controls.spare[0]), x + w, y + h + px(controls.spare[1])];
+    if win::edges_of(window) != Some(wanted) {
+        win::set_edges(window, wanted);
     }
 }
 
@@ -1117,7 +1164,11 @@ mod shots {
     /// layout is drawn for: `target/shots/home.png`, `studio.png`, `live.png`,
     /// `settings.png`, other sections of Settings to `settings-*.png` (one with a
     /// hotkey waiting for its keys); Studio with the controls popped out to `popped.png`,
-    /// and Home to `home-popped.png`, and Home at a small zoom to `home-zoom-small.png`;
+    /// the window they pop out into stacked to `popped-window.png` (with the screenshot
+    /// menu open, `popped-window-menu.png`) and in one line to `popped-line.png` (with
+    /// the scene menu open above it, `popped-line-menu.png`; narrower,
+    /// `popped-line-narrow.png` and `popped-line-least.png`; with instant replay half
+    /// full and full, `replay-half.png` and `replay-full.png`), and Home to `home-popped.png`, and Home at a small zoom to `home-zoom-small.png`;
     /// the screenshot and profile menus open to `bar-menu.png` and `top-menu.png`; Studio
     /// with other steps of the mic chain open to `studio-input.png` and
     /// `studio-plugin.png`, and in smaller and wider windows to `studio-small.png` and
@@ -1253,20 +1304,25 @@ mod shots {
         page(Page::Studio);
         state.borrow_mut().popped = true;
         shot(design, "popped.png");
-        let window_shot = |name: &str, menu: Option<&str>| {
-            let height = std::cell::Cell::new(chrome::CONTROLS_SIZE.y);
+        let window_shot = |name: &str, size: Vec2, menu: Option<(&str, bool)>| {
+            let spare = std::cell::Cell::new([0.0f32; 2]);
             for last in [false, true] {
                 let mut step = 0;
-                let mut harness = egui_kittest::Harness::builder().with_size(vec2(chrome::CONTROLS_SIZE.x, height.get())).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+                let grown = size + vec2(0.0, spare.get()[0] + spare.get()[1]);
+                let mut harness = egui_kittest::Harness::builder().with_size(grown).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
                     let state = &mut *state.borrow_mut();
                     step += 1;
                     if step == 1 {
                         return kit::install(ui.ctx());
                     }
-                    if let Some(menu) = menu.filter(|_| step == 2) {
+                    if let Some((menu, _)) = menu.filter(|_| step == 2) {
                         ui.ctx().data_mut(|data| data.insert_temp(chrome::id(menu).with("menu"), true));
                     }
-                    height.set(chrome::window(ui, state));
+                    let asks = chrome::window(ui, state, spare.get());
+                    if !last {
+                        let up = menu.is_some_and(|(_, up)| up);
+                        spare.set(asks.menu.map_or([0.0; 2], |[below, above]| if up { [above, 0.0] } else { [0.0, below] }));
+                    }
                     state.actions.clear();
                 });
                 harness.run_steps(4);
@@ -1275,8 +1331,20 @@ mod shots {
                 }
             }
         };
-        window_shot("popped-window.png", None);
-        window_shot("popped-window-menu.png", Some("screenshot"));
+        window_shot("popped-window.png", chrome::CONTROLS_SIZE, None);
+        window_shot("popped-window-menu.png", chrome::CONTROLS_SIZE, Some(("screenshot", false)));
+        window_shot("popped-line.png", vec2(1100.0, 48.0), None);
+        window_shot("popped-line-menu.png", vec2(1100.0, 48.0), Some(("scene", true)));
+        window_shot("popped-line-narrow.png", vec2(720.0, 48.0), None);
+        window_shot("popped-line-least.png", vec2(560.0, 48.0), None);
+        {
+            let kept = state.borrow().snap.replay;
+            for (seconds, name) in [(60, "replay-half.png"), (120, "replay-full.png")] {
+                state.borrow_mut().snap.replay = Some((Duration::from_secs(seconds), (seconds as usize) << 22));
+                window_shot(name, vec2(1400.0, 48.0), None);
+            }
+            state.borrow_mut().snap.replay = kept;
+        }
         assert!(state.borrow().popped, "drawing the window leaves it popped out");
         page(Page::Home);
         shot(design, "home-popped.png");
