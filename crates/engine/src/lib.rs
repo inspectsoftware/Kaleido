@@ -251,6 +251,8 @@ pub struct Settings {
     pub webcam_pip: Option<WebcamPip>,
     /// Automatic voice-spike bookmarking threshold in dBFS (e.g. -18, -12, -6), or `None` when off.
     pub auto_bookmark_db: Option<f32>,
+    /// Custom file name stem template supporting `{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`. Empty uses Kaleido's default naming.
+    pub filename_template: String,
 }
 
 impl Default for Settings {
@@ -293,6 +295,7 @@ impl Default for Settings {
             app_gains: Vec::new(),
             webcam_pip: None,
             auto_bookmark_db: None,
+            filename_template: String::new(),
         }
     }
 }

@@ -324,6 +324,11 @@ over RTMP, sent from the same encoder as the recording. Checked against a local 
 - [ ] Screenshot annotations
 - [ ] OCR text extraction
 - [x] Automatic screenshot naming
+- [x] Custom filename templates: `{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`
+      tokens on the Files page (blank keeps Kaleido's default name)
+- [x] Named profiles & per-game auto-switching: save/load/delete capture and encoding
+      profiles without overwriting library favorites, tags, or hotkeys, and map
+      `program=Profile` rules to switch automatically when a game comes to the front
 - [~] GIF recording: a GIF is made from a saved clip (the trim view), not recorded
       as one
 

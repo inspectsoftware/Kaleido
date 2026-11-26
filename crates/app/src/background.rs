@@ -101,6 +101,10 @@ pub struct Shared {
     pub folder: Arc<Mutex<std::path::PathBuf>>,
     /// One-off drag-to-snip region screenshot requested from hotkey or tray menu.
     pub snip: Arc<AtomicBool>,
+    /// Per-game automatic profile switching rules `(program, profile_name)`.
+    pub profile_rules: Arc<Mutex<Vec<(String, String)>>>,
+    /// Profile name requested by automatic per-game switching for the UI thread to load.
+    pub switch_profile: Arc<Mutex<Option<String>>>,
 }
 
 /// The action number that opens the output window's switcher for the mouse:
@@ -167,6 +171,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // The keys as they are registered now; empty while none are.
         let mut registered: Vec<(String, Option<(u32, u32)>)> = Vec::new();
         let mut auto = crate::auto::Auto::default();
+        let mut last_profile: Option<String> = None;
         let mut looked = Instant::now();
         let mut mark = crate::mark::Mark::new();
         let mut overlay = crate::overlay::Overlay::new();
@@ -265,11 +270,22 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             if looked.elapsed() >= Duration::from_secs(1) {
                 looked = Instant::now();
                 let mode = shared.auto.load(Relaxed);
+                let rules = shared.profile_rules.lock().unwrap().clone();
+                let need_front = mode != 0 || auto.active() || !rules.is_empty();
+                let front = need_front.then(kaleido_engine::foreground).flatten();
                 if mode != 0 || auto.active() {
                     let listed = shared.auto_list.lock().unwrap().clone();
-                    let front = kaleido_engine::foreground();
                     if let Some(on) = auto.step(mode, &listed, front.as_ref(), engine.snapshot().recording.is_some(), kaleido_engine::running) {
                         engine.send(Command::Record(on));
+                    }
+                }
+                if let Some(front) = &front {
+                    if let Some(prof) = crate::state::match_profile_rule(&rules, &front.program) {
+                        if last_profile.as_deref() != Some(prof) {
+                            last_profile = Some(prof.to_owned());
+                            *shared.switch_profile.lock().unwrap() = Some(prof.to_owned());
+                            wake();
+                        }
                     }
                 }
             }

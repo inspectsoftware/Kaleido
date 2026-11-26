@@ -235,9 +235,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("out.folder", "Save to", "Recordings, clips and screenshots", Ctl::Folder, 0),
             item("out.games", "A folder for each game or program", "Files are named after the program in front when they start", Ctl::Toggle, 1),
+            item("out.template", "File name template", "Blank keeps Kaleido's default name. Tokens: {app}, {kind}, {date}, {time}, {res}, {fps}", Ctl::Text("{app} {kind} {date} {time}"), 0),
             item("out.limit", "Keep at most", "Past this, Kaleido deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
             item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
             item("shot.copy", "Copy screenshots to clipboard", "Automatically puts each new screenshot on the clipboard so Ctrl+V pastes straight into Discord or chat", Ctl::Toggle, 0),
+        ]),
+        ("Profiles", &[
+            item("profiles.rules", "Per-game auto-profiles", "Switch profiles when a game or app comes to the front: program=Profile, separated by commas (e.g. cs2=FPS, blender=4K)", Ctl::Text("cs2=FPS, blender=4K"), 0),
         ]),
         ("Kaleido itself", &[
             item("app.close", "Closing the window", "In the tray, replay and the hotkeys keep working. Quit is in the tray menu", Ctl::Seg(&["Keeps it in the tray", "Quits"]), 0),
@@ -328,6 +332,9 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
                 if PAGES[page].0 == "Capture" && *group == "Webcam overlay" {
                     webcam_picker(ui, s);
                 }
+                if PAGES[page].0 == "Files" && *group == "Profiles" {
+                    profiles_panel(ui, s);
+                }
                 items.iter().for_each(|it| row(ui, it, s));
             }
         });
@@ -354,6 +361,48 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
 
 /// The name `groups` knows the Video page's "Also record" by.
 pub const ALSO: &str = "Also record";
+
+/// Save, load and delete named recording/capture profiles without disturbing library favorites or hotkeys.
+fn profiles_panel(ui: &mut Ui, s: &mut State) {
+    let w = ui.available_width();
+    let active = s.active_profile.as_deref().unwrap_or("None");
+    let (line, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+    ui.painter().text(line.left_center(), Align2::LEFT_CENTER, format!("Active: {active}"), kit::f(13.5), kit::DIM);
+    let mut names = vec!["Pick a profile".to_owned()];
+    names.extend(s.profiles.iter().cloned());
+    let at = s.active_profile.as_deref().and_then(|cur| s.profiles.iter().position(|p| p == cur)).map_or(0, |i| i + 1);
+    let del_w = kit::button_w(ui, "", "Delete", false);
+    let drop_w = (w * 0.56 - del_w - kit::GAP).max(120.0);
+    let del_r = Rect::from_min_max(pos2(line.right() - del_w, line.top() + 3.0), pos2(line.right(), line.bottom() - 3.0));
+    let drop_r = Rect::from_min_max(pos2(del_r.left() - kit::GAP - drop_w, line.top() + 3.0), pos2(del_r.left() - kit::GAP, line.bottom() - 3.0));
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    if let Some(i) = kit::dropdown(ui, drop_r, "profile-pick", &refs, at) {
+        if i > 0 {
+            s.actions.push(Action::LoadProfile(s.profiles[i - 1].clone()));
+        }
+    }
+    if kit::button(ui, del_r, "profile-del", "", "Delete", false, kit::Kind::Ghost).clicked() {
+        if let Some(cur) = s.active_profile.clone() {
+            s.actions.push(Action::DeleteProfile(cur));
+        }
+    }
+    let (save_line, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+    let save_w = kit::button_w(ui, "", "Save profile", false);
+    let field_r = Rect::from_min_max(pos2(save_line.left(), save_line.top() + 3.0), pos2(save_line.right() - save_w - kit::GAP, save_line.bottom() - 3.0));
+    kit::card(ui, field_r, kit::SUNK);
+    let inner = field_r.shrink2(vec2(12.0, 0.0));
+    let mut ed = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+    ed.visuals_mut().selection.bg_fill = kit::RAISED;
+    ed.add(TextEdit::singleline(&mut s.profile_draft).hint_text("Profile name (e.g. Competitive 120fps)").frame(Frame::NONE).desired_width(inner.width()).font(kit::f(13.5)).text_color(kit::TEXT));
+    let save_r = Rect::from_min_max(pos2(field_r.right() + kit::GAP, save_line.top() + 3.0), pos2(save_line.right(), save_line.bottom() - 3.0));
+    if kit::button(ui, save_r, "profile-save", "", "Save profile", false, kit::Kind::Plain).clicked() {
+        let name = s.profile_draft.trim().to_owned();
+        if !name.is_empty() {
+            s.actions.push(Action::SaveProfile(name));
+            s.profile_draft.clear();
+        }
+    }
+}
 
 /// Device pickers for system audio output, primary microphone and an optional second input.
 fn webcam_picker(ui: &mut Ui, s: &mut State) {

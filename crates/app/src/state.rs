@@ -54,6 +54,10 @@ pub enum Action {
     MarkPart(usize, usize),
     /// Work for the thread that reads saved files.
     Ask(Ask),
+    /// Save, load or delete a named capture/encoding profile.
+    SaveProfile(String),
+    LoadProfile(String),
+    DeleteProfile(String),
     /// Download and install a newer Kaleido release, then restart cleanly.
     InstallUpdate(UpdateInfo),
 }
@@ -280,6 +284,9 @@ pub struct State {
     /// What the output window for Discord shows now, taken from it twice a
     /// second: the window itself is out of sight, so this is where it is seen.
     pub on_air: Option<eframe::egui::TextureHandle>,
+    pub active_profile: Option<String>,
+    pub profiles: Vec<String>,
+    pub profile_draft: String,
     pub update: UpdateState,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
@@ -341,6 +348,9 @@ impl State {
             free: None,
             preview: None,
             on_air: None,
+            active_profile: None,
+            profiles: Vec::new(),
+            profile_draft: String::new(),
             update: UpdateState::default(),
             actions: Vec::new(),
             changed: false,
@@ -680,6 +690,7 @@ impl State {
             },
             webcam_pip: self.webcam_pip(),
             auto_bookmark_db: [None, Some(-18.0), Some(-12.0), Some(-6.0)][self.get("mic.automark")],
+            filename_template: self.words.get("out.template").cloned().unwrap_or_default(),
         }
     }
 
@@ -1083,6 +1094,138 @@ impl State {
             self.rec_target = None;
         }
     }
+
+    /// Per-game automatic profile rules parsed from `profiles.rules` (`program=ProfileName`).
+    pub fn profile_rules(&self) -> Vec<(String, String)> {
+        parse_profile_rules(self.words.get("profiles.rules").map_or("", String::as_str))
+    }
+
+    /// Saves capture, encoding, replay and audio settings as a named profile under `dir`,
+    /// excluding favorites, tags, hotkeys, output folder, stream keys and per-game rules.
+    pub fn save_profile(&self, dir: &Path, name: &str) -> std::io::Result<String> {
+        let clean = clean_profile_name(name);
+        if clean.is_empty() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Profile name is empty"));
+        }
+        std::fs::create_dir_all(dir)?;
+        let mut lines: Vec<String> = self.values.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        lines.sort();
+        match self.target {
+            Target::Display(d) => lines.push(format!("source={d}")),
+            Target::Region(d, [l, t, w, h]) => lines.push(format!("source=part:{d}:{l},{t},{w},{h}")),
+            Target::Camera(i) => lines.push(format!("source=cam:{i}")),
+            Target::Window(_) => {}
+        }
+        match self.rec_target {
+            Some(Target::Display(d)) => lines.push(format!("rec.source={d}")),
+            Some(Target::Region(d, [l, t, w, h])) => lines.push(format!("rec.source=part:{d}:{l},{t},{w},{h}")),
+            Some(Target::Camera(i)) => lines.push(format!("rec.source=cam:{i}")),
+            _ => {}
+        }
+        for (slot, also) in self.extras.iter().enumerate() {
+            match also {
+                Some(Extra { target: Target::Display(d), size, rate, roles }) => lines.push(format!("also{}={d}:{size}:{rate}:{roles}", slot + 1)),
+                Some(Extra { target: Target::Camera(i), size, rate, roles }) => lines.push(format!("also{}=cam:{i}:{size}:{rate}:{roles}", slot + 1)),
+                _ => {}
+            }
+        }
+        for (k, v) in [("audio.system.device", &self.system_device), ("audio.mic.device", &self.mic_device), ("audio.extra.input", &self.extra_input), ("pip.camera", &self.pip_camera)] {
+            if let Some(val) = v {
+                lines.push(format!("{k}={val}"));
+            }
+        }
+        let mut gains: Vec<(&String, &f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).collect();
+        gains.sort_by(|a, b| a.0.cmp(b.0));
+        lines.extend(gains.into_iter().map(|(n, g)| format!("app.gain={n}|{g:.4}")));
+        lines.push(format!("knob.system={}", self.knob[SYSTEM]));
+        lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
+        for (k, v) in &self.words {
+            if !matches!(*k, "profiles.rules" | "stream.key") {
+                lines.push(format!("{k}={v}"));
+            }
+        }
+        std::fs::write(dir.join(format!("{clean}.profile")), lines.join("\n"))?;
+        Ok(clean)
+    }
+
+    /// Loads a named profile from `dir` without modifying library favorites, tags, hotkeys or rules.
+    pub fn load_profile(&mut self, dir: &Path, name: &str) -> bool {
+        let clean = clean_profile_name(name);
+        let path = dir.join(format!("{clean}.profile"));
+        if !path.is_file() {
+            return false;
+        }
+        let keep_folder = self.folder.clone();
+        let keep_keys = self.keys.clone();
+        let keep_favs = self.favorites.clone();
+        let keep_tags = self.tags.clone();
+        let keep_pairs = self.pairs.clone();
+        let keep_rules = self.words.get("profiles.rules").cloned().unwrap_or_default();
+        let keep_stream_key = self.words.get("stream.key").cloned().unwrap_or_default();
+        self.app_gains.clear();
+        self.rec_target = None;
+        self.extras = [None; EXTRAS];
+        self.system_device = None;
+        self.mic_device = None;
+        self.extra_input = None;
+        self.pip_camera = None;
+        self.load(&path);
+        self.folder = keep_folder;
+        self.keys = keep_keys;
+        self.favorites = keep_favs;
+        self.tags = keep_tags;
+        self.pairs = keep_pairs;
+        self.words.insert("profiles.rules", keep_rules);
+        self.words.insert("stream.key", keep_stream_key);
+        self.active_profile = Some(clean);
+        self.changed = true;
+        true
+    }
+}
+
+pub fn clean_profile_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    clean.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', ' ']).chars().take(48).collect()
+}
+
+pub fn list_profiles(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            (p.extension().and_then(|ext| ext.to_str()) == Some("profile")).then(|| p.file_stem()?.to_str().map(str::to_owned)).flatten()
+        })
+        .collect();
+    out.sort_by_key(|s| s.to_lowercase());
+    out
+}
+
+pub fn delete_profile(dir: &Path, name: &str) -> bool {
+    let clean = clean_profile_name(name);
+    !clean.is_empty() && std::fs::remove_file(dir.join(format!("{clean}.profile"))).is_ok()
+}
+
+/// Parses `"cs2=FPS, blender=4K"` into normalized `(program, profile_name)` rules.
+pub fn parse_profile_rules(text: &str) -> Vec<(String, String)> {
+    text.split(',')
+        .filter_map(|entry| {
+            let (prog, prof) = entry.split_once('=')?;
+            let prog = prog.trim().trim_end_matches(".exe").to_lowercase();
+            let prof = clean_profile_name(prof);
+            (!prog.is_empty() && !prof.is_empty()).then_some((prog, prof))
+        })
+        .collect()
+}
+
+/// Returns the first profile name whose program rule matches `program` (case-insensitive).
+pub fn match_profile_rule<'a>(rules: &'a [(String, String)], program: &str) -> Option<&'a str> {
+    let low = program.trim().trim_end_matches(".exe").to_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    rules.iter().find(|(p, _)| low == *p || low.starts_with(p.as_str())).map(|(_, prof)| prof.as_str())
 }
 
 /// The lengths instant replay can keep, in seconds, as the owner asked for them
@@ -1189,6 +1332,41 @@ pub fn protected_video(by: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profiles_save_load_preserve_favorites_and_match_game_rules() {
+        let dir = std::env::temp_dir().join(format!("kaleido-profiles-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("video.rate", 4); // 120 fps
+        s.set("video.quality", 2); // High
+        s.words.insert("out.template", "{date}_{app}_{fps}fps".into());
+        s.words.insert("profiles.rules", "cs2.exe=FPS 120, blender=4K".into());
+        let saved = s.save_profile(&dir, "FPS 120").unwrap();
+        assert_eq!(saved, "FPS 120");
+        assert_eq!(list_profiles(&dir), ["FPS 120"]);
+
+        let mut other = State::new(PathBuf::from("D:\\MyVideos"));
+        other.favor(Path::new("D:\\MyVideos\\keep.mp4"));
+        other.keys.insert("key.clip", "Ctrl + Alt + F9".into());
+        other.words.insert("profiles.rules", "cs2=FPS 120, blender=4K".into());
+        assert!(other.load_profile(&dir, "FPS 120"));
+        assert_eq!(other.active_profile.as_deref(), Some("FPS 120"));
+        assert_eq!(other.settings().fps, 120);
+        assert_eq!(other.settings().filename_template, "{date}_{app}_{fps}fps");
+        assert_eq!(other.folder, PathBuf::from("D:\\MyVideos"), "folder is preserved");
+        assert!(other.favorites.contains(Path::new("D:\\MyVideos\\keep.mp4")), "favorites are preserved");
+        assert_eq!(other.keys["key.clip"], "Ctrl + Alt + F9", "hotkeys are preserved");
+
+        let rules = other.profile_rules();
+        assert_eq!(match_profile_rule(&rules, "CS2"), Some("FPS 120"));
+        assert_eq!(match_profile_rule(&rules, "blender.exe"), Some("4K"));
+        assert_eq!(match_profile_rule(&rules, "notepad"), None);
+
+        assert!(delete_profile(&dir, "FPS 120"));
+        assert!(list_profiles(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn protected_video_is_told_once_when_it_starts() {

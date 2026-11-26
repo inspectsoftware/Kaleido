@@ -120,6 +120,7 @@ impl App {
         // The sign-in entry names the program by its path, which the rename changed.
         win::start_with_windows(state.get("app.startup") == 1);
         state.thumbs = Some(win::thumbnails());
+        state.profiles = state::list_profiles(&win::profiles_dir());
         state.sources = kaleido_engine::sources();
         state.outputs = kaleido_engine::sound_outputs();
         state.inputs = kaleido_engine::sound_inputs();
@@ -146,6 +147,7 @@ impl App {
         *shared.switch_keys.lock().unwrap() = state.switch_text();
         *shared.stage_pairs.lock().unwrap() = state.pairs.clone();
         *shared.folder.lock().unwrap() = state.folder.clone();
+        *shared.profile_rules.lock().unwrap() = state.profile_rules();
         let (wake, woken, wake_upd) = (ctx.clone(), ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
@@ -178,6 +180,13 @@ impl App {
                 _ => 0,
             };
             self.marking = region::start_snip(display).map(|m| (m, 2));
+        }
+        let switched = self.shared.switch_profile.lock().unwrap().take();
+        if let Some(name) = switched {
+            if self.state.active_profile.as_deref() != Some(name.as_str()) && self.state.load_profile(&win::profiles_dir(), &name) {
+                self.state.say(format!("Switched to profile '{name}'"), false);
+                self.carry_out();
+            }
         }
         let manual = self.shared.check_update.swap(false, Relaxed);
         if self.shared.show.swap(false, Relaxed) {
@@ -295,6 +304,7 @@ impl App {
             *self.shared.auto_list.lock().unwrap() = state.programs("apps.record");
             self.shared.mark.store(state.get("app.mark"), Relaxed);
             self.shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
+            *self.shared.profile_rules.lock().unwrap() = state.profile_rules();
             win::start_with_windows(state.get("app.startup") == 1);
             state.save(&self.settings_file);
         }
@@ -631,6 +641,35 @@ impl App {
                 }
                 Action::Stream => self.engine.send(Command::Stream(if state.snap.streaming.is_some() { None } else { state.stream_to() })),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
+                Action::SaveProfile(name) => {
+                    let dir = win::profiles_dir();
+                    match state.save_profile(&dir, &name) {
+                        Ok(saved) => {
+                            state.active_profile = Some(saved.clone());
+                            state.profiles = state::list_profiles(&dir);
+                            state.say(format!("Saved profile '{saved}'"), false);
+                        }
+                        Err(e) => state.say(format!("Could not save profile: {e}"), true),
+                    }
+                }
+                Action::LoadProfile(name) => {
+                    let dir = win::profiles_dir();
+                    if state.load_profile(&dir, &name) {
+                        state.say(format!("Loaded profile '{name}'"), false);
+                    } else {
+                        state.say(format!("Profile '{name}' was not found"), true);
+                    }
+                }
+                Action::DeleteProfile(name) => {
+                    let dir = win::profiles_dir();
+                    if state::delete_profile(&dir, &name) {
+                        state.profiles = state::list_profiles(&dir);
+                        if state.active_profile.as_deref() == Some(name.as_str()) {
+                            state.active_profile = None;
+                        }
+                        state.say(format!("Deleted profile '{name}'"), false);
+                    }
+                }
                 Action::InstallUpdate(info) => {
                     let _ = self.updater.tx.send(updater::UpdateAsk::Install(info));
                 }

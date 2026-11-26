@@ -106,6 +106,11 @@ pub fn settings_file() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("Kaleido").join("settings.txt")
 }
 
+/// Where named settings profiles are stored (`<data>/profiles/*.profile`).
+pub fn profiles_dir() -> PathBuf {
+    settings_file().parent().unwrap_or_else(|| Path::new(".")).join("profiles")
+}
+
 /// Kaleido was called Glassview before 0.25. The first time Kaleido starts, the
 /// settings folder takes the new name and the old sign-in entry goes.
 pub fn move_glassview_settings() {

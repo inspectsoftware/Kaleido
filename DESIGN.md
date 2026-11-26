@@ -260,7 +260,7 @@ The rest of the app's files:
 | File | What it holds |
 |---|---|
 | `main.rs` | The eframe app: starts the engine and the background thread, carries out the window's actions, and the off-screen render tests. |
-| `state.rs` | The window's plain data and the actions it queues. |
+| `state.rs` | The window's plain data, named settings profiles (`save_profile`, `load_profile`, per-game rule matching) and the actions it queues. |
 | `settings.rs` | The settings pages, their items and defaults, and drawing them. |
 | `wall.rs` | Studio: the top bar and the wall of tiles. |
 | `studio.rs` | What the preview needs besides its picture: the source picker, marking a part of a display, the encoder's name. |

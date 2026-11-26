@@ -1778,6 +1778,30 @@ fn file(settings: &Settings, kind: &str, extension: &str) -> std::io::Result<Pat
     Ok(files(settings, kind, extension, &[])?.remove(0))
 }
 
+/// Formats a filename stem from an optional user template (`{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`).
+/// An empty template keeps Kaleido's default `"{app} {kind}{date} {time}"` format.
+pub(crate) fn format_filename(template: &str, app: &str, kind: &str, date: &str, time: &str, res: &str, fps: u32) -> String {
+    let tpl = template.trim();
+    if tpl.is_empty() {
+        return format!("{app} {kind}{date} {time}");
+    }
+    let kind_word = match kind.trim() {
+        "" => "Recording",
+        other => other,
+    };
+    let raw = tpl
+        .replace("{app}", app)
+        .replace("{kind}", kind_word)
+        .replace("{date}", date)
+        .replace("{time}", time)
+        .replace("{res}", res)
+        .replace("{fps}", &fps.to_string());
+    let clean: String = raw.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    let short: String = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+    let trimmed = short.trim_end_matches(['.', ' ']).to_owned();
+    if trimmed.is_empty() { format!("{app} {kind}{date} {time}") } else { trimmed }
+}
+
 /// The files of one recording or clip: the main source's, as `file` names
 /// it, then one for each of the `others`, the extra sources, by their names.
 /// All in one folder, under one time stamp, none there yet.
@@ -1786,7 +1810,10 @@ pub(crate) fn files(settings: &Settings, kind: &str, extension: &str, others: &[
     let folder = front.as_ref().map_or(settings.folder.clone(), |name| settings.folder.join(name));
     std::fs::create_dir_all(&folder)?;
     let t = unsafe { GetLocalTime() };
-    let stem = format!("{} {kind}{:04}-{:02}-{:02} {:02}-{:02}-{:02}", front.as_deref().unwrap_or("Kaleido"), t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let date = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay);
+    let time = format!("{:02}-{:02}-{:02}", t.wHour, t.wMinute, t.wSecond);
+    let res = settings.height.map_or_else(|| "Source".to_owned(), |h| format!("{h}p"));
+    let stem = format_filename(&settings.filename_template, front.as_deref().unwrap_or("Kaleido"), kind, &date, &time, &res, settings.fps);
     Ok(group(&stem, extension, others, |name| folder.join(name).exists()).into_iter().map(|name| folder.join(name)).collect())
 }
 
@@ -1884,5 +1911,19 @@ mod tests {
         assert_eq!(cfr_frames(Some(10), 14, true, 60), [11, 12, 13, 14]);
         assert_eq!(cfr_frames(Some(10), 200, true, 5), [196, 197, 198, 199, 200]);
         assert_eq!(cfr_frames(Some(10), 14, false, 60), [14]);
+    }
+
+    #[test]
+    fn filename_template_substitutes_tokens_and_falls_back_cleanly() {
+        assert_eq!(format_filename("", "Starfall", "Clip ", "2026-11-14", "20-15-02", "1080p", 60), "Starfall Clip 2026-11-14 20-15-02");
+        assert_eq!(
+            format_filename("{date}_{app}_{kind}_{res}_{fps}fps_{time}", "Starfall", "", "2026-11-14", "20-15-02", "1440p", 120),
+            "2026-11-14_Starfall_Recording_1440p_120fps_20-15-02"
+        );
+        assert_eq!(
+            format_filename("{app}:{kind}? {date}", "Half-Life", "Clip ", "2026-11-14", "20-15-02", "1080p", 60),
+            "Half-Life Clip 2026-11-14"
+        );
+        assert_eq!(format_filename("<>|", "Starfall", "Clip ", "2026-11-14", "20-15-02", "1080p", 60), "Starfall Clip 2026-11-14 20-15-02");
     }
 }
