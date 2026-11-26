@@ -1458,7 +1458,9 @@ fn t_audio(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let p = ui.painter().clone();
     let b = frame(&p, r, T::Audio, on(s, k("audio.system", "rec.system")) || on(s, k("audio.mic", "rec.mic")), false, hot);
     let x = chevron(&p, r, hot);
-    if chip(ui, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, "", &format!("{} kb/s", val(s, k("audio.rate", "rec.arate"))), Ch::Val, "audio-rate").clicked() {
+    let rate = val(s, k("audio.rate", "rec.arate"));
+    let rate_label = if rate == "Lossless" { "Lossless PCM".to_owned() } else { format!("{rate} kb/s") };
+    if chip(ui, pos2(x, r.top() + 25.0), Align2::RIGHT_CENTER, "", &rate_label, Ch::Val, "audio-rate").clicked() {
         cycle(s, k("audio.rate", "rec.arate"));
     }
     let st = Rect::from_min_max(b.min, pos2(b.right(), b.bottom() - 82.0));

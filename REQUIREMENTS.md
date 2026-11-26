@@ -239,7 +239,13 @@ on separate tracks.
 - [x] Compressor: one setting, "even out loud and quiet"
 - [x] Limiter: "never clip", on unless turned off
 - [x] Equalizer: bass, voice and treble of the microphone, 6 dB either way
-- [ ] VST3 plugin support
+- [x] Voice auto-ducking: optional sidechain ducking (-6 dB or -12 dB) smoothly lowers
+      system, game and music audio while you speak on the microphone
+- [x] Lossless PCM audio: optional uncompressed 16-bit 48 kHz stereo PCM (`sowt`) tracks
+      alongside 128/160/192 kb/s AAC for both recordings and clips
+- [x] VST3 plugin support: scans Windows `Common Files\VST3` folders (single-file and
+      bundle `.vst3` modules) and hosts an optional stereo 32-bit float VST3 processor on
+      the microphone chain
 - [x] Push-to-talk: one of seven keys, held; it works in any program
 - [x] Push-to-mute
 - [x] Audio delay adjustment: the microphone, up to 500 ms
@@ -250,10 +256,9 @@ on separate tracks.
 - [~] Audio clipping detection: the meter turns red at full scale
 - [x] Per-application volume control: per-program gain sliders (0–200 %) in Sound settings
       and draggable track strips with live per-track meters on the Studio wall
-- [~] Audio track naming: each track of a recording says what it holds ("Everything",
-      "Microphone", "Voice chat", "Discord"...), which players and editors show. H.264
-      and HEVC clips, written by Windows' writer, do not; the names are not the user's
-      to set
+- [x] Audio track naming: each track of every recording and clip says what it holds
+      ("Everything", "Microphone", "Voice chat", "Discord"...), preserved in MP4 `hdlr`
+      boxes for players and editors
 
 Essential, in the owner's words: **audio isolation**. Track 1 game, track 2 microphone,
 track 3 voice chat, track 4 music, track 5 everything else, so a recording can be

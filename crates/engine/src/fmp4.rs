@@ -64,18 +64,29 @@ pub struct Fmp4 {
     marks: Vec<i64>,
     end: i64,
     codec: Codec,
+    pcm: bool,
 }
 
 impl Fmp4 {
     /// Creates the file and writes its header. Audio is AAC, 48 kHz stereo: one
     /// track for each name in `audio`, which players and editors show.
     pub fn create(path: &Path, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
-        Self::start(File::create(path)?, video, audio)
+        Self::start_with_pcm(File::create(path)?, video, audio, false)
+    }
+
+    /// Creates the file with either AAC (`pcm == false`) or uncompressed 16-bit
+    /// 48 kHz stereo PCM (`sowt`, `pcm == true`) audio tracks.
+    pub fn create_with_pcm(path: &Path, video: &VideoFormat, audio: &[String], pcm: bool) -> io::Result<Self> {
+        Self::start_with_pcm(File::create(path)?, video, audio, pcm)
     }
 
     /// Writes the header into `file`, which must be open for writing and empty,
     /// and goes on writing pieces into it.
-    pub fn start(mut file: File, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
+    pub fn start(file: File, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
+        Self::start_with_pcm(file, video, audio, false)
+    }
+
+    pub fn start_with_pcm(mut file: File, video: &VideoFormat, audio: &[String], pcm: bool) -> io::Result<Self> {
         let audio_tracks = audio.len();
         let mut head = Vec::new();
         let mut length_at = 0;
@@ -89,9 +100,9 @@ impl Fmp4 {
                 put(b, &[0u32; 6]);
                 put(b, &[audio_tracks as u32 + 2]);
             });
-            track(b, 1, VIDEO_SCALE as u32, Some(video), "Picture");
+            track(b, 1, VIDEO_SCALE as u32, Some(video), "Picture", false);
             for (n, name) in audio.iter().enumerate() {
-                track(b, n as u32 + 2, AUDIO_SCALE as u32, None, name);
+                track(b, n as u32 + 2, AUDIO_SCALE as u32, None, name, pcm);
             }
             boxed(b, b"mvex", |b| {
                 // The length of the whole film, in milliseconds. Unknown now: a
@@ -109,7 +120,7 @@ impl Fmp4 {
             boxed(b, b"free", |b| b.resize(b.len() + CHPL_RESERVE - 8, 0));
         });
         file.write_all(&head)?;
-        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, chpl_at, marks: Vec::new(), end: 0, codec: video.codec })
+        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, chpl_at, marks: Vec::new(), end: 0, codec: video.codec, pcm })
     }
 
     /// Sets file-relative bookmark timestamps (100 ns units) to embed as MP4
@@ -166,21 +177,34 @@ impl Fmp4 {
                 let scale = if slot == 0 { VIDEO_SCALE } else { AUDIO_SCALE };
                 let ticks = |time: i64| (time.max(0) as u64 * scale + SECOND as u64 / 2) / SECOND as u64;
                 boxed(b, b"traf", |b| {
-                    // 0x020000: offsets are counted from the start of this moof.
-                    full(b, b"tfhd", 0, 0x02_0000, |b| put(b, &[slot as u32 + 1]));
-                    full(b, b"tfdt", 1, 0, |b| b.extend_from_slice(&ticks(samples[0].pts).to_be_bytes()));
-                    // Flags: data offset, and for each sample its duration, size and flags.
-                    full(b, b"trun", 0, 0x0701, |b| {
-                        put(b, &[samples.len() as u32]);
-                        offsets.push((b.len(), slot));
-                        put(b, &[0u32]);
-                        for (n, sample) in samples.iter().enumerate() {
-                            // A sample lasts until the next one starts; the last, as long as it says.
-                            let ends = samples.get(n + 1).map_or(sample.pts + sample.duration, |next| next.pts);
-                            let depends = if sample.key { 0x0200_0000u32 } else { 0x0101_0000 };
-                            put(b, &[(ticks(ends) - ticks(sample.pts)) as u32, sample.data.len() as u32, depends]);
-                        }
-                    });
+                    if slot > 0 && self.pcm {
+                        // Uncompressed 16-bit stereo PCM (`sowt`): 1 MP4 sample = 1 stereo frame (4 bytes, 1 tick at 48 kHz).
+                        // Using `tfhd` default sample duration/size/flags keeps `trun` to 20 bytes instead of per-frame entries.
+                        let total_frames: usize = samples.iter().map(|s| s.data.len() / 4).sum();
+                        full(b, b"tfhd", 0, 0x02_0038, |b| put(b, &[slot as u32 + 1, 1, 4, 0x0200_0000]));
+                        full(b, b"tfdt", 1, 0, |b| b.extend_from_slice(&ticks(samples[0].pts).to_be_bytes()));
+                        full(b, b"trun", 0, 0x0001, |b| {
+                            put(b, &[total_frames as u32]);
+                            offsets.push((b.len(), slot));
+                            put(b, &[0u32]);
+                        });
+                    } else {
+                        // 0x020000: offsets are counted from the start of this moof.
+                        full(b, b"tfhd", 0, 0x02_0000, |b| put(b, &[slot as u32 + 1]));
+                        full(b, b"tfdt", 1, 0, |b| b.extend_from_slice(&ticks(samples[0].pts).to_be_bytes()));
+                        // Flags: data offset, and for each sample its duration, size and flags.
+                        full(b, b"trun", 0, 0x0701, |b| {
+                            put(b, &[samples.len() as u32]);
+                            offsets.push((b.len(), slot));
+                            put(b, &[0u32]);
+                            for (n, sample) in samples.iter().enumerate() {
+                                // A sample lasts until the next one starts; the last, as long as it says.
+                                let ends = samples.get(n + 1).map_or(sample.pts + sample.duration, |next| next.pts);
+                                let depends = if sample.key { 0x0200_0000u32 } else { 0x0101_0000 };
+                                put(b, &[(ticks(ends) - ticks(sample.pts)) as u32, sample.data.len() as u32, depends]);
+                            }
+                        });
+                    }
                 });
             }
         });
@@ -299,7 +323,7 @@ fn full(b: &mut Vec<u8>, name: &[u8; 4], version: u8, flags: u32, body: impl FnO
 }
 
 /// One track's description. `video` is `None` for an audio track.
-fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>, name: &str) {
+fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>, name: &str, pcm: bool) {
     boxed(b, b"trak", |b| {
         // Flags 7: enabled, in the movie, in the preview.
         full(b, b"tkhd", 0, 7, |b| {
@@ -340,6 +364,7 @@ fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>, name
                         put(b, &[1]);
                         match video {
                             Some(video) => picture_entry(b, video),
+                            None if pcm => pcm_sound_entry(b),
                             None => sound_entry(b),
                         }
                     });
@@ -430,6 +455,15 @@ fn sound_entry(b: &mut Vec<u8>) {
             b.extend_from_slice(&[0x05, 2, 0x11, 0x90]);
             b.extend_from_slice(&[0x06, 1, 2]);
         });
+    });
+}
+
+fn pcm_sound_entry(b: &mut Vec<u8>) {
+    boxed(b, b"sowt", |b| {
+        b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+        put(b, &[0, 0]);
+        b.extend_from_slice(&[0, 2, 0, 16, 0, 0, 0, 0]);
+        put(b, &[(AUDIO_SCALE as u32) << 16]);
     });
 }
 
@@ -681,5 +715,26 @@ mod tests {
         assert_eq!(names, ["ftyp", "moov", "moof", "mdat", "mfra"]);
         let chapters = crate::probe::parse_mp4_chapters(&bytes);
         assert_eq!(chapters, [std::time::Duration::from_millis(2500), std::time::Duration::from_secs(12)]);
+    }
+
+    #[test]
+    fn pcm_lossless_audio_writes_sowt_and_compact_trun() {
+        let path = std::env::temp_dir().join(format!("kaleido-pcm-test-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
+        let mut file = Fmp4::create_with_pcm(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()], true).unwrap();
+        file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: vec![0, 0, 0, 1, 0x65, 1].into() }).unwrap();
+        // 480 stereo 16-bit frames = 1920 bytes (10 ms at 48 kHz).
+        file.write(&Packet { track: Track::Audio(0), pts: 0, duration: SECOND / 100, key: true, data: vec![0x12u8; 1920].into() }).unwrap();
+        file.write(&Packet { track: Track::Audio(1), pts: 0, duration: SECOND / 100, key: true, data: vec![0x34u8; 1920].into() }).unwrap();
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(boxes(&bytes).into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["ftyp", "moov", "moof", "mdat", "mfra"]);
+        assert!(bytes.windows(4).any(|w| w == b"sowt"), "PCM sample entry must use sowt");
+        assert!(!bytes.windows(4).any(|w| w == b"mp4a"), "PCM file must not write mp4a");
+        // Audio track tfhd sets default duration=1, size=4, flags=0x02000000 (tfhd flags 0x020038).
+        let audio_tfhd = bytes.windows(16).position(|w| &w[0..4] == b"tfhd" && u32::from_be_bytes(w[4..8].try_into().unwrap()) == 0x02_0038).expect("PCM tfhd");
+        assert_eq!(u32::from_be_bytes(bytes[audio_tfhd + 12..audio_tfhd + 16].try_into().unwrap()), 1);
+        assert_eq!(u32::from_be_bytes(bytes[audio_tfhd + 16..audio_tfhd + 20].try_into().unwrap()), 4);
     }
 }

@@ -59,6 +59,7 @@ struct Refresh {
     outputs: Vec<kaleido_engine::SoundOutput>,
     inputs: Vec<kaleido_engine::SoundOutput>,
     cameras: Vec<kaleido_engine::CameraInfo>,
+    vst3_plugins: Vec<kaleido_engine::Vst3Plugin>,
     items: Vec<state::Item>,
     free: Option<u64>,
 }
@@ -129,6 +130,7 @@ impl App {
         state.outputs = kaleido_engine::sound_outputs();
         state.inputs = kaleido_engine::sound_inputs();
         state.cameras = kaleido_engine::cameras();
+        state.vst3_plugins = kaleido_engine::vst3_plugins();
         if state.picked().is_none() {
             state.target = Target::Display(0);
         }
@@ -357,6 +359,7 @@ impl App {
             state.outputs = done.outputs;
             state.inputs = done.inputs;
             state.cameras = done.cameras;
+            state.vst3_plugins = done.vst3_plugins;
             state.settle_source();
             state.apply_scan(done.items);
             state.free = done.free;
@@ -373,6 +376,7 @@ impl App {
                     outputs: kaleido_engine::sound_outputs(),
                     inputs: kaleido_engine::sound_inputs(),
                     cameras: kaleido_engine::cameras(),
+                    vst3_plugins: kaleido_engine::vst3_plugins(),
                     items: state::scan_folder(&folder),
                     free: win::free_space(&folder),
                 });

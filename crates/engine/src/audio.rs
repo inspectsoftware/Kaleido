@@ -8,6 +8,7 @@ use crate::{
 use std::{
     collections::{HashMap, VecDeque},
     mem::ManuallyDrop,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
@@ -263,10 +264,17 @@ pub struct Mixer {
     pub auto_bookmark_db: AtomicU32,
     /// Set by the audio thread when a sustained microphone loudness spike triggers a bookmark.
     pub auto_bookmark: AtomicBool,
+    /// Voice auto-ducking attenuation in negative dB (stored as `f32::to_bits()`; NaN = off).
+    pub ducking_db: AtomicU32,
+    /// Optional VST3 plugin binary path inserted after built-in microphone treatment.
+    pub vst3_plugin: Mutex<Option<PathBuf>>,
     stop: AtomicBool,
 }
 
-struct Encoders(Vec<(IMFTransform, u32)>);
+enum Encoders {
+    Aac(Vec<(IMFTransform, u32)>),
+    Pcm,
+}
 // Media Foundation transforms created in the multithreaded COM apartment may be used on another MTA thread.
 unsafe impl Send for Encoders {}
 
@@ -277,21 +285,27 @@ pub struct Audio {
     track_count: usize,
     kind: IMFMediaType,
     layout: Layout,
+    pcm: bool,
 }
 
 impl Audio {
     /// `epoch` is the moment video time zero refers to, so sound and picture share
     /// a clock. The first track is always everything mixed: what a player plays.
     /// `sounds` are the sounds asked for at a hotkey, to be mixed in.
-    pub fn start(epoch: Instant, kilobits: u32, layout: Layout, sounds: Deck) -> Result<Self> {
-        let mut encoders = Vec::new();
-        let mut kind = None;
-        for _ in 0..layout.tracks() {
-            let (encoder, format, size) = aac_encoder(kilobits)?;
-            encoders.push((encoder, size));
-            kind = Some(format);
-        }
-        let track_count = encoders.len();
+    pub fn start(epoch: Instant, kilobits: u32, pcm: bool, layout: Layout, sounds: Deck) -> Result<Self> {
+        let track_count = layout.tracks();
+        let (encoders, kind) = if pcm {
+            (Encoders::Pcm, pcm_media_type()?)
+        } else {
+            let mut list = Vec::with_capacity(track_count);
+            let mut kind = None;
+            for _ in 0..track_count {
+                let (encoder, format, size) = aac_encoder(kilobits)?;
+                list.push((encoder, size));
+                kind = Some(format);
+            }
+            (Encoders::Aac(list), kind.unwrap())
+        };
         let mixer = Arc::new(Mixer {
             enabled: [AtomicBool::new(true), AtomicBool::new(true)],
             gain: [AtomicU32::new(1f32.to_bits()), AtomicU32::new(1f32.to_bits())],
@@ -309,12 +323,18 @@ impl Audio {
             voice: Mutex::new(Default::default()),
             auto_bookmark_db: AtomicU32::new(f32::NAN.to_bits()),
             auto_bookmark: AtomicBool::new(false),
+            ducking_db: AtomicU32::new(f32::NAN.to_bits()),
+            vst3_plugin: Mutex::new(None),
             stop: AtomicBool::new(false),
         });
         let (sender, packets) = channel();
-        let for_thread = (mixer.clone(), layout.clone(), Encoders(encoders));
+        let for_thread = (mixer.clone(), layout.clone(), encoders);
         let thread = std::thread::Builder::new().name("kaleido-audio".into()).spawn(move || capture(epoch, for_thread.0, sender, for_thread.1, sounds, for_thread.2)).ok();
-        Ok(Self { mixer, thread, packets, track_count, kind: kind.unwrap(), layout })
+        Ok(Self { mixer, thread, packets, track_count, kind, layout, pcm })
+    }
+
+    pub fn pcm(&self) -> bool {
+        self.pcm
     }
 
     /// What each track holds, in track order, as of now: a file takes the
@@ -426,12 +446,43 @@ impl Drop for Audio {
     }
 }
 
-/// Microsoft's AAC encoder, set up for 48 kHz stereo. It offers 96, 128, 160 and
-/// 192 kb/s; anything else is moved to the nearest of those.
-pub(crate) fn aac_encoder(kilobits: u32) -> Result<(IMFTransform, IMFMediaType, u32)> {
-    let bytes_per_second = [12_000u32, 16_000, 20_000, 24_000].into_iter().min_by_key(|b| b.abs_diff(kilobits * 125)).unwrap();
+enum AudioOut {
+    Aac(AacPool),
+    Pcm,
+}
+
+impl AudioOut {
+    fn new(encoders: Encoders) -> Result<Self> {
+        match encoders {
+            Encoders::Aac(list) => Ok(Self::Aac(AacPool::new(list)?)),
+            Encoders::Pcm => Ok(Self::Pcm),
+        }
+    }
+
+    fn encode(&mut self, track: usize, pts: i64, pcm: &[i16], sender: &Sender<Result<Packet>>) -> Result<bool> {
+        match self {
+            Self::Aac(pool) => pool.encode(track, pts, pcm, sender),
+            Self::Pcm => {
+                let mut bytes = Vec::with_capacity(pcm.len() * 2);
+                for &sample in pcm {
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+                let duration = pcm.len() as i64 / 2 * SECOND / RATE as i64;
+                let packet = Packet { track: Track::Audio(track as u8), pts, duration, key: true, data: bytes.into() };
+                Ok(sender.send(Ok(packet)).is_ok())
+            }
+        }
+    }
+
+    fn drain_all(&mut self, sender: &Sender<Result<Packet>>) {
+        if let Self::Aac(pool) = self {
+            pool.drain_all(sender);
+        }
+    }
+}
+
+fn pcm_media_type() -> Result<IMFMediaType> {
     unsafe {
-        let encoder: IMFTransform = CoCreateInstance(&AACMFTEncoder, None, CLSCTX_ALL)?;
         let pcm = MFCreateMediaType()?;
         pcm.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
         pcm.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
@@ -440,6 +491,17 @@ pub(crate) fn aac_encoder(kilobits: u32) -> Result<(IMFTransform, IMFMediaType, 
         pcm.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
         pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
         pcm.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * 4)?;
+        Ok(pcm)
+    }
+}
+
+/// Microsoft's AAC encoder, set up for 48 kHz stereo. It offers 96, 128, 160 and
+/// 192 kb/s; anything else is moved to the nearest of those.
+pub(crate) fn aac_encoder(kilobits: u32) -> Result<(IMFTransform, IMFMediaType, u32)> {
+    let bytes_per_second = [12_000u32, 16_000, 20_000, 24_000].into_iter().min_by_key(|b| b.abs_diff(kilobits * 125)).unwrap();
+    unsafe {
+        let encoder: IMFTransform = CoCreateInstance(&AACMFTEncoder, None, CLSCTX_ALL)?;
+        let pcm = pcm_media_type()?;
         encoder.SetInputType(0, &pcm, 0)?;
         let aac = MFCreateMediaType()?;
         aac.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
@@ -774,7 +836,7 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let mut aac = match AacPool::new(encoders.0) {
+    let mut aac = match AudioOut::new(encoders) {
         Ok(pool) => pool,
         Err(e) => {
             let _ = packets.send(Err(e));
@@ -799,6 +861,9 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
     let mut sent: u64 = 0;
     let mut treatment = crate::voice::Processor::default();
     let mut spike = crate::voice::SpikeDetector::default();
+    let mut ducker = crate::voice::Ducker::default();
+    let mut vst3_path: Option<PathBuf> = None;
+    let mut vst3: Option<crate::vst3::Vst3Host> = None;
     let mut player = Player::default();
     let mut heard: [Vec<[f32; 2]>; 2] = [Vec::new(), Vec::new()];
     let mut rest: Vec<[f32; 2]> = Vec::new();
@@ -871,6 +936,14 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
 
             left_out = mixer.left_out.lock().unwrap().clone();
             app_gains = mixer.app_gains.lock().unwrap().clone();
+            let wanted_vst3 = mixer.vst3_plugin.lock().unwrap().clone();
+            if wanted_vst3 != vst3_path {
+                vst3 = None;
+                vst3_path = wanted_vst3;
+                if let Some(path) = &vst3_path {
+                    vst3 = crate::vst3::Vst3Host::load(path);
+                }
+            }
             let custom_gains = app_gains.iter().any(|(_, g)| (*g - 1.0).abs() > 1e-3);
             if matches!(layout, Layout::Mixed | Layout::Separate) && left_out.is_empty() && !custom_gains {
                 apps.clear();
@@ -932,6 +1005,9 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
             let voice = *mixer.voice.lock().unwrap();
             let open = voice.key.is_none_or(|(key, mutes)| (unsafe { GetAsyncKeyState(key as i32) } < 0) != mutes);
             treatment.run(&voice, open, &mut heard[MICROPHONE]);
+            if let Some(plugin) = &mut vst3 {
+                plugin.process(&mut heard[MICROPHONE]);
+            }
         }
         if extra_line.input.is_some() {
             let on = mixer.enabled[MICROPHONE].load(Relaxed);
@@ -990,6 +1066,27 @@ fn capture(epoch: Instant, mixer: Arc<Mixer>, packets: Sender<Result<Packet>>, l
             let peak = rest.iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
             mixer.level[SYSTEM].store(peak.to_bits(), Relaxed);
             std::mem::swap(&mut heard[SYSTEM], &mut rest);
+        }
+        let duck_db = if mixer.enabled[MICROPHONE].load(Relaxed) {
+            let v = f32::from_bits(mixer.ducking_db.load(Relaxed));
+            v.is_finite().then_some(v)
+        } else {
+            None
+        };
+        {
+            let [sys, mic] = &mut heard;
+            let mut targets: Vec<&mut [[f32; 2]]> = Vec::with_capacity(1 + own.len());
+            targets.push(sys.as_mut_slice());
+            for (app, buf) in apps.iter().zip(own.iter_mut()) {
+                if app.heard != Heard::LeftOut {
+                    targets.push(buf.as_mut_slice());
+                }
+            }
+            ducker.apply(duck_db, mic, &mut targets);
+        }
+        if duck_db.is_some() {
+            let peak = heard[SYSTEM].iter().fold(0f32, |peak, frame| peak.max(frame[0].abs().max(frame[1].abs())));
+            mixer.level[SYSTEM].store(peak.to_bits(), Relaxed);
         }
         for track in &mut tracks {
             track.clear();

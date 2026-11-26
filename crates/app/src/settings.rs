@@ -84,7 +84,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("audio.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
             item("audio.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
             item("audio.tracks", "Tracks", "Players play the mix; an editor shows every track. Separate adds games and other programs, the microphone, voice chat and music. Per program adds the microphone and a track for each of the first four programs to make sound, named after it", Ctl::Seg(&["One, mixed", "Mix + separate", "Per program"]), 0),
-            item("audio.rate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
+            item("audio.rate", "Audio quality", "AAC bit rate per track (kb/s), or uncompressed 16-bit 48 kHz PCM", Ctl::Seg(&["128", "160", "192", "Lossless"]), 2),
         ]),
         ("When a clip is saved", &[
             item("replay.sound", "Play a sound", "Also when a bookmark is set", Ctl::Toggle, 1),
@@ -109,7 +109,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("rec.system", "System audio", "Everything you hear", Ctl::Toggle, 1),
             item("rec.mic", "Microphone", "The default input device", Ctl::Toggle, 0),
             item("rec.tracks", "Tracks", "Players play the mix; an editor shows every track. Separate adds games and other programs, the microphone, voice chat and music. Per program adds the microphone and a track for each of the first four programs to make sound, named after it", Ctl::Seg(&["One, mixed", "Mix + separate", "Per program"]), 0),
-            item("rec.arate", "Bitrate (kb/s)", "For each track", Ctl::Seg(&["128", "160", "192"]), 2),
+            item("rec.arate", "Audio quality", "AAC bit rate per track (kb/s), or uncompressed 16-bit 48 kHz PCM", Ctl::Seg(&["128", "160", "192", "Lossless"]), 2),
         ]),
         ("Recording by itself", &[
             item("rec.auto", "Start recording for", "A game is a program that fills the screen, other than a browser or a film player. The recording starts when it comes to the front and stops when it ends", Ctl::Seg(&["Nothing", "Games", "Listed programs"]), 0),
@@ -182,6 +182,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("mic.limit", "Never clip", "Holds a shout just under the top instead of letting it distort", Ctl::Toggle, 1),
             item("mic.monitor", "Monitor microphone", "Play your treated microphone on your default output so you can hear EQ, gate and noise suppression live. System audio excludes Kaleido while monitoring", Ctl::Toggle, 0),
             item("mic.automark", "Auto-bookmark shouts", "Drops a bookmark automatically when your microphone stays loud for 0.35 s, with a 15 s cooldown", Ctl::Seg(&["Off", "Sensitive", "Normal", "Loud"]), 0),
+            item("mic.duck", "Auto-duck game & music", "Smoothly lowers system audio while you speak on the microphone", Ctl::Seg(&["Off", "-6 dB", "-12 dB"]), 0),
             item("mic.delay", "Delay", "Holds the microphone back, to line your voice up with the picture", Ctl::Drop(&["None", "50 ms", "100 ms", "150 ms", "200 ms", "300 ms", "500 ms"]), 0),
         ]),
         ("Microphone tone", &[
@@ -347,6 +348,9 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
                     profiles_panel(ui, s);
                 }
                 items.iter().for_each(|it| row(ui, it, s));
+                if PAGES[page].0 == "Sound" && *group == "Microphone" {
+                    vst3_picker(ui, s);
+                }
             }
         });
         ui.add_space(10.0);
@@ -438,6 +442,33 @@ fn webcam_picker(ui: &mut Ui, s: &mut State) {
             let cam = &cameras[i - 1];
             if cam.link.is_empty() { cam.name.clone() } else { cam.link.clone() }
         });
+        s.changed = true;
+    }
+}
+
+fn vst3_picker(ui: &mut Ui, s: &mut State) {
+    let w = ui.available_width();
+    let plugins = s.vst3_plugins.clone();
+    let mut names = vec!["Off".to_owned()];
+    names.extend(plugins.iter().map(|p| p.name.clone()));
+    let at = s.vst3_plugin.as_ref().and_then(|wanted| plugins.iter().position(|p| &p.path == wanted)).map_or(0, |i| i + 1);
+    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.56 - 46.0)).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let about = if plugins.is_empty() {
+        "No VST3 plugins found in Common Files\\VST3. Install 64-bit .vst3 plugins to run them on your microphone chain"
+    } else {
+        "Optional 64-bit VST3 audio effect run on your microphone after built-in treatment"
+    };
+    let title = ui.painter().layout("VST3 plugin".to_owned(), kit::f(14.5), kit::TEXT, w * 0.40);
+    let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.40);
+    let h = (title.size().y + desc.size().y + 2.0).max(36.0);
+    let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
+    let title_h = title.size().y;
+    ui.painter().galley(r.left_top(), title, kit::TEXT);
+    ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
+    let pick = Rect::from_min_size(pos2(r.right() - w * 0.56, r.top()), vec2(w * 0.56, 36.0));
+    if let Some(i) = kit::dropdown(ui, pick, "vst3-plugin", &refs, at) {
+        s.vst3_plugin = (i > 0).then(|| plugins[i - 1].path.clone());
         s.changed = true;
     }
 }

@@ -244,10 +244,14 @@ pub struct State {
     pub inputs: Vec<kaleido_engine::SoundOutput>,
     /// Connected cameras and UVC capture cards, refreshed in the background.
     pub cameras: Vec<kaleido_engine::CameraInfo>,
+    /// Installed 64-bit VST3 audio plugins discovered on this PC.
+    pub vst3_plugins: Vec<kaleido_engine::Vst3Plugin>,
     /// Chosen system output, microphone and optional second audio input device ids.
     pub system_device: Option<String>,
     pub mic_device: Option<String>,
     pub extra_input: Option<String>,
+    /// Selected VST3 plugin binary path for the microphone chain, `None` for off.
+    pub vst3_plugin: Option<PathBuf>,
     /// Selected webcam overlay camera (symbolic link or name), `None` for off.
     pub pip_camera: Option<String>,
     /// Per-application volume multipliers (lowercase program name -> gain 0.0..=2.0).
@@ -329,9 +333,11 @@ impl State {
             outputs: Vec::new(),
             inputs: Vec::new(),
             cameras: Vec::new(),
+            vst3_plugins: Vec::new(),
             system_device: None,
             mic_device: None,
             extra_input: None,
+            vst3_plugin: None,
             pip_camera: None,
             app_gains: HashMap::new(),
             scrub: 0.0,
@@ -661,7 +667,8 @@ impl State {
             program_tracks: if self.get("audio.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
             left_out: self.programs("apps.leave"),
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
-            audio_kilobits: [128, 160, 192][self.get("audio.rate")],
+            audio_kilobits: [128, 160, 192, 192][self.get("audio.rate")],
+            pcm_audio: self.get("audio.rate") == 3,
             voice: Voice {
                 gate: [None, Some(-50.0), Some(-40.0), Some(-30.0)][self.get("mic.gate")],
                 suppress: [None, Some(9.0), Some(18.0), None][self.get("mic.clean")],
@@ -675,6 +682,8 @@ impl State {
                     mode => Some((TALK_KEYS[self.get("mic.key")], mode == 2)),
                 },
             },
+            ducking_db: [None, Some(-6.0), Some(-12.0)][self.get("mic.duck")],
+            vst3_plugin: self.vst3_plugin.clone(),
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
             rate_control: rate_control(self.get("video.rc"), [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")]),
             cfr: self.get("video.cfr") == 0,
@@ -753,7 +762,8 @@ impl State {
             microphone: self.get("rec.mic") == 1,
             separate_audio: self.get("rec.tracks") != 0,
             program_tracks: if self.get("rec.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
-            audio_kilobits: [128, 160, 192][self.get("rec.arate")],
+            audio_kilobits: [128, 160, 192, 192][self.get("rec.arate")],
+            pcm_audio: self.get("rec.arate") == 3,
         };
         // The same as instant replay's: one encoder serves both, and the card keeps one free.
         let same = ["size", "rate", "codec", "quality", "rc", "bitrate", "cfr", "hdr"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
@@ -979,6 +989,9 @@ impl State {
         if let Some(cam) = &self.pip_camera {
             lines.push(format!("pip.camera={cam}"));
         }
+        if let Some(vst) = &self.vst3_plugin {
+            lines.push(format!("vst3.plugin={}", vst.display()));
+        }
         let mut gains: Vec<(&String, &f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).collect();
         gains.sort_by(|a, b| a.0.cmp(b.0));
         lines.extend(gains.into_iter().map(|(name, gain)| format!("app.gain={name}|{gain:.4}")));
@@ -1023,6 +1036,7 @@ impl State {
                 "audio.mic.device" if !value.is_empty() => self.mic_device = Some(value.to_owned()),
                 "audio.extra.input" if !value.is_empty() => self.extra_input = Some(value.to_owned()),
                 "pip.camera" if !value.is_empty() => self.pip_camera = Some(value.to_owned()),
+                "vst3.plugin" if !value.is_empty() => self.vst3_plugin = Some(PathBuf::from(value)),
                 "app.gain" => {
                     if let Some((name, val)) = value.split_once('|') {
                         if let Ok(gain) = val.parse::<f32>() {
@@ -1142,6 +1156,9 @@ impl State {
                 lines.push(format!("{k}={val}"));
             }
         }
+        if let Some(vst) = &self.vst3_plugin {
+            lines.push(format!("vst3.plugin={}", vst.display()));
+        }
         let mut gains: Vec<(&String, &f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).collect();
         gains.sort_by(|a, b| a.0.cmp(b.0));
         lines.extend(gains.into_iter().map(|(n, g)| format!("app.gain={n}|{g:.4}")));
@@ -1178,6 +1195,7 @@ impl State {
         self.mic_device = None;
         self.extra_input = None;
         self.pip_camera = None;
+        self.vst3_plugin = None;
         self.load(&path);
         self.folder = keep_folder;
         self.keys = keep_keys;
@@ -1379,6 +1397,25 @@ mod tests {
         assert!(delete_profile(&dir, "FPS 120"));
         assert!(list_profiles(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_pro_pcm_ducking_and_vst3_survive_save_and_load() {
+        let file = std::env::temp_dir().join(format!("kaleido-audiopro-test-{}.txt", std::process::id()));
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("audio.rate", 3); // Lossless PCM
+        s.set("rec.arate", 3);
+        s.set("mic.duck", 2); // -12 dB
+        s.vst3_plugin = Some(PathBuf::from(r"C:\Program Files\Common Files\VST3\Nova.vst3"));
+        s.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let cfg = loaded.settings();
+        assert!(cfg.pcm_audio);
+        assert_eq!(cfg.ducking_db, Some(-12.0));
+        assert_eq!(cfg.vst3_plugin, Some(PathBuf::from(r"C:\Program Files\Common Files\VST3\Nova.vst3")));
     }
 
     #[test]

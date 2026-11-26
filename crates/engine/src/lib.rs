@@ -48,6 +48,7 @@ mod stage;
 mod stage_sound;
 mod telemetry;
 mod voice;
+mod vst3;
 
 pub use alert::{Alert, Place};
 pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
@@ -69,6 +70,7 @@ pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE, window as stage_window};
 pub use stage_sound::{Output as SoundOutput, StageSound, inputs as sound_inputs, outputs as sound_outputs, quiet_output};
 pub use voice::Voice;
+pub use vst3::{Vst3Plugin, vst3_plugins};
 
 use std::{
     path::PathBuf,
@@ -205,8 +207,14 @@ pub struct Settings {
     pub gain: [f32; 2],
     /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.
     pub audio_kilobits: u32,
+    /// Write uncompressed 16-bit 48 kHz stereo PCM (`sowt`) instead of AAC for local recordings and clips.
+    pub pcm_audio: bool,
     /// What is done to the microphone before it is mixed and recorded.
     pub voice: Voice,
+    /// Optional sidechain voice auto-ducking in negative dB (e.g. `-6.0`, `-12.0`), lowering system audio while speaking.
+    pub ducking_db: Option<f32>,
+    /// Optional VST3 plugin binary path run on the microphone chain after built-in treatment.
+    pub vst3_plugin: Option<PathBuf>,
     /// The video bit rate, in bits a second. `None` works it out from the
     /// picture size, the frame rate and `quality`.
     pub bitrate: Option<u32>,
@@ -286,7 +294,10 @@ impl Default for Settings {
             left_out: Vec::new(),
             gain: [1.0, 1.0],
             audio_kilobits: 192,
+            pcm_audio: false,
             voice: Voice::default(),
+            ducking_db: None,
+            vst3_plugin: None,
             bitrate: None,
             rate_control: RateControl::Vbr,
             cfr: true,
@@ -348,6 +359,7 @@ pub struct RecordProfile {
     pub separate_audio: bool,
     pub program_tracks: usize,
     pub audio_kilobits: u32,
+    pub pcm_audio: bool,
 }
 
 impl Settings {
@@ -370,6 +382,7 @@ impl Settings {
             program_tracks: record.program_tracks,
             app_tracks: if record.program_tracks > 0 { Vec::new() } else { self.app_tracks.clone() },
             audio_kilobits: record.audio_kilobits,
+            pcm_audio: record.pcm_audio,
             record: None,
             ..self.clone()
         }

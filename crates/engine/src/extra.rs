@@ -255,7 +255,7 @@ struct Feed {
     refused: Option<(Instant, String)>,
     replay: Option<ReplayBuffer>,
     /// The tracks of the sound its replay buffer holds.
-    heard: Option<(Layout, u32)>,
+    heard: Option<(Layout, u32, bool)>,
     recording: Option<Recording>,
     /// The stream times of the bookmarks of the last hour.
     marks: Vec<i64>,

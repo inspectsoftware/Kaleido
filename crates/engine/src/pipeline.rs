@@ -81,9 +81,10 @@ pub(crate) struct Shared {
 pub(crate) struct Sound {
     pub types: Vec<IMFMediaType>,
     pub names: Vec<String>,
-    /// Which tracks at which bit rate: a buffer that holds packets of other
+    pub pcm: bool,
+    /// Which tracks at which bit rate/format: a buffer that holds packets of other
     /// tracks must start afresh.
-    pub kind: (Layout, u32),
+    pub kind: (Layout, u32, bool),
 }
 // Media types are thread-safe, but the bindings cannot know that.
 unsafe impl Send for Sound {}
@@ -124,9 +125,17 @@ fn apply_audio(mixer: &crate::audio::Mixer, settings: &Settings, enabled: [bool;
     }
     *mixer.voice.lock().unwrap() = settings.voice;
     mixer.auto_bookmark_db.store(settings.auto_bookmark_db.unwrap_or(f32::NAN).to_bits(), Relaxed);
+    mixer.ducking_db.store(settings.ducking_db.unwrap_or(f32::NAN).to_bits(), Relaxed);
     *mixer.left_out.lock().unwrap() = settings.left_out.clone();
     *mixer.app_gains.lock().unwrap() = settings.app_gains.clone();
     let mut dirty = false;
+    {
+        let mut guard = mixer.vst3_plugin.lock().unwrap();
+        if *guard != settings.vst3_plugin {
+            *guard = settings.vst3_plugin.clone();
+            dirty = true;
+        }
+    }
     let update = |slot: &Mutex<Option<String>>, wanted: &Option<String>, dirty: &mut bool| {
         let mut guard = slot.lock().unwrap();
         if *guard != *wanted {
@@ -170,10 +179,39 @@ pub(crate) fn automatic_bitrate(size: (u32, u32), fps: u32, quality: Quality) ->
 }
 
 /// The settings that cannot change while the pipeline runs.
-type Fixed = (Target, Option<u32>, u32, Codec, Quality, u32, Layout, Option<u32>, crate::RateControl, bool, bool, Option<crate::RecordProfile>);
+#[derive(PartialEq)]
+struct Fixed {
+    source: Target,
+    height: Option<u32>,
+    fps: u32,
+    codec: Codec,
+    quality: Quality,
+    audio_kilobits: u32,
+    pcm_audio: bool,
+    layout: Layout,
+    bitrate: Option<u32>,
+    rate_control: crate::RateControl,
+    cfr: bool,
+    hdr: bool,
+    record: Option<crate::RecordProfile>,
+}
 
 fn fixed(settings: &Settings) -> Fixed {
-    (settings.source, settings.height, settings.fps, settings.codec, settings.quality, settings.audio_kilobits, layout(settings), settings.bitrate, settings.rate_control, settings.cfr, settings.hdr, settings.record.clone())
+    Fixed {
+        source: settings.source,
+        height: settings.height,
+        fps: settings.fps,
+        codec: settings.codec,
+        quality: settings.quality,
+        audio_kilobits: settings.audio_kilobits,
+        pcm_audio: settings.pcm_audio,
+        layout: layout(settings),
+        bitrate: settings.bitrate,
+        rate_control: settings.rate_control,
+        cfr: settings.cfr,
+        hdr: settings.hdr,
+        record: settings.record.clone(),
+    }
 }
 
 /// Frame indices to push for constant frame rate enforcement when advancing from
@@ -200,8 +238,8 @@ struct RecordOut {
     bitrate: u32,
     codec: Codec,
     hdr: bool,
-    /// Its sound's tracks and bit rate, for the file's formats.
-    kind: (Layout, u32),
+    /// Its sound's tracks, bit rate and PCM flag, for the file's formats.
+    kind: (Layout, u32, bool),
     to_encoder: Converter,
     ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     encoder: Option<Encoder>,
@@ -537,26 +575,28 @@ pub(crate) enum ToFile {
 /// The format of the video and of each audio track. Media types are thread-safe,
 /// but the bindings cannot know that.
 pub(crate) struct Formats {
-    /// For Windows' writer, which makes clips: the video, then each audio track.
+    /// For Windows' writer, which makes video-only clips: the video, then each audio track.
     sink: (IMFMediaType, Vec<IMFMediaType>),
-    /// For our own writer, which makes recordings.
+    /// For our own writer, which makes recordings and named/PCM/HDR/AV1 clips.
     video: VideoFormat,
     /// What each audio track holds.
     names: Vec<String>,
+    /// Uncompressed 16-bit 48 kHz stereo PCM audio (`sowt`) instead of AAC.
+    pcm_audio: bool,
 }
 unsafe impl Send for Formats {}
 
 impl Formats {
     /// `None` until the encoder has put out its first keyframe.
     pub(crate) fn new(video: &Encoder, sound: Option<&Sound>) -> Option<Self> {
-        let (types, names) = sound.map_or((Vec::new(), Vec::new()), |sound| (sound.types.clone(), sound.names.clone()));
-        Some(Self { sink: (video.stream_type()?, types), video: video.format()?, names })
+        let (types, names, pcm_audio) = sound.map_or((Vec::new(), Vec::new(), false), |sound| (sound.types.clone(), sound.names.clone(), sound.pcm));
+        Some(Self { sink: (video.stream_type()?, types), video: video.format()?, names, pcm_audio })
     }
 }
 
 impl Sound {
-    fn of(audio: &Audio, kind: (Layout, u32)) -> Self {
-        Self { types: audio.stream_types(), names: audio.names(), kind }
+    fn of(audio: &Audio, kind: (Layout, u32, bool)) -> Self {
+        Self { types: audio.stream_types(), names: audio.names(), pcm: audio.pcm(), kind }
     }
 }
 
@@ -940,7 +980,7 @@ impl Pipeline {
                         (conv, ring, false)
                     }
                 };
-                Some(RecordOut { output: out, fps: rec_fps, bitrate: own.bitrate.unwrap_or(automatic_bitrate(out, rec_fps, own.quality)), codec: own.codec, hdr: rec_hdr, kind: (layout(own), own.audio_kilobits), to_encoder: converter, ring, encoder: None, audio: None, warming: false, frame: None })
+                Some(RecordOut { output: out, fps: rec_fps, bitrate: own.bitrate.unwrap_or(automatic_bitrate(out, rec_fps, own.quality)), codec: own.codec, hdr: rec_hdr, kind: (layout(own), own.audio_kilobits, own.pcm_audio), to_encoder: converter, ring, encoder: None, audio: None, warming: false, frame: None })
             }
             None => None,
         };
@@ -1161,8 +1201,8 @@ impl Pipeline {
                     }
                 };
                 shared.yield_encoders.store(false, Relaxed);
-                let audio = Audio::start(self.epoch, settings.audio_kilobits, layout(settings), self.sounds.clone())?;
-                *shared.sound.lock().unwrap() = Some(Sound::of(&audio, (self.fixed.6.clone(), self.fixed.5)));
+                let audio = Audio::start(self.epoch, settings.audio_kilobits, settings.pcm_audio, layout(settings), self.sounds.clone())?;
+                *shared.sound.lock().unwrap() = Some(Sound::of(&audio, (self.fixed.layout.clone(), self.fixed.audio_kilobits, self.fixed.pcm_audio)));
                 self.encoder = Some((encoder, audio));
                 self.warming = true;
                 self.apply(settings);
@@ -1282,7 +1322,7 @@ impl Pipeline {
         }
         let own = settings.for_recording();
         if rec.audio.is_none() {
-            let audio = Audio::start(self.epoch, own.audio_kilobits, layout(&own), self.sounds.clone())?;
+            let audio = Audio::start(self.epoch, own.audio_kilobits, own.pcm_audio, layout(&own), self.sounds.clone())?;
             apply_audio(&audio.mixer, settings, [own.system_audio, own.microphone]);
             *shared.record_sound.lock().unwrap() = Some(Sound::of(&audio, rec.kind.clone()));
             rec.audio = Some(audio);
@@ -1679,7 +1719,7 @@ impl Pipeline {
 //// The main source's formats: its video, and its own sound.
 fn formats(encoder: &Option<(Encoder, Audio)>, fixed: &Fixed) -> Option<Formats> {
     let (video, audio) = encoder.as_ref()?;
-    Formats::new(video, Some(&Sound::of(audio, (fixed.6.clone(), fixed.5))))
+    Formats::new(video, Some(&Sound::of(audio, (fixed.layout.clone(), fixed.audio_kilobits, fixed.pcm_audio))))
 }
 
 /// Writes a clip on a thread of its own, from packets shared with the replay
@@ -1698,9 +1738,9 @@ pub(crate) fn write_clip(path: PathBuf, packets: Vec<replay::Stored>, formats: F
         let written = (|| {
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
             let mut reader = replay::Reader::default();
-            // Windows' writer cannot hold AV1, HDR10 `colr` metadata, or embedded chapter markers: our own writes the clip.
-            if formats.video.codec == Codec::Av1 || formats.video.hdr || !marks.is_empty() {
-                let mut file = Fmp4::create(&path, &formats.video, &formats.names)?;
+            // Our fragmented MP4 writer preserves audio track names, lossless PCM (`sowt`), AV1, HDR10 `colr`, and embedded chapters.
+            if !formats.names.is_empty() || formats.pcm_audio || formats.video.codec == Codec::Av1 || formats.video.hdr || !marks.is_empty() {
+                let mut file = Fmp4::create_with_pcm(&path, &formats.video, &formats.names, formats.pcm_audio)?;
                 for stored in &packets {
                     file.write(&reader.load(stored)?)?;
                 }
@@ -1743,7 +1783,8 @@ pub(crate) fn follow_replay(replay: &mut Option<ReplayBuffer>, settings: &Settin
         return;
     };
     // What the buffer will weigh: the video at its bit rate, plus every audio track.
-    let per_second = bitrate as u64 / 8 + layout(settings).tracks() as u64 * settings.audio_kilobits as u64 * 125;
+    let audio_bytes = if settings.pcm_audio { 192_000 } else { settings.audio_kilobits as u64 * 125 };
+    let per_second = bitrate as u64 / 8 + layout(settings).tracks() as u64 * audio_bytes;
     let weight = per_second * keep.as_secs().max(1);
     let on_disk = weight > REPLAY_MEMORY;
     match replay {
@@ -1795,7 +1836,7 @@ fn record(path: PathBuf, inbox: Receiver<ToFile>, shared: Arc<Shared>, beside: O
         for message in inbox {
             match (message, &mut file) {
                 (ToFile::Formats(formats), _) => {
-                    file = Some(Fmp4::create(&path, &formats.video, &formats.names)?);
+                    file = Some(Fmp4::create_with_pcm(&path, &formats.video, &formats.names, formats.pcm_audio)?);
                     if let (Some(folder), Some(grab)) = (&beside, thumbnail.take()) {
                         keep_small(folder, &path, grab);
                     }

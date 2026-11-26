@@ -445,6 +445,68 @@ impl SpikeDetector {
         triggered
     }
 }
+
+/// Smoothly attenuates system/game/music audio while speech is active on the
+/// microphone, then restores full gain after a short hold.
+pub struct Ducker {
+    env: f32,
+    gain: f32,
+    hold: u32,
+}
+
+impl Default for Ducker {
+    fn default() -> Self {
+        Self { env: 0.0, gain: 1.0, hold: 0 }
+    }
+}
+
+impl Ducker {
+    /// Applies smooth sidechain attenuation driven by processed microphone `mic`
+    /// frames to every buffer in `targets`. `duck_db` is negative dB (`-6.0`, `-12.0`);
+    /// `None` disables ducking and smoothly releases back to unity.
+    pub fn apply(&mut self, duck_db: Option<f32>, mic: &[[f32; 2]], targets: &mut [&mut [[f32; 2]]]) {
+        let Some(reduction) = duck_db.filter(|d| d.is_finite() && *d < -0.1) else {
+            self.hold = 0;
+            self.env = 0.0;
+            if (self.gain - 1.0).abs() < 1e-4 {
+                self.gain = 1.0;
+                return;
+            }
+            let s_rel = step(150.0);
+            for i in 0..mic.len() {
+                self.gain += (1.0 - self.gain) * s_rel;
+                for buf in targets.iter_mut() {
+                    if let Some(f) = buf.get_mut(i) {
+                        f[0] *= self.gain;
+                        f[1] *= self.gain;
+                    }
+                }
+            }
+            return;
+        };
+        let threshold = level(-32.0);
+        let floor = level(reduction.clamp(-24.0, 0.0));
+        let (s_env, s_att, s_rel) = (step(30.0), step(25.0), step(400.0));
+        let hold_samples = (0.25 * RATE) as u32;
+        for (i, frame) in mic.iter().enumerate() {
+            let peak = frame[0].abs().max(frame[1].abs());
+            self.env = peak.max(self.env * (1.0 - s_env));
+            if self.env >= threshold {
+                self.hold = hold_samples;
+            } else {
+                self.hold = self.hold.saturating_sub(1);
+            }
+            let wanted = if self.hold > 0 { floor } else { 1.0 };
+            self.gain += (wanted - self.gain) * if wanted < self.gain { s_att } else { s_rel };
+            for buf in targets.iter_mut() {
+                if let Some(f) = buf.get_mut(i) {
+                    f[0] *= self.gain;
+                    f[1] *= self.gain;
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -628,5 +690,30 @@ mod tests {
         // Advance 15.5 s of silence, then shout again: triggers again.
         assert!(!det.feed(Some(-12.0), &tone(0.0, 15_500)));
         assert!(det.feed(Some(-12.0), &tone(0.7, 450)));
+    }
+
+    #[test]
+    fn ducker_attenuates_during_speech_and_releases_after_pause() {
+        let mut ducker = Ducker::default();
+        let mut game = vec![[0.5f32; 2]; 48_000];
+        let silent = vec![[0.0f32; 2]; 48_000];
+        ducker.apply(Some(-12.0), &silent, &mut [&mut game[..]]);
+        assert!((peak(&game) - 0.5).abs() < 0.01, "silence must not duck game audio");
+
+        let speech: Vec<[f32; 2]> = (0..48_000).map(|i| [0.3 * (i as f32 * 0.13).sin(); 2]).collect();
+        let mut game = vec![[0.5f32; 2]; 48_000];
+        for (m, g) in speech.chunks(480).zip(game.chunks_mut(480)) {
+            ducker.apply(Some(-12.0), m, &mut [g]);
+        }
+        let ducked_db = db(peak(&game[24_000..]) / 0.5);
+        assert!((ducked_db + 12.0).abs() < 0.6, "expected ~-12 dB ducking, got {ducked_db:.2} dB");
+
+        let mut after = vec![[0.5f32; 2]; 96_000];
+        let pause = vec![[0.0f32; 2]; 96_000];
+        for (m, g) in pause.chunks(480).zip(after.chunks_mut(480)) {
+            ducker.apply(Some(-12.0), m, &mut [g]);
+        }
+        assert!(peak(&after[..4800]) < 0.25, "hold should prevent instant pumping");
+        assert!(peak(&after[80_000..]) > 0.46, "should release back near unity");
     }
 }
