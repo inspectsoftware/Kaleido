@@ -5,7 +5,7 @@ use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}},
         mpsc::{Receiver, Sender, channel},
     },
@@ -92,6 +92,7 @@ pub fn codecs() -> Vec<Codec> {
 const WAITING: usize = 3;
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(10);
+const DROP_DRAIN_LIMIT: Duration = Duration::from_millis(500);
 
 struct State {
     wanted: u32,
@@ -357,8 +358,12 @@ impl Encoder {
     /// and waits until it says it has drained. Err if the encoder fails, or has
     /// not drained within ten seconds.
     pub fn drain(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
-        let deadline = Instant::now() + DRAIN_LIMIT;
-        self.collect_until(packets, deadline, |state| state.waiting.is_empty())?;
+        self.drain_within(packets, DRAIN_LIMIT)
+    }
+
+    fn drain_within(&mut self, packets: &mut Vec<Packet>, limit: Duration) -> Result<()> {
+        let deadline = Instant::now() + limit;
+        self.collect_until(packets, deadline, limit, |state| state.waiting.is_empty())?;
         {
             let _guard = self.core.transform_lock.lock().unwrap();
             unsafe {
@@ -366,10 +371,10 @@ impl Encoder {
                 self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
             }
         }
-        self.collect_until(packets, deadline, |state| state.drained)
+        self.collect_until(packets, deadline, limit, |state| state.drained)
     }
 
-    fn collect_until(&mut self, packets: &mut Vec<Packet>, deadline: Instant, done: impl Fn(&State) -> bool) -> Result<()> {
+    fn collect_until(&mut self, packets: &mut Vec<Packet>, deadline: Instant, limit: Duration, done: impl Fn(&State) -> bool) -> Result<()> {
         loop {
             let finished = {
                 let mut state = self.core.state.lock().unwrap();
@@ -384,7 +389,7 @@ impl Encoder {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err(Error::new(ERROR_TIMEOUT.to_hresult(), format!("The encoder did not finish its last frames within {} s.", DRAIN_LIMIT.as_secs())));
+                return Err(Error::new(ERROR_TIMEOUT.to_hresult(), format!("The encoder did not finish its last frames within {} s.", limit.as_secs_f32())));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -462,6 +467,12 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        // Shutdown leaves the frames in flight queued on Media Foundation's work
+        // queue, and NVIDIA's encoder runs them on its freed self once released.
+        let listening = self.thread.as_ref().is_some_and(|thread| !thread.is_finished());
+        if listening && !self.core.state.lock().unwrap_or_else(PoisonError::into_inner).drained {
+            let _ = self.drain_within(&mut Vec::new(), DROP_DRAIN_LIMIT);
+        }
         unsafe {
             let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);

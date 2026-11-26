@@ -108,7 +108,7 @@ holds up capture.
 | OCR | `ocr.rs` | On-device optical character recognition via Windows' built-in WinRT `OcrEngine` for drag-to-copy screen text (`Command::OcrRegion`) and saved screenshots (`recognize_file`). |
 | Convert | `convert.rs` | Direct3D 11 video processor: BGRA to NV12 for the encoder, and a small RGB copy for the preview. It can take just a part of the source, which is how a part of a display is captured: capture itself still takes the whole display. |
 | GPU downscaler | `scaler.rs` | Separable two-pass D3D11 HLSL `GpuScaler` supporting Catmull-Rom Bicubic (4-tap) and Lanczos-3 (6-tap) downscaling on 8-bit BGRA and 10-bit HDR10 surfaces before NV12/P010 conversion. |
-| Video encoder | `encode.rs` | Media Foundation hardware H.264, HEVC or AV1. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. |
+| Video encoder | `encode.rs` | Media Foundation hardware H.264, HEVC or AV1. Tries each hardware encoder until one accepts the capture device. A thread of its own answers the encoder the moment it asks for a frame or has a packet; polling it from the capture loop capped the frame rate near 105 fps. An encoder that is let go of drains first, for half a second at most: NVIDIA's runs the frames still queued on Media Foundation's work queue after it is shut down, and once it has been released that is an access violation (it ended the app when a stream ended, because the stream's own H.264 encoder goes then). |
 | Sound | `audio.rs` | WASAPI loopback and microphone at 48 kHz stereo, Microsoft AAC encoder or uncompressed 16-bit PCM (`sowt`). One mixed track, or several: the mix, every other program, the microphone, and one per group of programs (voice chat, music); or the mix, the microphone and a fixed number of program tracks. Each program is captured on its own with process loopback and sorted by name, or takes the first free program track when it is first heard above -60 dB, and keeps it while the sound thread runs (`Slots`, plain logic, unit tested): a file's tracks are fixed when it starts, and the replay buffer spans many files. A program left out is in no track; while one plays, system sound is put together from the other programs, because Windows' loopback holds it too. Where two captured programs are parent and child, only the child's capture is used. |
 | Microphone treatment | `voice.rs` | Talk key, delay, spectral noise suppression (257 bands) or RNNoise neural denoising (`nnnoiseless`), a three-band tone control, noise gate, compressor, limiter, voice-spike auto-bookmark detector (`SpikeDetector`), and smooth sidechain voice auto-ducker (`Ducker`): plain arithmetic on samples, unit tested. Runs in the sound thread on the microphone alone, before the mix. |
 | VST3 plugin host | `vst3.rs` | Scans `%CommonProgramFiles%\VST3` and `%LOCALAPPDATA%\Programs\Common\VST3` for single-file `.vst3` modules and `.vst3\Contents\x86_64-win` bundles (`vst3_plugins`, unit tested), and loads an optional stereo 32-bit float `IAudioProcessor` on the microphone chain via Win32 `LoadLibraryW`/`GetProcAddress`. |
@@ -152,6 +152,11 @@ work while the window is hidden, minimised or behind a game. Closing the window 
 it to the tray; Quit is in the tray menu. Only one Kaleido runs: starting it again
 brings the first one's window up. `KALEIDO_DATA=<folder>` moves its settings and
 default output there, which is how test runs stay out of the user's own files.
+
+A crash leaves evidence in `crash.log` beside the settings (`%APPDATA%\Kaleido`, or the
+`KALEIDO_DATA` folder): `crash.rs` appends the message of a panic on any thread, or the
+code of a fault that ends the process (an access violation in a driver), each with the
+thread's stack as module+offset.
 
 The default hotkeys are Alt + one key (Alt + R records, Alt + C saves a clip, Alt + 1 to 4 pick the output window's programs), so they need no F row, and none holds Shift, which with Alt switches the keyboard language. `settings::OLD_KEYS` lists the F-key defaults before 0.26: a settings file holding one unchanged takes today's.
 
@@ -457,6 +462,7 @@ The rest of the app's files:
 | `api.rs` | Optional loopback-only (`127.0.0.1`) RFC 6455 WebSocket + HTTP JSON server with optional token authentication for Stream Deck, Loupedeck and local automation scripts. |
 | `stage_place.rs` | Where the output window sits: out of sight past the edge of every display, or as a normal window the user sizes. |
 | `win.rs` | The Windows calls the window needs: known folders, the folder picker, opening files, the Recycle Bin, start with Windows. |
+| `crash.rs` | The panic hook and the unhandled-fault filter that write `crash.log`. |
 
 ### library (`crates/app/src/library.rs`, built in part)
 
@@ -550,7 +556,9 @@ favourites and tags are lines in the settings file.
   `cargo test -p kaleido -- --ignored --test-threads=1`.
 - **Streaming** is tested against ffmpeg playing the RTMP server on the same PC: it
   writes down what it is sent, which is then read back. The test also takes the
-  server away mid-stream and puts another in its place.
+  server away mid-stream and puts another in its place. `streams_end_one_after_another`
+  ends forty streams in a row while the stream's own H.264 encoder is busy, against a
+  server on the same PC that hangs up at once.
 - **Window capture** is tested on a stand-in window the test makes itself: behind
   every other window, let through for clicks and one part in 255 opaque, so the
   user sees neither it nor the yellow border.
