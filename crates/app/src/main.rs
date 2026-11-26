@@ -85,6 +85,13 @@ struct Refresh {
     load: (Option<f32>, Option<f32>),
 }
 
+/// The player for the video in the trim view, as loud as the view says.
+fn open_player(trim: &state::Trim) -> kaleido_engine::MediaPlayer {
+    let player = kaleido_engine::MediaPlayer::open(&trim.path, Duration::from_secs_f32(trim.length), trim.track_names.clone());
+    player.set_volume(if trim.muted { 0.0 } else { 1.0 });
+    player
+}
+
 fn update_texture(slot: &mut Option<TextureHandle>, ctx: &Context, name: &str, image: ColorImage) {
     match slot {
         Some(tex) if tex.size() == image.size => tex.set_partial([0, 0], image, TextureOptions::LINEAR),
@@ -106,7 +113,8 @@ struct Controls {
 }
 
 /// The controls' own window while they are popped out: always on top while
-/// pinned, kept out of capture, and where it was last. It is drawn in the main
+/// pinned, kept out of capture, never taken to the front by a click (so a window
+/// shot still takes the game), and where it was last. It is drawn in the main
 /// window's pass, so what is clicked in it is carried out with the main window's
 /// actions, whether that window is on screen, minimised or in the tray. It is
 /// made once the main window's zoom has settled, so it is made at its size.
@@ -130,12 +138,14 @@ fn pop_out(ctx: &Context, state: &mut State, controls: &mut Controls, icon: &Arc
         None => {
             if let Some(window) = win::own_window(chrome::CONTROLS) {
                 win::keep_out_of_capture(window);
+                win::never_activate(window);
                 state.popped_at = Some(win::place(window, state.popped_at, win::own_window(TITLE)));
                 *controls = Controls { window: Some(window), zoom, height, size: [0, 0] };
                 ctx.request_repaint();
             }
         }
         Some(window) => {
+            win::never_activate(window);
             if zoom != controls.zoom {
                 controls.zoom = zoom;
                 ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(size));
@@ -180,9 +190,6 @@ struct App {
     annotate_next_shot: bool,
     /// Active in-app video+audio player for the Library / Trim view, plus last frame serial.
     player: Option<(kaleido_engine::MediaPlayer, u64)>,
-    /// The output window's picture being taken, and when the last was asked for.
-    on_air: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
-    on_air_asked: f64,
     /// The user chose Quit: the next close request is real, not "hide to the tray".
     quitting: bool,
     /// Started by Windows at sign-in: how many more painted frames must hide the
@@ -240,7 +247,7 @@ impl App {
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 }, controls: Controls::default(), icon };
+        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, quitting: false, hide: if hidden { 2 } else { 0 }, controls: Controls::default(), icon };
         app.sync_api();
         app
     }
@@ -445,7 +452,8 @@ impl App {
             self.occluded_checked = state.t;
             self.occluded = win::window_occluded();
         }
-        let occluded = self.occluded;
+        let hidden = state.popped && win::own_window(TITLE).is_some_and(|window| win::window_at(window).is_none());
+        let occluded = self.occluded || hidden;
         if state.page.shows_picture() && !occluded {
             let preview_fps = if focused { 30 } else { 10 };
             if let Some(preview) = self.engine.preview_at(preview_fps).filter(|p| p.serial != self.shown) {
@@ -487,24 +495,6 @@ impl App {
             });
         }
         library::take(&self.reader, state, ui.ctx());
-        if let Some(taken) = self.on_air.as_ref().and_then(|taking| taking.try_recv().ok()) {
-            self.on_air = None;
-            if let Some(image) = taken {
-                update_texture(&mut state.on_air, ui.ctx(), "on-air", image);
-            }
-        }
-        let on_air_wait = if focused { 0.5 } else { 1.5 };
-        if self.on_air.is_none() && state.page.shows_picture() && !occluded && state.get("stage.on") == 1 && state.t - self.on_air_asked > on_air_wait {
-            if let Some(handle) = kaleido_engine::stage_window() {
-                self.on_air_asked = state.t;
-                let (give, take) = std::sync::mpsc::channel();
-                self.on_air = Some(take);
-                std::thread::spawn(move || {
-                    let image = switcher::window_picture(handle, 640).map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba));
-                    let _ = give.send(image);
-                });
-            }
-        }
 
         for event in std::mem::take(&mut *self.shared.events.lock().unwrap()) {
             match event {
@@ -591,8 +581,7 @@ impl App {
         // Sync in-app media player with Trim view.
         if let Some(trim) = &mut state.trim {
             if self.player.as_ref().is_none_or(|(p, _)| p.path() != trim.path) {
-                let player = kaleido_engine::MediaPlayer::open(&trim.path, Duration::from_secs_f32(trim.length), trim.track_names.clone());
-                self.player = Some((player, 0));
+                self.player = Some((open_player(trim), 0));
             }
             if let Some((player, last_serial)) = &mut self.player {
                 let snap = player.snapshot();
@@ -623,12 +612,16 @@ impl App {
         let ctx = ui.ctx().clone();
         let zoom = ctx.zoom_factor();
         let wanted = zoom_for(ctx.content_rect().size() * zoom);
-        let zooming = (wanted - zoom).abs() > 0.005;
+        let zooming = !hidden && (wanted - zoom).abs() > 0.005;
         if zooming {
             ctx.set_zoom_factor(wanted);
         }
 
-        draw(ui, state);
+        if hidden {
+            state.t = ui.input(|i| i.time);
+        } else {
+            draw(ui, state);
+        }
         if !(zooming && self.controls.window.is_none()) {
             pop_out(ui.ctx(), state, &mut self.controls, &self.icon);
         }
@@ -712,8 +705,7 @@ impl App {
                 Action::PlayToggle => {
                     if let Some(trim) = &mut state.trim {
                         if self.player.as_ref().is_none_or(|(p, _)| p.path() != trim.path) {
-                            let player = kaleido_engine::MediaPlayer::open(&trim.path, Duration::from_secs_f32(trim.length), trim.track_names.clone());
-                            self.player = Some((player, 0));
+                            self.player = Some((open_player(trim), 0));
                         }
                         if let Some((player, _)) = &self.player {
                             if trim.playing {
@@ -1129,7 +1121,8 @@ mod shots {
     /// the screenshot and profile menus open to `bar-menu.png` and `top-menu.png`; Studio
     /// with other steps of the mic chain open to `studio-input.png` and
     /// `studio-plugin.png`, and in smaller and wider windows to `studio-small.png` and
-    /// `studio-wide.png`.
+    /// `studio-wide.png`; with more scenes and profiles than their trays show at once,
+    /// Studio to `studio-many.png` and Settings to `settings-many.png`.
     #[test]
     fn render_window() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1291,6 +1284,15 @@ mod shots {
         page(Page::Studio);
         shot(vec2(1280.0, 800.0), "studio-small.png");
         shot(vec2(2400.0, 1000.0), "studio-wide.png");
+        {
+            let state = &mut *state.borrow_mut();
+            let more = ["Intermission", "Interview", "Credits"].map(|name| kaleido_engine::Scene { name: name.into(), layers: Vec::new() });
+            state.scenes.extend(more);
+            state.profiles.extend(["Valorant", "Minecraft", "Desktop capture"].map(String::from));
+        }
+        shot(design, "studio-many.png");
+        page(Page::Settings);
+        shot(design, "settings-many.png");
     }
 
     /// What Studio and Live show beyond the engine's made-up state: scenes with

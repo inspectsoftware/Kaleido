@@ -5,8 +5,8 @@
 use crate::{
     kit::{self, ico, *},
     layout::Body,
-    settings,
     state::{Action, FileKind, Page, State},
+    wall::to_settings,
 };
 use eframe::egui::{epaint::TextShape, text::LayoutJob, *};
 use kaleido_engine::LayerKind;
@@ -53,11 +53,6 @@ fn stack(column: Rect) -> [Rect; 2] {
 
 fn open(s: &mut State, page: Page) {
     (s.page, s.open) = (page, None);
-}
-
-fn open_settings(s: &mut State, section: &str) {
-    open(s, Page::Settings);
-    s.tab = settings::page_at(section);
 }
 
 fn hit(ui: &Ui, r: Rect, salt: impl Salt) -> Response {
@@ -286,7 +281,7 @@ fn profile_menu(ui: &Ui, resp: &Response, s: &mut State) {
     if let Some(i) = kit::menu(ui, resp, resp.rect, "Profile", &items) {
         match s.profiles.get(i) {
             Some(name) => s.actions.push(Action::LoadProfile(name.clone())),
-            None => open_settings(s, "Files"),
+            None => to_settings(s, "Profiles"),
         }
     }
 }
@@ -339,13 +334,13 @@ fn storage(ui: &Ui, r: Rect, s: &mut State) {
     label(3, "Clean up old files");
     let limit = s.limit().map_or_else(|| "Off".to_owned(), |bytes| format!("At {} GB", bytes >> 30));
     if link(ui, row(3).right_center(), "home-limit", &limit).on_hover_text("Past this, Kaleido deletes its oldest files").clicked() {
-        open_settings(s, "Files");
+        to_settings(s, "Files");
     }
 
     label(4, "Hotkeys");
     let set = s.hotkeys().iter().filter(|(_, keys)| keys.is_some()).count();
     if link(ui, row(4).right_center(), "home-hotkeys", &format!("{set} set")).clicked() {
-        open_settings(s, "Hotkeys");
+        to_settings(s, "Hotkeys");
     }
 
     label(5, "Starts with Windows");
@@ -403,7 +398,8 @@ fn recent_captures(ui: &Ui, r: Rect, s: &mut State) {
     }
     let shown = 4;
     let h = inner.height() / shown as f32;
-    for (i, item) in s.items.clone().into_iter().take(shown).enumerate() {
+    let newest: Vec<crate::state::Item> = s.items.iter().take(shown).cloned().collect();
+    for (i, item) in newest.into_iter().enumerate() {
         let row = Rect::from_min_size(pos2(inner.left(), inner.top() + h * i as f32), vec2(inner.width(), h)).shrink2(vec2(0.0, 0.5));
         if hover_row(ui, row, ("recent", i)).on_hover_text("Open in the library").clicked() {
             open(s, Page::Library);

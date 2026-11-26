@@ -1,10 +1,10 @@
 //! The Studio page, and the drawing helpers the overlay, the switcher and the
 //! older pages share.
 //!
-//! Studio is variant F's (`prototype/redesign/variant-f.html`): the scenes, the
-//! layers of the one on air and the sound tracks down the left; the program with
-//! the light of its own colours behind it, its tools and the microphone's chain
-//! in the centre; instant replay, recording and screenshots down the right.
+//! Studio: the scenes, the layers of the one on air and the sound tracks down
+//! the left; the program with the light of its own colours behind it, its tools
+//! and the microphone's chain in the centre; instant replay, recording and
+//! screenshots down the right.
 use crate::{
     kit, library,
     settings::{self, Ctl},
@@ -379,8 +379,6 @@ fn heard(s: &State, to: Heard) -> Vec<String> {
     s.snap.audio_apps.iter().filter(|(_, heard)| *heard == to).map(|(name, _)| name.clone()).collect()
 }
 
-// ---------------------------------------------------------------- Studio
-
 /// A step of the microphone's chain, in the order its sound goes through them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Step {
@@ -403,9 +401,9 @@ pub fn show(ui: &mut Ui, body: Body, s: &mut State) {
     also_panel(ui, body.centre, s);
 }
 
-/// Opens a page of the settings.
-pub(crate) fn to_settings(s: &mut State, page: &str) {
-    (s.page, s.tab, s.open) = (Page::Settings, settings::page_at(page), None);
+/// Opens a section of the settings.
+pub(crate) fn to_settings(s: &mut State, section: &str) {
+    (s.page, s.tab, s.open) = (Page::Settings, settings::section_at(section), None);
 }
 
 /// A menu of a setting's choices this PC can do, opened by a click on `resp`; a pick sets it.
@@ -441,9 +439,7 @@ fn row(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug, on: bool) -> Respons
     resp
 }
 
-// ---------------------------------------------------------------- the left column
-
-fn left(ui: &Ui, r: Rect, s: &mut State) {
+fn left(ui: &mut Ui, r: Rect, s: &mut State) {
     let scenes = Rect::from_min_size(r.min, vec2(r.width(), scenes_height(s)));
     scenes_tray(ui, scenes, s, false);
     let layer_rows = s.scenes.get(s.active_scene).map_or(0, |scene| scene.layers.len()) + 1;
@@ -455,14 +451,17 @@ fn left(ui: &Ui, r: Rect, s: &mut State) {
     sound_tray(ui, Rect::from_min_max(pos2(r.left(), layers.bottom() + 12.0), r.max), s);
 }
 
-/// The height of the scenes' tray: a row for each, and the transition under them.
+/// The most scenes the tray shows at once; more scroll inside it.
+const SCENE_ROWS: usize = 4;
+
+/// The height of the scenes' tray: a row for each up to `SCENE_ROWS`, and the transition under them.
 pub(crate) fn scenes_height(s: &State) -> f32 {
-    42.0 + 32.0 * s.scenes.len() as f32 + 31.0 + 36.0 + 8.0
+    42.0 + 32.0 * s.scenes.len().min(SCENE_ROWS) as f32 + 31.0 + 36.0 + 8.0
 }
 
 /// The scenes, the one on air marked: a click puts one on air. Under them, how
 /// one scene gives way to the next.
-pub(crate) fn scenes_tray(ui: &Ui, r: Rect, s: &mut State, live: bool) {
+pub(crate) fn scenes_tray(ui: &mut Ui, r: Rect, s: &mut State, live: bool) {
     let p = ui.painter().clone();
     let count = plural(s.scenes.len(), "scene", "scenes");
     let note = if live { "Click one to put it on air" } else { count.as_str() };
@@ -473,30 +472,37 @@ pub(crate) fn scenes_tray(ui: &Ui, r: Rect, s: &mut State, live: bool) {
     }
     let held = s.snap.recording.is_some() || s.snap.streaming.is_some();
     let mut put_on_air = None;
-    for (i, scene) in s.scenes.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(inner.left(), inner.top() + 32.0 * i as f32), vec2(inner.width(), 32.0));
-        let on = i == s.active_scene;
-        let resp = row(ui, r, ("scene", i), on);
-        let c = pos2(r.left() + 11.5, r.center().y);
-        if on {
-            kit::dot(&p, c, if held { RED } else { TXT });
-        } else {
-            kit::ring(&p, c);
+    let list = Rect::from_min_size(inner.min, vec2(inner.width(), 32.0 * s.scenes.len().min(SCENE_ROWS) as f32));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(list).id_salt(("scenes", live)));
+    let faded = ScrollArea::vertical().id_salt(("scenes-scroll", live)).auto_shrink(false).show(&mut child, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, scene) in s.scenes.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(vec2(list.width(), 32.0), Sense::hover());
+            let p = ui.painter();
+            let on = i == s.active_scene;
+            let resp = row(ui, r, ("scene", i), on);
+            let c = pos2(r.left() + 11.5, r.center().y);
+            if on {
+                kit::dot(p, c, if held { RED } else { TXT });
+            } else {
+                kit::ring(p, c);
+            }
+            let layers = p.text(pos2(r.right() - 8.0, r.center().y - 1.0), Align2::RIGHT_CENTER, plural(scene.layers.len(), "layer", "layers"), f(12.0), kit::MUTED);
+            let name = elide(p, &scene.name, f(13.0), layers.left() - r.left() - 34.0);
+            p.text(pos2(r.left() + 25.0, r.center().y - 1.0), Align2::LEFT_CENTER, name, f(13.0), TXT);
+            if resp.clicked() && !on {
+                put_on_air = Some(i);
+            }
+            if !on {
+                resp.on_hover_text("Put it on air");
+            }
         }
-        let layers = p.text(pos2(r.right() - 8.0, r.center().y - 1.0), Align2::RIGHT_CENTER, plural(scene.layers.len(), "layer", "layers"), f(12.0), kit::MUTED);
-        let name = elide(&p, &scene.name, f(13.0), layers.left() - r.left() - 34.0);
-        p.text(pos2(r.left() + 25.0, r.center().y - 1.0), Align2::LEFT_CENTER, name, f(13.0), TXT);
-        if resp.clicked() && !on {
-            put_on_air = Some(i);
-        }
-        if !on {
-            resp.on_hover_text("Put it on air");
-        }
-    }
+    });
+    kit::fade_scroll(child.painter(), &faded, kit::SURFACE);
     if let Some(i) = put_on_air {
         s.actions.push(Action::SwitchScene(i));
     }
-    let y = inner.top() + 32.0 * s.scenes.len() as f32;
+    let y = list.bottom();
     p.text(pos2(inner.left() + 8.0, y + 18.5), Align2::LEFT_CENTER, "Transition", f(12.0), FNT);
     let kinds = ["Cut", "Fade", "Slide", "Wipe"];
     let seg = Rect::from_min_size(pos2(inner.left() + 8.0, y + 31.0), vec2(kit::choice_w(ui, &kinds, 7.0, 3.0), 32.0));
@@ -676,19 +682,28 @@ fn set_gain(s: &mut State, feed: &Feed, at: f32) {
     s.changed = true;
 }
 
+/// The settings that let a track into instant replay (and so the stream) and into recordings.
+fn switches(feed: &Feed) -> Option<[&'static str; 2]> {
+    match feed {
+        Feed::Mix => Some(["audio.system", "rec.system"]),
+        Feed::Mic => Some(["audio.mic", "rec.mic"]),
+        Feed::Program(_) | Feed::Group => None,
+    }
+}
+
+/// Muted is silent everywhere: in instant replay, on the stream and in recordings.
 fn muted(s: &State, feed: &Feed) -> Option<bool> {
     match feed {
-        Feed::Mix => Some(!on(s, "audio.system")),
-        Feed::Mic => Some(!on(s, "audio.mic")),
         Feed::Program(name) => Some(s.app_gains.get(name).is_some_and(|gain| *gain < 0.001)),
         Feed::Group => None,
+        _ => switches(feed).map(|keys| keys.iter().all(|key| !on(s, key))),
     }
 }
 
 fn mute(s: &mut State, feed: &Feed) {
+    let heard = !muted(s, feed).unwrap_or(true);
     match feed {
-        Feed::Mix => flip(s, "audio.system"),
-        Feed::Mic => flip(s, "audio.mic"),
+        Feed::Mix | Feed::Mic => switches(feed).into_iter().flatten().for_each(|key| s.set(key, usize::from(!heard))),
         Feed::Program(name) if s.app_gains.get(name).is_some_and(|gain| *gain < 0.001) => drop(s.app_gains.remove(name)),
         Feed::Program(name) => drop(s.app_gains.insert(name.clone(), 0.0)),
         Feed::Group => return,
@@ -741,8 +756,6 @@ fn sound_tray(ui: &Ui, r: Rect, s: &mut State) {
         }
     }
 }
-
-// ---------------------------------------------------------------- the centre column
 
 fn centre(ui: &Ui, r: Rect, s: &mut State) {
     let chain = Rect::from_min_max(pos2(r.left(), r.bottom() - chain_height(s)), r.max);
@@ -1214,9 +1227,10 @@ fn switch_in(ui: &Ui, line: Rect, words: &str, key: &'static str, s: &mut State)
 fn step_controls(ui: &Ui, step: Step, lines: &[Rect], s: &mut State) {
     match step {
         Step::Input => {
+            let talk = s.get("mic.talk");
             choose_in(ui, lines[0], "Open", "mic.talk", s);
             let mut at = 1;
-            if s.get("mic.talk") != 0 {
+            if talk != 0 {
                 control_label(ui.painter(), lines[1], "Key");
                 let resp = kit::link(ui, pos2(lines[1].right() + 6.0, lines[1].center().y), "mic-key", &val(s, "mic.key"));
                 setting_menu(ui, &resp, lines[1], "The key", "mic.key", s);
@@ -1276,10 +1290,8 @@ fn step_controls(ui: &Ui, step: Step, lines: &[Rect], s: &mut State) {
     }
 }
 
-// ---------------------------------------------------------------- the right column
-
 fn right(ui: &Ui, r: Rect, s: &mut State) {
-    let replay = Rect::from_min_size(r.min, vec2(r.width(), 239.0));
+    let replay = Rect::from_min_size(r.min, vec2(r.width(), 263.0));
     let record = Rect::from_min_size(pos2(r.left(), replay.bottom() + 12.0), vec2(r.width(), 234.0));
     replay_tray(ui, replay, s);
     record_tray(ui, record, s);
@@ -1326,8 +1338,9 @@ fn replay_tray(ui: &Ui, r: Rect, s: &mut State) {
         None => "Off: nothing is kept".to_owned(),
     };
     p.text(pos2(big.right() + 12.0, big.bottom() - 9.0), Align2::LEFT_CENTER, elide(&p, &words, f(12.0), b.right() - big.right() - 12.0), f(12.0), FNT);
+    crate::chrome::replay_ticks(ui, Rect::from_min_max(pos2(b.left(), b.top() + 50.0), pos2(b.right(), b.top() + 62.0)), "studio-replay", s);
 
-    let y = b.top() + 60.0;
+    let y = b.top() + 84.0;
     p.text(pos2(b.left(), y), Align2::LEFT_CENTER, "Keep", f(12.0), FNT);
     let length = s.get("replay.length").min(crate::state::REPLAY_WORDS.len() - 1);
     kit::num(&p, pos2(b.right(), y), Align2::RIGHT_CENTER, crate::state::REPLAY_WORDS[length], 13.0, TXT);
@@ -1567,8 +1580,6 @@ fn shot_tray(ui: &Ui, r: Rect, s: &mut State) {
     }
 }
 
-// ---------------------------------------------------------------- also recorded
-
 fn also_id() -> Id {
     Id::NULL.with("wall-also")
 }
@@ -1674,5 +1685,53 @@ fn sources_editor(ui: &mut Ui, s: &mut State, m: usize) {
                 s.say("Every slot is taken: four sources can be captured beside the first", true);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout;
+    use std::{cell::RefCell, path::PathBuf, rc::Rc};
+
+    #[test]
+    fn the_microphone_opens_on_a_key_and_back() {
+        let mut made = State::new(PathBuf::from("C:\\Clips"));
+        made.open = Some(Step::Input);
+        let state = Rc::new(RefCell::new(made));
+        let (shown, mut ready) = (state.clone(), false);
+        let window = Rect::from_min_size(Pos2::ZERO, layout::DESIGN);
+        let page = Id::NULL.with("studio");
+        let mut harness = egui_kittest::Harness::builder().with_size(layout::DESIGN).build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                return kit::install(ui.ctx());
+            }
+            let ui = &mut ui.new_child(UiBuilder::new().max_rect(window).scope_id(page));
+            show(ui, layout::body(window, Page::Studio, false), &mut shown.borrow_mut());
+        });
+        harness.run_steps(2);
+        for (option, talk) in [(1usize, 1), (2, 2), (0, 0), (2, 2), (1, 1), (0, 0)] {
+            let at = harness.ctx.read_response(page.with(("choice", "mic.talk", option))).expect("the Open choice is drawn").rect.center();
+            harness.hover_at(at);
+            harness.drag_at(at);
+            harness.drop_at(at);
+            harness.run_steps(2);
+            assert_eq!(state.borrow().get("mic.talk"), talk);
+        }
+    }
+
+    #[test]
+    fn mute_silences_a_track_in_everything_kept() {
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("audio.mic", 0);
+        s.set("rec.mic", 1);
+        assert_eq!(muted(&s, &Feed::Mic), Some(false), "heard in recordings");
+        mute(&mut s, &Feed::Mic);
+        assert_eq!((s.get("audio.mic"), s.get("rec.mic")), (0, 0));
+        assert_eq!(muted(&s, &Feed::Mic), Some(true));
+        mute(&mut s, &Feed::Mic);
+        assert_eq!((s.get("audio.mic"), s.get("rec.mic")), (1, 1));
+        mute(&mut s, &Feed::Mix);
+        assert_eq!((s.get("audio.system"), s.get("rec.system")), (0, 0));
     }
 }

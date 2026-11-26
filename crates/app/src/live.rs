@@ -1,6 +1,5 @@
-//! The Live page, as variant F lays it out (`prototype/redesign/variant-f.html`):
-//! the scenes to put on air, the alerts and what goes on while live down the
-//! left; the program and where each track's sound goes in the centre; the
+//! The Live page: the scenes to put on air, the alerts and what goes on while
+//! live down the left; the program and where each track's sound goes in the centre; the
 //! stream, its destinations and its health down the right.
 use crate::{
     kit::*,
@@ -66,8 +65,6 @@ fn kv(ui: &Ui, r: Rect, salt: &str, label: &str, value: &str, tip: Option<&str>)
     }
 }
 
-// ---------------------------------------------------------------- the left column
-
 /// An alert set up: its setting, its file, and its key.
 struct Alert {
     key: &'static str,
@@ -88,7 +85,7 @@ fn alerts(s: &State) -> Vec<Alert> {
         .collect()
 }
 
-fn left(ui: &Ui, r: Rect, s: &mut State) {
+fn left(ui: &mut Ui, r: Rect, s: &mut State) {
     let scenes = Rect::from_min_size(r.min, vec2(r.width(), wall::scenes_height(s)));
     wall::scenes_tray(ui, scenes, s, true);
     let while_h = 50.0 + 25.0 * 8.0;
@@ -209,8 +206,6 @@ fn while_live(ui: &Ui, r: Rect, s: &mut State) {
         s.set("mic.talk", if s.get("mic.talk") == 1 { 0 } else { 1 });
     }
 }
-
-// ---------------------------------------------------------------- the centre column
 
 /// Where the program's sound goes: into recordings, into clips, onto the stream.
 const OUTS: [(&str, Color32); 3] = [("Recording", REC), ("Clips", CLIP), ("Stream", STREAM)];
@@ -392,8 +387,6 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
     }
     routing(ui, sound, s);
 }
-
-// ---------------------------------------------------------------- the right column
 
 /// A place the stream goes: the one set on the Stream page, then the extra ones.
 struct Destination {

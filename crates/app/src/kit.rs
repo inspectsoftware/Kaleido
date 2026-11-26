@@ -2,8 +2,7 @@
 //! Each widget paints into a rect it is given and reports the click, so a surface
 //! owns its whole layout.
 //!
-//! The look is variant F of the redesign (`prototype/redesign/variant-f.html`, chosen
-//! 2026-11-27): a black dotted canvas, trays of one grey on it, and steps of lighter
+//! The look: a black dotted canvas, trays of one grey on it, and steps of lighter
 //! grey for what sits in a tray. White is what matters or what is on. Red is only a
 //! recording or a stream in progress and what went wrong; four quiet kind colours
 //! tell clips, recordings, screenshots and streams apart.

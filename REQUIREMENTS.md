@@ -210,7 +210,7 @@ wait until the engine is competitive.
 - [x] Storage usage indicator
 - [~] Buffer health monitoring: encoded frame rate and dropped frames
 - [x] Automatic buffer recovery
-- [x] Replay preview: Peek, in Studio's instant replay tray, decodes a moment back in the replay buffer and shows it in place of the program, with one click back to live
+- [x] Replay preview: click or drag across the live instant-replay buffer bar (the ticks in Studio's instant replay tray and in the control bar, docked or popped out), or click Peek, to decode and preview that point in the replay buffer directly inside the Studio preview, with one click back to live
 - [x] Replay trimming: the library's trim view
 - [~] Save replay as GIF: from the trim view, the part between the two ends, up to
       30 s, 15 pictures a second, 480 pixels at most. For videos Windows can decode:
@@ -394,7 +394,8 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Basic trimming: a copy of the part between two marks, with every audio track,
       nothing encoded again. It starts on the keyframe at or before the start mark,
       up to 2 s earlier
-- [x] Clip deletion: to the Recycle Bin, also with Del in the library; Ctrl C copies
+- [x] Clip deletion: to the Recycle Bin, also with Del in the library (once per press,
+      then the file beside it is picked; with nothing picked, nothing); Ctrl C copies
       what is picked, and a right click on a file opens a menu of what can be done to it
 - [x] Batch export: Ctrl and a click picks several files; they can be copied to the
       clipboard, copied to a folder, moved to the Recycle Bin or made favorites together

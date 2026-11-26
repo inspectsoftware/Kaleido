@@ -1,7 +1,6 @@
 //! What every page sits in: the top cluster (the name, the five pages, the privacy
 //! shield, what Discord sees and the profile), the control bar docked under the
-//! centre column, and the quiet stats in the bottom corners. Each control here does
-//! what the same control did on the old wall's header and tiles.
+//! centre column, and the quiet stats in the bottom corners.
 use crate::{
     kit::{self, ico, *},
     layout::Body,
@@ -242,7 +241,7 @@ pub fn bar(ui: &Ui, window: Rect, body: &Body, s: &mut State) {
     if pop.show(ui, pop_at, "pop-out").on_hover_text("Pop the controls out into a small window that stays on top of your game").clicked() {
         (s.popped, s.changed) = (true, true);
     }
-    replay_strip(&p, Rect::from_min_max(pos2(save_at.right() + 6.0 + 6.0, row1.top()), pos2(pop_at.left() - 6.0 - 6.0, row1.bottom())), s, false);
+    replay_strip(ui, Rect::from_min_max(pos2(save_at.right() + 6.0 + 6.0, row1.top()), pos2(pop_at.left() - 6.0 - 6.0, row1.bottom())), s, false);
 
     controls(ui, &p, Rows::Docked(row2), s);
 }
@@ -290,7 +289,7 @@ pub fn window(ui: &Ui, s: &mut State) -> f32 {
 
     let row = |i: f32| Rect::from_min_size(pos2(full.left() + 10.0, strip.bottom() + 10.0 + i * 42.0), vec2(full.width() - 20.0, 34.0));
     let save_at = save_clip(ui, row(0.0).min, s);
-    replay_strip(&p, Rect::from_min_max(pos2(save_at.right() + 6.0 + 6.0, row(0.0).top()), row(0.0).max), s, true);
+    replay_strip(ui, Rect::from_min_max(pos2(save_at.right() + 6.0 + 6.0, row(0.0).top()), row(0.0).max), s, true);
     controls(ui, &p, Rows::Popped(row(1.0), row(2.0)), s);
     outline(&p, full, 0.0, 1.0, STROKE_HI);
 
@@ -317,9 +316,10 @@ fn save_clip(ui: &Ui, at: Pos2, s: &mut State) -> Rect {
     save_at
 }
 
-/// Instant replay at a glance: a tick for each part of what it keeps, filled as
-/// far as it is kept. `short` leaves out its name and the memory it takes.
-fn replay_strip(p: &Painter, r: Rect, s: &State, short: bool) {
+/// Instant replay at a glance: its ticks, and how much it keeps. `short` leaves
+/// out its name and the memory it takes.
+fn replay_strip(ui: &Ui, r: Rect, s: &mut State, short: bool) {
+    let p = ui.painter();
     let y = r.center().y;
     dot(p, pos2(r.left() + 3.5, y), CLIP);
     let label = if short { Rect::from_min_size(pos2(r.left(), y), vec2(7.0, 0.0)) } else { p.text(pos2(r.left() + 17.0, y - 1.0), Align2::LEFT_CENTER, "Instant replay", f(SMALL), MUTED) };
@@ -332,16 +332,42 @@ fn replay_strip(p: &Painter, r: Rect, s: &State, short: bool) {
     let words_r = p.text(pos2(r.right(), y - 1.0), Align2::RIGHT_CENTER, &words, f(SMALL), FAINT);
     let time_r = if time.is_empty() { words_r } else { num(p, pos2(words_r.left() - 6.0, y), Align2::RIGHT_CENTER, &time, SMALL, TEXT) };
     let ticks = Rect::from_min_max(pos2(label.right() + 10.0, y - 6.0), pos2(time_r.left() - 10.0, y + 6.0));
-    let count = ((ticks.width() + 2.0) / 7.0).round().max(8.0) as usize;
-    let filled = (count as f32 * s.kept() as f32 / s.replay_length().as_secs().max(1) as f32).round() as usize;
-    let w = (ticks.width() - 2.0 * (count - 1) as f32) / count as f32;
+    replay_ticks(ui, ticks, "replay-strip", s);
+}
+
+/// A tick for each part of what instant replay can keep, filled as far as it is
+/// kept. A click or a drag along it shows that moment in place of the program.
+pub(crate) fn replay_ticks(ui: &Ui, r: Rect, salt: impl Salt, s: &mut State) {
+    let count = ((r.width() + 2.0) / 7.0).round().max(8.0) as usize;
+    let length = s.replay_length().as_secs().max(1) as f32;
+    let kept = s.kept();
+    let filled = (count as f32 * kept as f32 / length).round() as usize;
+    let w = (r.width() - 2.0 * (count - 1) as f32) / count as f32;
     if w <= 0.5 {
         return;
     }
     for i in 0..count {
-        let tick = Rect::from_min_size(pos2(ticks.left() + i as f32 * (w + 2.0), ticks.top()), vec2(w, ticks.height()));
-        p.rect_filled(tick, 1.5, if i < filled { MUTED } else { NESTED });
+        let tick = Rect::from_min_size(pos2(r.left() + i as f32 * (w + 2.0), r.top()), vec2(w, r.height()));
+        ui.painter().rect_filled(tick, 1.5, if i < filled { MUTED } else { NESTED });
     }
+    if s.snap.replay.is_none() || kept < 2 {
+        return;
+    }
+    let resp = ui.interact(r.expand2(vec2(0.0, 6.0)), id(salt), Sense::click_and_drag()).on_hover_text("Click or drag to see that moment of what is kept");
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let Some(at) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) else { return };
+    if resp.clicked() || s.t - s.replay_preview_asked > 0.25 {
+        s.replay_preview_asked = s.t;
+        s.actions.push(Action::PreviewReplay(moment_back((at.x - r.left()) / r.width(), kept, length)));
+    }
+}
+
+/// How far back the moment at `along` (0 to 1) of the ticks is, when `kept` of `length` seconds are kept.
+fn moment_back(along: f32, kept: u64, length: f32) -> std::time::Duration {
+    let back = kept as f32 - along.clamp(0.0, 1.0) * length;
+    std::time::Duration::from_secs(back.round().clamp(1.0, kept as f32) as u64)
 }
 
 /// Where the controls under Save clip go.
@@ -514,5 +540,39 @@ pub fn corners(ui: &Ui, window: Rect, s: &State) {
         let y = top + row_h * (i as f32 + 0.5);
         p.text(pos2(label_x, y), Align2::LEFT_CENTER, *label, f(SMALL), FAINT);
         num(p, pos2(right_x, y), Align2::RIGHT_CENTER, value, SMALL, MUTED);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+
+    #[test]
+    fn a_click_on_instant_replays_ticks_shows_that_moment() {
+        let mut made = State::new(PathBuf::from("C:\\Clips"));
+        made.snap.replay = Some((Duration::from_secs(60), 0));
+        made.popped = true;
+        assert_eq!(made.replay_length(), Duration::from_secs(120));
+        let state = Rc::new(RefCell::new(made));
+        let (shown, mut ready) = (state.clone(), false);
+        let mut harness = egui_kittest::Harness::builder().with_size(CONTROLS_SIZE).build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                return kit::install(ui.ctx());
+            }
+            window(ui, &mut shown.borrow_mut());
+        });
+        harness.run_steps(2);
+        let ticks = harness.ctx.read_response(id("replay-strip")).expect("the ticks take clicks").rect;
+        for (along, back) in [(0.25, 30), (0.0, 60), (0.9, 1)] {
+            state.borrow_mut().actions.clear();
+            let at = pos2(ticks.left() + along * ticks.width(), ticks.center().y);
+            harness.hover_at(at);
+            harness.drag_at(at);
+            harness.drop_at(at);
+            harness.run_steps(2);
+            let asked: Vec<Duration> = state.borrow().actions.iter().filter_map(|action| if let Action::PreviewReplay(back) = action { Some(*back) } else { None }).collect();
+            assert_eq!(asked, [Duration::from_secs(back)], "a click {along} along");
+        }
     }
 }

@@ -27,8 +27,8 @@ use windows::{
                 SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW,
             },
             WindowsAndMessaging::{
-                EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos,
-                WDA_EXCLUDEFROMCAPTURE, WS_EX_TOOLWINDOW,
+                EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos,
+                WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             },
         },
     },
@@ -99,6 +99,18 @@ pub fn own_window(wanted: &str) -> Option<HWND> {
 pub fn keep_out_of_capture(window: HWND) {
     unsafe {
         let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
+    }
+}
+
+/// A click on a window leaves the program in front where it is, as with the
+/// on-screen keyboard. winit writes the extended style anew whenever it changes
+/// the window (shown, on top or not), so this is called again after it.
+pub fn never_activate(window: HWND) {
+    unsafe {
+        let style = GetWindowLongW(window, GWL_EXSTYLE);
+        if style as u32 & WS_EX_NOACTIVATE.0 == 0 {
+            SetWindowLongW(window, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as i32);
+        }
     }
 }
 

@@ -1,7 +1,6 @@
-//! The settings as data, and the Settings page as variant F lays it out: the
-//! sections on the left, the one picked as a sheet of settings in the middle,
-//! the profiles and the hotkeys on the right. Every setting listed here works.
-//! One that does not work yet is not listed.
+//! The settings as data, and the Settings page: the sections on the left, the
+//! one picked as a sheet of settings in the middle, the profiles and the hotkeys
+//! on the right.
 use crate::{
     kit,
     state::{Action, EXTRAS, Extra, PROGRAM_TRACKS, State},
@@ -1251,22 +1250,37 @@ pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
     });
     kit::fade_scroll(child.painter(), &faded, kit::SURFACE);
 
-    let profiles_h = 42.0 + s.profiles.len().max(1) as f32 * 46.0 + 56.0;
+    let profiles_h = 42.0 + s.profiles.len().clamp(1, PROFILE_ROWS) as f32 * 46.0 + 56.0;
     let profiles_r = Rect::from_min_size(body.right.min, vec2(body.right.width(), profiles_h));
     profiles_tray(ui, profiles_r, s);
     hotkeys_tray(ui, Rect::from_min_max(pos2(body.right.left(), profiles_r.bottom() + 12.0), body.right.max), s);
 }
 
+/// The most profiles the tray shows at once; more scroll inside it.
+const PROFILE_ROWS: usize = 4;
+
 fn profiles_tray(ui: &mut Ui, r: Rect, s: &mut State) {
     let p = ui.painter().clone();
     let inner = kit::tray(&p, r, kit::TEXT, "Profiles", "");
-    let rules = s.profile_rules();
-    let mut y = inner.top();
     if s.profiles.is_empty() {
-        p.text(pos2(inner.left() + 8.0, y + 23.0), Align2::LEFT_CENTER, "None saved yet", kit::f(kit::BODY), kit::FAINT);
+        p.text(pos2(inner.left() + 8.0, inner.top() + 23.0), Align2::LEFT_CENTER, "None saved yet", kit::f(kit::BODY), kit::FAINT);
     }
+    let list = Rect::from_min_size(inner.min, vec2(inner.width(), 46.0 * s.profiles.len().min(PROFILE_ROWS) as f32));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(list).id_salt("profiles-tray"));
+    let faded = ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        profile_rows(ui, s);
+    });
+    kit::fade_scroll(child.painter(), &faded, kit::SURFACE);
+    let line = Rect::from_min_max(pos2(inner.left() + 8.0, r.bottom() - 46.0), pos2(inner.right() - 8.0, r.bottom() - 14.0));
+    save_profile_row(ui, line, s, "tray-profile-save");
+}
+
+fn profile_rows(ui: &mut Ui, s: &mut State) {
+    let rules = s.profile_rules();
     for (i, name) in s.profiles.clone().iter().enumerate() {
-        let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 46.0));
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+        let p = ui.painter();
         let active = s.active_profile.as_ref() == Some(name);
         let resp = kit::list_row(ui, row, ("profile", i), active);
         p.text(pos2(row.left() + 15.0, row.center().y), Align2::CENTER_CENTER, kit::ico::GAME, kit::icon(14.0), kit::FAINT);
@@ -1283,10 +1297,7 @@ fn profiles_tray(ui: &mut Ui, r: Rect, s: &mut State) {
             Some(3) => s.actions.push(Action::DeleteProfile(name.clone())),
             _ => {}
         }
-        y += 46.0;
     }
-    let line = Rect::from_min_max(pos2(inner.left() + 8.0, r.bottom() - 46.0), pos2(inner.right() - 8.0, r.bottom() - 14.0));
-    save_profile_row(ui, line, s, "tray-profile-save");
 }
 
 fn hotkeys_tray(ui: &mut Ui, r: Rect, s: &mut State) {
@@ -1331,6 +1342,19 @@ mod tests {
                     assert!(keys.iter().all(|key| item_at(key).is_some()));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_link_to_a_section_opens_the_section_of_that_name() {
+        let sources = [include_str!("wall.rs"), include_str!("live.rs"), include_str!("home.rs"), include_str!("chrome.rs"), include_str!("settings.rs")];
+        let calls = ["to_settings(s, \"", "section_at(\""];
+        let names: Vec<&str> = sources.iter().flat_map(|source| calls.iter().flat_map(move |call| source.match_indices(call).map(move |(at, _)| source[at + call.len()..].split('"').next().unwrap()))).collect();
+        assert!(names.len() >= 15, "{names:?}");
+        for name in names {
+            let mut s = State::new(std::path::PathBuf::from("C:\\Clips"));
+            crate::wall::to_settings(&mut s, name);
+            assert_eq!(SECTIONS[s.tab].0, name);
         }
     }
 

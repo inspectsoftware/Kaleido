@@ -163,7 +163,8 @@ control on the right), groups under headings, Reset this page, and for instant r
 and recording a note of what they make ("Alt + C saves a 2:00 clip of about 300 MB"),
 from the rate instant replay is really writing, else the bit rate set, else what the
 quality makes at that size. On the right the Profiles tray (each profile, the one in
-use, the programs that pick it, these settings saved as a new one) and the Hotkeys
+use, the programs that pick it, four rows at most with more scrolling inside, these
+settings saved as a new one) and the Hotkeys
 tray (every hotkey as keys; a click, then the new keys). The settings themselves stay
 in `settings::PAGES`, by page and group, which the Studio's tiles also show;
 `settings::SECTIONS` says which groups each section shows, and every group is in one.
@@ -222,7 +223,9 @@ that does not fit opens over the controls and the window grows to show it whole.
 `main::pop_out` shows it as an egui immediate viewport, borderless, at the main
 window's zoom. It is made hidden, found by its title among this thread's windows
 (`win::own_window`), kept out of capture (`WDA_EXCLUDEFROMCAPTURE`, like the overlay
-and the switcher), put where it was (`State::popped_at`, screen pixels; `win::place`
+and the switcher), never brought to the front by a click (`WS_EX_NOACTIVATE`, set
+again after each change winit makes to the window, which writes its style anew), so
+the game stays in front and a window shot still takes it, put where it was (`State::popped_at`, screen pixels; `win::place`
 moves it wholly onto the display most of it is on, or with nowhere stored or no such
 display to the bottom right corner of the main window's display; again whenever its
 size changes), and then shown. It is made once the main window's zoom has settled.
@@ -234,22 +237,28 @@ runs that pass whenever the popped window is visible: while the main window is
 minimised (it runs the UI of a hidden viewport with a visible child) and while it is
 in the tray (Windows reports no occlusion, so the hidden window still counts as
 shown, and eframe paints invisible windows directly); each input to the popped window
-asks the main one to repaint. `win::window_occluded` leaves the popped window out
-when it looks for the main one. In the
+asks the main one to repaint. While the main window is hidden or minimised, that pass
+draws no page, asks the engine for no preview and changes no zoom: it keeps the time,
+draws the popped window and carries out its actions, at the pace of a covered window.
+`win::window_occluded` leaves the popped window out when it looks for the main one. In the
 top cluster, the shield turns the privacy shield (`privacy.on`) on and off, "Discord
 sees" names what the output window shows and opens the switcher (`Shared::choose_asked`),
-and the profile menu loads a profile or opens the Files page where they are kept.
+and the profile menu loads a profile or opens the Profiles section of Settings.
 
 **Studio** (`wall.rs`) is where the program is built and watched. Down the left: the
-scenes (a click puts one on air, `Action::SwitchScene`; + opens the Scenes page,
+scenes (four rows at most, more scroll inside the tray so the trays under it keep
+their rows; a click puts one on air, `Action::SwitchScene`; + opens the Scenes page,
 where a new one is named; the transition and its length, `scene.transition` and
 `scene.duration`), the layers of the scene on air, bottom first (the eye shows or
 hides one; its menu moves or removes it; "Add a source" adds the capture, a colour
 or a picture, and sends text and web pages to the Scenes page, where they are typed),
 and the sound: instant replay's tracks as `audio.tracks` lays them out, each with
 its loudness, its level as a white tick dragged along the bar (the gain knobs for
-the mix and the microphone, `State::app_gains` for a program) and its mute
-(`audio.system`, `audio.mic`, or a program's gain at nothing); the note opens the
+the mix and the microphone, `State::app_gains` for a program) and its mute (for the
+mix `audio.system` and `rec.system` together, for the microphone `audio.mic` and
+`rec.mic`: a muted track is silent in instant replay, on the stream and in recordings
+alike, and shows muted only while it is off in all of them; for a program its gain at
+nothing); the Live page's grid sets each place apart. The note opens the
 tracks setting. In the centre: the scene's name and where the program is kept, the
 program with its glow, the dashed outlines of the scene's layers and of where alerts
 show (`alert.place`, `alert.size`), and quiet tags for recording, a replay peek (a
@@ -263,12 +272,17 @@ the EQ, even out and never clip (and bookmarking shouts), the VST3 plugin when o
 chosen, and the Mic track (its level, ducking, monitoring). A click on a step shows its
 controls on the right (`State::open`); Talk, Gate and Monitor are chips under them,
 Edit opens the Sound page and + Plugin picks a plugin. Down the right: instant replay
-(on and off, what it keeps, Keep, what the clip key saves, Peek, the save sound, what
+(on and off, what it keeps and its ticks, Keep, what the clip key saves, Peek, the save sound, what
 happens after a save; its … menu changes its picture a click at a time), recording
 (its time, pause and stop or record, what it records, its picture as a grid of cells
 and chips, each a menu of its setting; its … menu the countdown and starting by
 itself) and screenshots (PNG or JPEG, the three kinds with their keys, and the last
-one, which opens in the library, with Copy text, which reads its text).
+one, which opens in the library, with Copy text, which reads its text). Instant
+replay's ticks, there and in the control bar (docked or popped out), take a click or
+a drag (`chrome::replay_ticks`): the moment under the pointer, of what is kept, is
+decoded (`Action::PreviewReplay`, at most four times a second while dragging) and
+shown in place of the program, as Peek shows the moment halfway back (at most 15
+seconds); the replay tag over the picture goes back to live.
 
 Instant replay's and recording's … menus also open a panel over the picture that
 picks under "Also captured" up to four sources to record beside the main one
@@ -445,8 +459,12 @@ favourites and tags are lines in the settings file.
   Discord (a video), open in its program, copy, show in Explorer, check the file is
   whole (a video), delete to the Recycle Bin.
 - A card's right click opens a menu of all of it; with several picked, of what can
-  be done to all of them. Ctrl C copies what is picked, Del sends it to the Recycle
-  Bin and Space plays and pauses, while no text field has the keyboard.
+  be done to all of them; it is the menu of the file it was opened on (a card is
+  known by its file, not its place in the strip), and closes if that file goes.
+  Ctrl C copies what is picked, Del sends it to the Recycle Bin and picks the file
+  beside it, or none, and Space plays and pauses, while no text field has the
+  keyboard; a key held down acts once. The newest file is picked when the page
+  opens and never otherwise, so Del with nothing picked does nothing.
 - What a file holds comes from `kaleido_engine::probe`, read on a thread of the
   library's own and kept until the file changes. A file written to in the last few
   seconds is left alone.
@@ -491,7 +509,8 @@ favourites and tags are lines in the settings file.
   `home-popped.png`) and the window it pops out into, drawn on its own
   (`popped-window.png`; with the screenshot menu open, `popped-window-menu.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and
   profile menus open (`bar-menu.png`, `top-menu.png`), Studio with other steps of its mic
-  chain open and at other sizes (`studio-*.png`), and the overlay, painted
+  chain open, at other sizes and with more scenes than its tray shows (`studio-*.png`),
+  Settings with more profiles than its tray shows (`settings-many.png`), and the overlay, painted
   on the CPU, to `overlay.png`, which must match egui's own render of it, and the
   switcher, painted on the CPU, to
   `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,

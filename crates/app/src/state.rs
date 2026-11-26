@@ -372,9 +372,6 @@ pub struct State {
     /// Bytes free on the drive the output folder is on.
     pub free: Option<u64>,
     pub preview: Option<eframe::egui::TextureHandle>,
-    /// What the output window for Discord shows now, taken from it twice a
-    /// second: the window itself is out of sight, so this is where it is seen.
-    pub on_air: Option<eframe::egui::TextureHandle>,
     pub active_profile: Option<String>,
     pub profiles: Vec<String>,
     pub profile_draft: String,
@@ -457,7 +454,6 @@ impl State {
             thumbs: None,
             free: None,
             preview: None,
-            on_air: None,
             active_profile: None,
             profiles: Vec::new(),
             profile_draft: String::new(),

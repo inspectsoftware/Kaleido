@@ -258,7 +258,7 @@ const DAY: f32 = 20.0;
 pub fn show(ui: &mut Ui, body: Body, s: &mut State) {
     s.read_new();
     let shown = s.shown();
-    if s.selected.is_none() {
+    if just_opened(ui) && s.selected.is_none() {
         s.selected = shown.first().map(|&i| s.items[i].path.clone());
     }
     if s.trim.as_ref().is_some_and(|trim| Some(&trim.path) != s.selected.as_ref()) {
@@ -293,11 +293,20 @@ pub fn show(ui: &mut Ui, body: Body, s: &mut State) {
     }
 }
 
+/// The page was not drawn in the pass before this one.
+fn just_opened(ui: &Ui) -> bool {
+    let (id, pass) = (Id::NULL.with("library-drawn"), ui.ctx().cumulative_pass_nr());
+    let last = ui.data(|data| data.get_temp::<u64>(id));
+    ui.data_mut(|data| data.insert_temp(id, pass));
+    last.is_none_or(|last| last + 1 < pass)
+}
+
 fn keys(ui: &Ui, s: &mut State, item: &Item) {
     if ui.ctx().egui_wants_keyboard_input() || s.annotate.is_some() {
         return;
     }
-    let (copy, delete, space) = ui.input(|i| (i.events.iter().any(|event| matches!(event, Event::Copy)), i.key_pressed(Key::Delete), i.key_pressed(Key::Space)));
+    let first_press = |i: &InputState, wanted: Key| i.events.iter().any(|event| matches!(event, Event::Key { key, pressed: true, repeat: false, .. } if *key == wanted));
+    let (copy, delete, space) = ui.input(|i| (i.events.iter().any(|event| matches!(event, Event::Copy)), first_press(i, Key::Delete), first_press(i, Key::Space)));
     if copy {
         run(s, item, Do::CopyFile);
     }
@@ -395,6 +404,9 @@ fn run(s: &mut State, item: &Item, what: Do) {
             if s.trim.as_ref().is_some_and(|trim| files.contains(&trim.path)) {
                 s.end_trim();
             }
+            let shown = s.shown();
+            let neighbour = shown.iter().position(|&i| s.items[i].path == path).and_then(|at| shown[at + 1..].iter().chain(shown[..at].iter().rev()).map(|&i| &s.items[i].path).find(|other| !files.contains(other)).cloned());
+            (s.selected, s.also) = (neighbour, Default::default());
             s.actions.push(if files.len() == 1 { Action::Delete(path) } else { Action::DeleteMany(files) });
         }
     }
@@ -457,7 +469,7 @@ fn menu_for(s: &State, item: &Item) -> Vec<(String, &'static str, Option<Do>)> {
 
 fn context_menu(ui: &Ui, resp: &Response, s: &mut State, item: &Item) {
     let anchor = ui.interact(Rect::NOTHING, resp.id.with("context"), Sense::hover());
-    let (open_id, at_id) = (anchor.id.with("menu"), anchor.id.with("at"));
+    let (open_id, at_id, target_id) = (anchor.id.with("menu"), anchor.id.with("at"), anchor.id.with("target"));
     if resp.secondary_clicked() {
         if !s.picked_files().contains(&item.path) {
             s.pick(&item.path, false);
@@ -466,10 +478,15 @@ fn context_menu(ui: &Ui, resp: &Response, s: &mut State, item: &Item) {
         ui.data_mut(|data| {
             data.insert_temp(open_id, true);
             data.insert_temp(at_id, at);
+            data.insert_temp(target_id, item.path.clone());
         });
         return;
     }
     if !ui.data(|data| data.get_temp::<bool>(open_id)).unwrap_or(false) {
+        return;
+    }
+    if ui.data(|data| data.get_temp::<PathBuf>(target_id)).as_ref() != Some(&item.path) {
+        ui.data_mut(|data| data.insert_temp(open_id, false));
         return;
     }
     let at = ui.data(|data| data.get_temp::<Pos2>(at_id)).unwrap_or(resp.rect.center());
@@ -808,7 +825,7 @@ fn video_transport(ui: &Ui, r: Rect, s: &mut State, item: &Item) {
             } else {
                 ui.data_mut(|data| data.insert_temp(pending, i));
             }
-        } else if live {
+        } else {
             s.actions.push(Action::PlayMute);
         }
     }
@@ -1039,7 +1056,7 @@ fn crop(size: Vec2, frame: Vec2) -> Rect {
 fn card(ui: &Ui, r: Rect, s: &mut State, session: &Session) -> bool {
     let i = session.primary;
     let item = s.items[i].clone();
-    let resp = ui.interact(r, ui.scope_id().with(("file", i)), Sense::click());
+    let resp = ui.interact(r, ui.scope_id().with(("file", &item.path)), Sense::click());
     let picked = session.angles.iter().any(|&a| {
         let path = &s.items[a].path;
         s.selected.as_ref() == Some(path) || s.also.contains(path)
@@ -1103,7 +1120,7 @@ fn card(ui: &Ui, r: Rect, s: &mut State, session: &Session) -> bool {
     let favourite = s.favorites.contains(&item.path);
     if favourite || resp.hovered() || ui.rect_contains_pointer(r) {
         let star = Rect::from_min_size(pos2(pic.right() - 26.0, pic.top() + 4.0), vec2(22.0, 22.0));
-        let hit = ui.interact(star, ui.scope_id().with(("star", i)), Sense::click());
+        let hit = ui.interact(star, ui.scope_id().with(("star", &item.path)), Sense::click());
         if favourite || hit.hovered() || ui.rect_contains_pointer(r) {
             p.rect_filled(star, 6.0, Color32::from_rgba_unmultiplied(6, 6, 7, 204));
             p.text(star.center(), Align2::CENTER_CENTER, if favourite { ico::STAR_FILL } else { ico::STAR }, icon(12.0), if favourite || hit.hovered() { TEXT } else { MUTED });
@@ -1562,6 +1579,93 @@ mod tests {
 
     fn mk(name: &str, app: &str, kind: FileKind) -> Item {
         Item { path: PathBuf::from(format!("C:\\Clips\\{app}\\{name}.mp4")), name: name.into(), app: app.into(), kind, bytes: 1000, modified: SystemTime::UNIX_EPOCH }
+    }
+
+    #[test]
+    fn del_deletes_the_picked_file_once_and_never_one_picked_for_it() {
+        use crate::{layout, state::Page};
+        use std::{cell::RefCell, rc::Rc};
+        let mut made = State::new(PathBuf::from("C:\\Clips"));
+        made.items = ["A", "B", "C"].map(|name| mk(name, "Game", FileKind::Clip)).to_vec();
+        let paths: Vec<PathBuf> = made.items.iter().map(|item| item.path.clone()).collect();
+        let state = Rc::new(RefCell::new(made));
+        let (shown, mut ready) = (state.clone(), false);
+        let window = Rect::from_min_size(Pos2::ZERO, layout::DESIGN);
+        let mut harness = egui_kittest::Harness::builder().with_size(layout::DESIGN).build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                return kit::install(ui.ctx());
+            }
+            let ui = &mut ui.new_child(UiBuilder::new().max_rect(window));
+            show(ui, layout::body(window, Page::Library, false), &mut shown.borrow_mut());
+        });
+        let deleted = |state: &Rc<RefCell<State>>| state.borrow_mut().actions.drain(..).filter_map(|action| if let Action::Delete(path) = action { Some(path) } else { None }).collect::<Vec<_>>();
+        harness.run_steps(2);
+        assert_eq!(state.borrow().selected.as_ref(), Some(&paths[0]), "the newest is picked when the page opens");
+
+        deleted(&state);
+        let delete = |pressed: bool| Event::Key { key: Key::Delete, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        harness.event(delete(true));
+        harness.run_steps(2);
+        assert_eq!(deleted(&state), [paths[0].clone()]);
+        assert_eq!(state.borrow().selected.as_ref(), Some(&paths[1]), "its neighbour is picked after it");
+        for _ in 0..3 {
+            harness.event(delete(true));
+            harness.run_steps(1);
+        }
+        harness.event(delete(false));
+        harness.run_steps(2);
+        assert!(deleted(&state).is_empty(), "a held key deletes nothing more");
+
+        let left = state.borrow().items[1..].to_vec();
+        state.borrow_mut().apply_scan(left);
+        state.borrow_mut().selected = None;
+        harness.run_steps(2);
+        harness.key_press(Key::Delete);
+        harness.run_steps(2);
+        assert!(state.borrow().selected.is_none(), "nothing is picked again while the page stays open");
+        assert!(deleted(&state).is_empty(), "Del with nothing picked deletes nothing");
+    }
+
+    #[test]
+    fn a_files_menu_stays_with_its_file_when_a_new_one_arrives() {
+        use crate::{layout, state::Page};
+        use std::{cell::RefCell, rc::Rc};
+        let mut made = State::new(PathBuf::from("C:\\Clips"));
+        made.items = ["B", "C"].map(|name| mk(name, "Game", FileKind::Clip)).to_vec();
+        let target = made.items[1].path.clone();
+        let state = Rc::new(RefCell::new(made));
+        let (shown, mut ready) = (state.clone(), false);
+        let window = Rect::from_min_size(Pos2::ZERO, layout::DESIGN);
+        let body = layout::body(window, Page::Library, false);
+        let mut harness = egui_kittest::Harness::builder().with_size(layout::DESIGN).build_ui(move |ui| {
+            if !std::mem::replace(&mut ready, true) {
+                return kit::install(ui.ctx());
+            }
+            let ui = &mut ui.new_child(UiBuilder::new().max_rect(window));
+            show(ui, body, &mut shown.borrow_mut());
+        });
+        harness.run_steps(2);
+        let card = |i: f32| pos2(body.centre.left() + 4.0 + i * (CARD.x + 8.0) + CARD.x / 2.0, body.centre.bottom() - 20.0);
+        let right_click = |pressed| Event::PointerButton { pos: card(1.0), button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        harness.hover_at(card(1.0));
+        harness.event(right_click(true));
+        harness.event(right_click(false));
+        harness.run_steps(2);
+        assert_eq!(state.borrow().selected.as_ref(), Some(&target));
+
+        let mut items = vec![mk("A", "Game", FileKind::Clip)];
+        items.extend(state.borrow().items.iter().cloned());
+        state.borrow_mut().apply_scan(items);
+        harness.run_steps(2);
+        let menu = harness.ctx.memory(|memory| memory.areas().visible_layer_ids().into_iter().filter(|layer| layer.order == Order::Foreground).find_map(|layer| memory.area_rect(layer.id))).expect("the menu is still open");
+        let delete = pos2(menu.center().x, menu.bottom() - 6.0 - 16.0);
+        state.borrow_mut().actions.clear();
+        harness.hover_at(delete);
+        harness.drag_at(delete);
+        harness.drop_at(delete);
+        harness.run_steps(2);
+        let deleted: Vec<PathBuf> = state.borrow().actions.iter().filter_map(|action| if let Action::Delete(path) = action { Some(path.clone()) } else { None }).collect();
+        assert_eq!(deleted, [target]);
     }
 
     #[test]

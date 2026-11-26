@@ -1,5 +1,4 @@
-//! Where things go in the main window, as variant F lays it out
-//! (`prototype/redesign/variant-f.html`): the top cluster along the top, a page's
+//! Where things go in the main window: the top cluster along the top, a page's
 //! three columns under it, the control bar docked under the centre column, and
 //! the corner stats under the side columns.
 use crate::state::Page;
