@@ -81,8 +81,6 @@ pub struct WebFrame {
 
 /// Background worker periodically capturing a URL or local HTML file into BGRA pixels.
 pub struct WebSource {
-    pub url: String,
-    pub refresh_secs: u32,
     frame: Arc<Mutex<Option<WebFrame>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -93,8 +91,8 @@ impl WebSource {
         let frame = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
         let refresh = clamp_refresh_secs(refresh_secs);
-        let url = raw_url.trim().to_owned();
-        let (frame_t, stop_t, url_t) = (frame.clone(), stop.clone(), url.clone());
+        let url_t = raw_url.trim().to_owned();
+        let (frame_t, stop_t) = (frame.clone(), stop.clone());
         let w = width.clamp(160, 1920);
         let h = height.clamp(90, 1080);
 
@@ -103,7 +101,7 @@ impl WebSource {
             .spawn(move || run_worker(url_t, w, h, refresh, frame_t, stop_t))
             .ok();
 
-        Self { url, refresh_secs: refresh, frame, stop, thread }
+        Self { frame, stop, thread }
     }
 
     pub fn latest(&self) -> Option<WebFrame> {
