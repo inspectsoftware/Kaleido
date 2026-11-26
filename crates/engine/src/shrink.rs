@@ -3,7 +3,6 @@
 use crate::{
     audio::RATE,
     encode::{Codec, RateControl},
-    fmp4::Container,
     offline::OfflineVideo,
     playback::mf_audio_index,
     probe::{is_fragmented_file, probe},
@@ -77,7 +76,7 @@ pub fn shrink_video(source: &Path, from: Duration, to: Duration, target_bytes: u
         Vec::new()
     };
 
-    let mut out = OfflineVideo::create_with_audio_kbps(into, Container::Mp4, Codec::H264, size, plan.fps, plan.video_kbps, RateControl::Cbr, &sound, plan.audio_kbps)?;
+    let mut out = OfflineVideo::create_with_audio_kbps(into, Codec::H264, size, plan.fps, plan.video_kbps, RateControl::Cbr, &sound, plan.audio_kbps)?;
     let frames = (dur.as_secs_f64() * plan.fps as f64).ceil().max(1.0) as u64;
     let mut last_rgba = vec![0u8; vw * vh * 4];
     for i in 0..frames {

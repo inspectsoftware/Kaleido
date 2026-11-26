@@ -6,8 +6,7 @@ Kaleido is a screen recorder and instant-replay clipper for Windows, written in 
 It captures on the GPU (Desktop Duplication for displays, Windows Graphics Capture for
 windows), encodes once with the graphics card's hardware encoder (H.264, HEVC or AV1
 through Media Foundation), and writes fragmented MP4 that stays playable if the process
-is killed. It also has a library for what it saved. Kaleido Suite, a photo and video
-editor installed on its own, opens the library's files.
+is killed. It also has a built-in library for browsing, playing, trimming and sharing what it saved.
 
 ![The Studio view, rendered off screen by the test suite from made-up engine state](docs/studio.png)
 
@@ -54,11 +53,9 @@ editor installed on its own, opens the library's files.
 - **Automatic recording** when a game or a listed program comes to the front.
 - **Library.** Every saved file as a card with a thumbnail. Search by name, program,
   date, kind or what the file holds ("1080p", "60 fps", "hevc"), filters by kind and
-  length, favorites and tags. A lossless trim that copies every audio track, Save as
-  GIF, an integrity check, and delete to the Recycle Bin.
-- **Open in Kaleido Suite.** Library files open in
-  [Kaleido Suite](https://github.com/inspectsoftware/Kaleido-Suite), a photo and video
-  editor installed separately. Without it, Kaleido says so and links to its download.
+  length, favorites and tags. Built-in playback with audio track soloing, lossless trim
+  that copies every audio track and preserves bookmarks, 1-click Discord target-size
+  shrink, clipboard copy, Save as GIF, an integrity check, and delete to the Recycle Bin.
 - **Background running.** Closing the window keeps Kaleido in the tray with replay and
   hotkeys running. It can start with Windows, Windows restarts it after a crash or a
   hang, and only one copy runs at a time. An optional storage limit deletes the oldest
@@ -110,8 +107,7 @@ Restart" downloads the setup, runs it silently and starts Kaleido again.
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
 Kaleido's only network traffic is the update check and the download of a new setup,
-both from GitHub, and opening the Kaleido Suite download page in your browser when you
-ask for it. The hidden streaming feature would add an RTMP connection to the
+both from GitHub. The hidden streaming feature would add an RTMP connection to the
 chosen service, but only once a stream is started. There is no telemetry, analytics or
 crash reporting.
 

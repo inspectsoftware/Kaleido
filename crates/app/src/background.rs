@@ -68,8 +68,6 @@ pub struct Shared {
     pub quit: Arc<AtomicBool>,
     /// The user chose "Check for updates" in the tray menu.
     pub check_update: Arc<AtomicBool>,
-    /// The user chose "Open Kaleido Suite" in the tray menu.
-    pub open_suite: Arc<AtomicBool>,
     /// Set by the window to end the thread.
     pub stop: Arc<AtomicBool>,
     /// The hotkeys, in the order of what they set off (see `State::hotkeys`):
@@ -300,7 +298,6 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                         let clip_secs = shared.clip.load(Relaxed);
                         match menu(window, &snap, replay_on, mic_on, clip_secs, &registered, &switch_text(&shared)) {
                             MENU_OPEN => shared.show.store(true, Relaxed),
-                            MENU_SUITE => shared.open_suite.store(true, Relaxed),
                             MENU_LIBRARY => {
                                 shared.show_view.store(2, Relaxed);
                                 shared.show.store(true, Relaxed);
@@ -469,7 +466,6 @@ fn keys_hint(shared: &Shared) -> String {
 // Above every hotkey number.
 const MENU_OPEN: usize = 100;
 const MENU_QUIT: usize = 101;
-const MENU_SUITE: usize = 102;
 const MENU_LIBRARY: usize = 103;
 const MENU_TOGGLE_REPLAY: usize = 104;
 const MENU_TOGGLE_MIC: usize = 105;
@@ -497,7 +493,6 @@ unsafe fn menu(
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Kaleido"));
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SUITE, w!("Open Kaleido Suite"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_LIBRARY, w!("Open Library"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 

@@ -54,8 +54,6 @@ pub enum Action {
     MarkPart(usize, usize),
     /// Work for the thread that reads saved files.
     Ask(Ask),
-    /// Open files in Kaleido Suite, or start it, or say it is not installed.
-    OpenInSuite(Vec<PathBuf>),
     /// Download and install a newer Kaleido release, then restart cleanly.
     InstallUpdate(UpdateInfo),
 }
@@ -282,7 +280,6 @@ pub struct State {
     /// What the output window for Discord shows now, taken from it twice a
     /// second: the window itself is out of sight, so this is where it is seen.
     pub on_air: Option<eframe::egui::TextureHandle>,
-    pub suite_missing: bool,
     pub update: UpdateState,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
@@ -344,7 +341,6 @@ impl State {
             free: None,
             preview: None,
             on_air: None,
-            suite_missing: false,
             update: UpdateState::default(),
             actions: Vec::new(),
             changed: false,

@@ -55,15 +55,13 @@ pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, RateControl, codecs};
 #[doc(hidden)]
 pub use encode::limit_encoders;
-pub use fmp4::Container;
 pub use gif::gif;
 pub use desktop::{Foreground, OpenWindow, export_edl, foreground, forget, format_edl, keep_marks, marks, open_windows, read_picture_bgra, running, save_picture, thumbnail_file};
-pub use offline::OfflineVideo;
 pub use playback::{MediaPlayer, PlaybackState};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, offset_marks, trim, trim_with_marks, verify};
 pub use shrink::{ShrinkPlan, shrink_plan, shrink_video};
-pub use sound::{Sound, decode_full};
+pub use sound::Sound;
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE, window as stage_window};
@@ -76,9 +74,6 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-
-/// The rate of the sound the engine takes and gives: 48 kHz stereo `[f32; 2]` frames.
-pub const SAMPLE_RATE: u32 = audio::RATE;
 
 /// Which thing to capture.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

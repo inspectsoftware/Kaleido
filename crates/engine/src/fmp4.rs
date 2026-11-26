@@ -66,39 +66,21 @@ pub struct Fmp4 {
     codec: Codec,
 }
 
-/// Output container brand for ISO BMFF files.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Container {
-    #[default]
-    Mp4,
-    Mov,
-}
-
 impl Fmp4 {
     /// Creates the file and writes its header. Audio is AAC, 48 kHz stereo: one
     /// track for each name in `audio`, which players and editors show.
     pub fn create(path: &Path, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
-        Self::create_container(path, Container::Mp4, video, audio)
-    }
-
-    /// Creates an MP4 or QuickTime MOV file with its header, replacing any file
-    /// already at `path`.
-    pub fn create_container(path: &Path, container: Container, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
-        Self::start(File::create(path)?, container, video, audio)
+        Self::start(File::create(path)?, video, audio)
     }
 
     /// Writes the header into `file`, which must be open for writing and empty,
     /// and goes on writing pieces into it.
-    pub fn start(mut file: File, container: Container, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
+    pub fn start(mut file: File, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
         let audio_tracks = audio.len();
         let mut head = Vec::new();
         let mut length_at = 0;
         let mut chpl_at = 0;
-        let ftyp: &[u8] = match container {
-            Container::Mp4 => b"iso5\0\0\0\x01iso5iso6mp41",
-            Container::Mov => b"qt  \x00\x00\x02\x00qt  ",
-        };
-        boxed(&mut head, b"ftyp", |b| b.extend_from_slice(ftyp));
+        boxed(&mut head, b"ftyp", |b| b.extend_from_slice(b"iso5\0\0\0\x01iso5iso6mp41"));
         boxed(&mut head, b"moov", |b| {
             full(b, b"mvhd", 0, 0, |b| {
                 put(b, &[0u32, 0, 1000, 0, 0x0001_0000]);

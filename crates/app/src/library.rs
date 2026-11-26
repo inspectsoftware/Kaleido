@@ -415,15 +415,6 @@ fn file_card(ui: &Ui, r: Rect, s: &mut State, i: usize) {
             s.favor(&item.path);
         }
     }
-    if over {
-        let add = Rect::from_min_size(pos2(pic.right() - 61.0, pic.top() + 5.0), vec2(26.0, 26.0));
-        let hit = ui.interact(add, ui.scope_id().with(("suite-open", i)), Sense::click());
-        p.rect_filled(add, 3.0, Color32::from_black_alpha(190));
-        p.text(add.center(), Align2::CENTER_CENTER, ico::PLUS, icon(13.0), if hit.hovered() { TEXT } else { DIM });
-        if hit.on_hover_text("Open in Kaleido Suite").clicked() {
-            s.actions.push(Action::OpenInSuite(vec![item.path.clone()]));
-        }
-    }
 
     let (x, y) = (r.left() + 8.0, pic.bottom());
     p.text(pos2(x, y + 17.0), Align2::LEFT_CENTER, elide(ui, &item.title(), sb(13.0), r.width() - 16.0), sb(13.0), TEXT);
@@ -555,13 +546,9 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     if icon_button(ui, row.right(34.0), "favorite", if favorite { ico::STAR_FILL } else { ico::STAR }).on_hover_text(if favorite { "Remove from favorites" } else { "Add to favorites" }).clicked() {
         s.favor(&item.path);
     }
-    let suite_row = Rect::from_min_size(pos2(inner.left(), row.0.bottom() + 8.0), vec2(inner.width(), 32.0));
-    if button(ui, suite_row, "details-open-suite", ico::FILM, "Open in Kaleido Suite", false, Kind::Plain).clicked() {
-        s.actions.push(Action::OpenInSuite(vec![item.path.clone()]));
-    }
     if trimmable {
         let len = s.details.get(&item.path).and_then(|d| d.info.as_ref()).map_or(Duration::ZERO, |i| i.length);
-        let shrink_y = suite_row.bottom() + 8.0;
+        let shrink_y = row.0.bottom() + 8.0;
         if shrink_y + 32.0 < foot.top() - 6.0 {
             let bw = (inner.width() - GAP * 2.0) / 3.0;
             for (i, mb) in [10u64, 25, 50].into_iter().enumerate() {
@@ -606,9 +593,6 @@ fn several(ui: &mut Ui, inner: Rect, s: &mut State) {
                 s.favor(file);
             }
         }
-    }
-    if wide(ui, "many-suite", ico::FILM, "Open all in Kaleido Suite") {
-        s.actions.push(Action::OpenInSuite(files.clone()));
     }
     if wide(ui, "many-clipboard", ico::COPY, "Copy to clipboard") {
         s.actions.push(Action::CopyClipboard(files.clone()));

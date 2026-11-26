@@ -125,7 +125,7 @@ holds up capture.
 | Probe | `probe.rs` | What a saved file holds: length, picture size, frame rate, codec, audio tracks and MP4 `hdlr` audio track names. No decoder needed. |
 | Playback | `playback.rs` | In-app video and synchronized WASAPI audio playback (`MediaPlayer`) for the Library and Trim view, with selectable audio track soloing accounting for Media Foundation's fragmented-MP4 stream ordering. |
 | Shrink | `shrink.rs` | Target-size GPU re-encoding (`shrink_plan`, `shrink_video`) via `Viewer` + `OfflineVideo` for 1-click 10 MB / 25 MB / 50 MB Discord sharing. |
-| Offline writer | `offline.rs` | `OfflineVideo`, for editors: pictures made in memory and a premixed sound buffer into an MP4 or MOV, on the first GPU whose hardware encoder takes the codec. It refuses a path that already has a file. Each picture is encoded as it is pushed, the sound as AAC up front, and the file grows piece by piece as the packets come, so memory stays flat however long the video is. `finish` waits for the encoder to say it has drained and completes the file; dropping it unfinished is a cancel and deletes the file it made. Kaleido Suite, a program of its own, exports through it. |
+| Offline writer | `offline.rs` | Internal `OfflineVideo` GPU hardware encoder used by `shrink.rs` to re-encode clips into compact MP4 files without holding all frames in memory. |
 
 Not built: a `Devices` seam with fake capture and a fake encoder. The two capture
 methods live inside `Capture` itself, which keeps one interface (`poll`,
@@ -301,40 +301,14 @@ are lines in the settings file.
   with everything else. `verify` reads a video through without decoding it.
 
 - Ctrl and a click picks several files; the details then offer what can be done to
-  all of them: favorite, copy to a folder, Recycle Bin, open in Kaleido Suite.
-
-### suite_link (`crates/app/src/suite_link.rs`, built)
-
-Kaleido Suite, the photo and video editor, is a program of its own
-([inspectsoftware/Kaleido-Suite](https://github.com/inspectsoftware/Kaleido-Suite)).
-Kaleido only hands it files: "Open in Kaleido Suite" on a card, in the details and for
-several picked files, and "Open Kaleido Suite" in the tray menu, which the tray carries
-out at once, so it works with the window hidden.
-
-- A running Suite is found by its hidden host window, class `KaleidoSuiteHost`. The
-  paths go to it as `WM_COPYDATA` with `dwData` `0x4B53_0001`: UTF-16, joined by `\0`,
-  whole paths up to 64 KiB a message, Suite's own limit, sent with `SendMessageTimeoutW`
-  (2 s, abort if hung) so a
-  stuck Suite never stops the window. An empty list only brings Suite to the front.
-- Without one running, Suite is started: the exe `KALEIDO_SUITE_EXE` names, else the
-  `InstallLocation` of its uninstall key (`{9D2E4EA7-07F4-4A83-B08B-2CD528374DB0}_is1`,
-  HKCU then HKLM), else `%LOCALAPPDATA%\Programs\Kaleido Suite\KaleidoSuite.exe`. Paths go
-  on its command line while they fit in 30,000 characters; with more it starts with none
-  and gets them by
-  `WM_COPYDATA` once its host window is up. A start that fails says why.
-- A run with `KALEIDO_DATA` set looks only for `KaleidoSuiteHostTest`, starts only the
-  Suite `KALEIDO_SUITE_EXE` names and runs it with `KALEIDO_SUITE_DATA` set to
-  `KALEIDO_DATA\Suite`, so a test never reaches the user's own Suite. The tests call an
-  inner `open_with` that takes the class and the exe, and never read the environment.
-- With no Suite found, a modal says it is not installed and offers "Get Kaleido Suite",
-  its latest release on GitHub.
+  all of them: favorite, copy to clipboard, copy to a folder, Recycle Bin.
 
 ## Testing
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p kaleido` draws the real window from made-up engine
   state, off screen, to `target/shots/wall.png` (and a picture for each mode and
-  size), `library.png`, `suite-missing.png` (the modal when Kaleido Suite is not installed) and the settings pages, and the overlay, painted
+  size), `library.png` and the settings pages, and the overlay, painted
   on the CPU, to `overlay.png`, which must match egui's own render of it, and the
   switcher, painted on the CPU, to
   `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,

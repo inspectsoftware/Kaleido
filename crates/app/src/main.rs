@@ -24,7 +24,6 @@ mod settings;
 mod stage_place;
 mod state;
 mod studio;
-mod suite_link;
 mod switcher;
 mod wall;
 mod updater;
@@ -41,7 +40,6 @@ fn draw(root: &mut Ui, state: &mut State) {
     state.t = ui.input(|i| i.time);
     wall::show(ui, state);
     updater::show_modal(ui, full, state);
-    suite_link::show_modal(ui, full, state);
 
     // What the last action did. Bad news stays longer.
     let Some((text, since, bad)) = &state.toast else { return };
@@ -173,9 +171,6 @@ impl App {
             self.shut_down();
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
-        }
-        if self.shared.open_suite.swap(false, Relaxed) {
-            open_in_suite(&mut self.state, &self.shared, &[]);
         }
         if self.shared.snip.swap(false, Relaxed) && self.marking.is_none() {
             let display = match self.state.target {
@@ -636,7 +631,6 @@ impl App {
                 }
                 Action::Stream => self.engine.send(Command::Stream(if state.snap.streaming.is_some() { None } else { state.stream_to() })),
                 Action::Ask(ask) => drop(self.reader.0.send(ask)),
-                Action::OpenInSuite(paths) => open_in_suite(state, &self.shared, &paths),
                 Action::InstallUpdate(info) => {
                     let _ = self.updater.tx.send(updater::UpdateAsk::Install(info));
                 }
@@ -703,20 +697,6 @@ fn main() -> eframe::Result {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
     let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
     eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
-}
-
-fn open_in_suite(state: &mut State, shared: &background::Shared, paths: &[PathBuf]) {
-    match suite_link::open(paths) {
-        suite_link::Opened::Handed | suite_link::Opened::Started => {}
-        suite_link::Opened::Missing => {
-            state.suite_missing = true;
-            shared.show.store(true, Relaxed);
-        }
-        suite_link::Opened::Failed(why) => {
-            state.say(why, true);
-            shared.show.store(true, Relaxed);
-        }
-    }
 }
 
 /// The window's content scales with the window, as a picture does, by one
@@ -959,9 +939,6 @@ mod shots {
         state.borrow_mut().side = 1;
         shot_at(wall::design(0), 0.6, "library-zoom-small.png");
         state.borrow_mut().side = 0;
-        state.borrow_mut().suite_missing = true;
-        shot(vec2(1600.0, 1000.0), "suite-missing.png");
-        state.borrow_mut().suite_missing = false;
         shot(vec2(1280.0, 800.0), "wall-small.png");
         shot(vec2(2400.0, 1000.0), "wall-wide.png");
     }

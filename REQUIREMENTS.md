@@ -358,11 +358,8 @@ Users should not have to dig through Windows folders to find their clips.
       nothing encoded again. It starts on the keyframe at or before the start mark,
       up to 2 s earlier
 - [x] Clip deletion: to the Recycle Bin
-- [x] Batch export: Ctrl and a click picks several files; they can be copied to a
-      folder, moved to the Recycle Bin or made favorites together
-- [x] Open in Kaleido Suite: a card, the details, several picked files and the tray
-      start Kaleido Suite or hand it the files; without it installed, Kaleido says so
-      and offers the download
+- [x] Batch export: Ctrl and a click picks several files; they can be copied to the
+      clipboard, copied to a folder, moved to the Recycle Bin or made favorites together
 - [x] File integrity verification: "check" reads a video through, every track, and
       says whether it is whole or where it stops
 - [ ] Duplicate detection
