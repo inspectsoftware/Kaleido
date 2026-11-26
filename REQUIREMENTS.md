@@ -111,8 +111,8 @@ wait until the engine is competitive.
       window or a region, bookmarks, goes live, puts a scene on air and opens the overlay,
       and it can be popped out of the way. Home shows what is running with its controls,
       storage, what is new and the newest captures round a blueprint of the pipeline
-      whose parts open the pages. Live is an empty page for now, and the popped-out
-      controls window is not there yet
+      whose parts open the pages. Studio and Live are built to the redesign; the
+      popped-out controls window is not there yet
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay
@@ -208,7 +208,7 @@ wait until the engine is competitive.
 - [x] Storage usage indicator
 - [~] Buffer health monitoring: encoded frame rate and dropped frames
 - [x] Automatic buffer recovery
-- [x] Replay preview: click or drag across the live instant-replay buffer bar (or click Peek) to decode and preview that point in the replay buffer directly inside the Studio preview tile, with one click back to live
+- [x] Replay preview: Peek, in Studio's instant replay tray, decodes a moment back in the replay buffer and shows it in place of the program, with one click back to live
 - [x] Replay trimming: the library's trim view
 - [~] Save replay as GIF: from the trim view, the part between the two ends, up to
       30 s, 15 pictures a second, 480 pixels at most. For videos Windows can decode:
@@ -263,7 +263,7 @@ on separate tracks.
       and Windows default output/input changes are followed automatically
 - [~] Audio clipping detection: the meter turns red at full scale
 - [x] Per-application volume control: per-program gain sliders (0–200 %) in Sound settings
-      and draggable track strips with live per-track meters on the Studio wall
+      and on Studio's sound tracks, each with its live meter, its level dragged and its mute
 - [x] Audio track naming: each track of every recording and clip says what it holds
       ("Everything", "Microphone", "Voice chat", "Discord"...), preserved in MP4 `hdlr`
       boxes for players and editors
@@ -287,7 +287,7 @@ and shares the main encoder when settings match.
 - [x] Kick integration: built-in encrypted RTMPS ingest address via Windows Schannel TLS
 - [x] Custom RTMP/RTMPS: any `rtmp://` or `rtmps://` server with custom port support
 - [x] SRT support: pure-Rust SRT v1.4/1.5 UDP Caller (`srt://host:port[?streamid=...&latency=120]`) with HSv5 handshake, 188-byte MPEG-TS muxer (PAT/PMT/PCR/H.264/AAC-ADTS), NAK retransmission buffer, ACK/ACKACK/keepalive, and automatic reconnect
-- [x] Multiple simultaneous streaming destinations: multistream to primary plus comma-separated extra RTMP/RTMPS/SRT destinations (`stream.extra`) sharing one GPU encode with zero extra encoding overhead
+- [x] Multiple simultaneous streaming destinations: multistream to primary plus comma-separated extra RTMP/RTMPS/SRT destinations (`stream.extra`) sharing one GPU encode with zero extra encoding overhead; each extra one is turned off and on again on the Live page
 - [x] Scene management: named multi-layer scenes on the Scenes page (create, switch, delete), persisted in settings, switchable via UI, loopback WebSocket/HTTP API (`switch_scene`) or CLI (`--cmd scene:<name>`)
 - [x] Scene transitions: GPU-accelerated Cut, Fade, Slide, and Wipe transitions with configurable duration (150–1000 ms) compositing smoothly from outgoing scene snapshot to live incoming scene
 - [x] Source management: ordered z-layer stack per scene (Main capture, solid Color, Image, Text banner, and Browser/Web overlay) with visibility toggles, up/down reordering, and zero-overhead passthrough for single-layer scenes

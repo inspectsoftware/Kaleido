@@ -166,9 +166,9 @@ cluster along the top, the page's body under it in three columns (`layout::Body`
 points, the rest, 300, 20 apart, 24 from the window's edges), the control bar docked
 under the centre column, and the corner stats under the side columns (`chrome.rs`).
 Each page's body is one function in its own module, `show(ui, body, state)`:
-`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`. Live is a
-placeholder, and Studio, Library and Settings are still the old wall, library and
-settings list in the new frame, until each is built to variant F.
+`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`. Home, Studio
+and Live are built to variant F; Library and Settings are still the old library and
+settings list in the new frame, until each is built.
 
 Home (`home.rs`) is built to F, less the Screenshot, Bookmark and Pause buttons under
 its title, which repeat the control bar. On the left, "Home" and one sentence of what is
@@ -207,12 +207,68 @@ top cluster, the shield turns the privacy shield (`privacy.on`) on and off, "Dis
 sees" names what the output window shows and opens the switcher (`Shared::choose_asked`),
 and the profile menu loads a profile or opens the Files page where they are kept.
 
-The Sources tile, opened, picks under "Also captured" up to four sources to record
-beside the main one (`State::extras`, `state::EXTRAS`): displays and open windows
-from `kaleido_engine::sources()`, not the main source, each with a size below its own
-and a frame rate up to its display's own (more would only repeat pictures and spend
-an encoder). The preview has a quiet chip for each, which says when one is not
-recorded; a click on it opens the Sources tile.
+**Studio** (`wall.rs`) is where the program is built and watched. Down the left: the
+scenes (a click puts one on air, `Action::SwitchScene`; + opens the Scenes page,
+where a new one is named; the transition and its length, `scene.transition` and
+`scene.duration`), the layers of the scene on air, bottom first (the eye shows or
+hides one; its menu moves or removes it; "Add a source" adds the capture, a colour
+or a picture, and sends text and web pages to the Scenes page, where they are typed),
+and the sound: instant replay's tracks as `audio.tracks` lays them out, each with
+its loudness, its level as a white tick dragged along the bar (the gain knobs for
+the mix and the microphone, `State::app_gains` for a program) and its mute
+(`audio.system`, `audio.mic`, or a program's gain at nothing); the note opens the
+tracks setting. In the centre: the scene's name and where the program is kept, the
+program with its glow, the dashed outlines of the scene's layers and of where alerts
+show (`alert.place`, `alert.size`), and quiet tags for recording, a replay peek (a
+click goes back to live), Windows hiding the screen, the shield, protected video,
+going live and the sources recorded beside it. Under it, the tools: what is captured
+(`studio::choices`, a menu), marking a part of a display, the pointer, clicks and keys
+drawn in (`video.cursor`, `video.clicks`, `video.keys`) and `video.resize`. Under
+them, the microphone's chain as an ordered list with no wires, in the order the sound
+takes: the device (open, its key, delay, which microphone), noise removal and the gate,
+the EQ, even out and never clip (and bookmarking shouts), the VST3 plugin when one is
+chosen, and the Mic track (its level, ducking, monitoring). A click on a step shows its
+controls on the right (`State::open`); Talk, Gate and Monitor are chips under them,
+Edit opens the Sound page and + Plugin picks a plugin. Down the right: instant replay
+(on and off, what it keeps, Keep, what the clip key saves, Peek, the save sound, what
+happens after a save; its … menu changes its picture a click at a time), recording
+(its time, pause and stop or record, what it records, its picture as a grid of cells
+and chips, each a menu of its setting; its … menu the countdown and starting by
+itself) and screenshots (PNG or JPEG, the three kinds with their keys, and the last
+one, which opens in the library, with Copy text, which reads its text).
+
+Instant replay's and recording's … menus also open a panel over the picture that
+picks under "Also captured" up to four sources to record beside the main one
+(`State::extras`, `state::EXTRAS`): displays and open windows from
+`kaleido_engine::sources()`, not the main source, each with a size below its own and
+a frame rate up to its display's own (more would only repeat pictures and spend an
+encoder). The program has a quiet tag for each, which says when one is not recorded;
+a click on it opens the panel.
+
+What the old wall's tiles held that Studio does not show lives elsewhere: the files in
+Library, the performance in the corner stats, the hotkeys on the Hotkeys page, the
+alerts on Live and the Alerts page, the output window for Discord in the top cluster
+and on the Output page.
+
+**Live** (`live.rs`) is for while on air. Down the left: the scenes (a click puts one
+on air), the alerts set up (each with its key, kind and file; a click shows it or
+plays it in the video now, `Action::TryAlert`, `Action::TrySound`) and what goes on
+while live: recording (a click starts or stops it), instant replay, the stream's own
+size, frame rate and bit rate (menus), its encoder, the programs kept off the stream
+and the talk key. In the centre: the program, its live tag and how many sites it goes
+to, and where the sound goes as a grid with no wires: the mix, the microphone and each
+program the engine hears down, Recording, Clips and Stream across, a filled dot where
+it goes and a hollow one where it is kept out, with the reason. A click changes the
+real setting: `rec.system`, `rec.mic` for recordings, `audio.system`, `audio.mic` for
+clips and the stream (which takes instant replay's sound), `apps.leave` for a program
+in recordings and clips, `apps.stream.mute` for a program on the stream. Down the
+right: how long the stream has been on and what it sends, the destinations (the one
+set on the Stream page, then each extra one, with its state, rate and a switch that
+turns it off by writing a `#` before it in `stream.extra`, which `parse_extra_destinations`
+leaves out), and the health: the upload as the stream's rate times the destinations
+on, the pictures skipped, adaptive bit rate (`stream.adapt`) and the delay
+(`stream.delay`). Kaleido does not read how many people watch: the services do not
+tell it.
 
 The mark on screen (`mark.rs`) is a small window of the background thread's: above
 everything, let through for clicks, and kept out of capture by Windows
@@ -317,8 +373,9 @@ The rest of the app's files:
 | `main.rs` | The eframe app: starts the engine and the background thread, carries out the window's actions, and the off-screen render tests. |
 | `state.rs` | The window's plain data, named settings profiles (`save_profile`, `load_profile`, per-game rule matching) and the actions it queues. |
 | `settings.rs` | The settings pages, their items and defaults, and drawing them. |
-| `wall.rs` | Studio: the top bar and the wall of tiles. |
-| `studio.rs` | What the preview needs besides its picture: the source picker, marking a part of a display, the encoder's name. |
+| `wall.rs` | The Studio page, and drawing helpers the overlay, the switcher and the older pages share. |
+| `live.rs` | The Live page. |
+| `studio.rs` | What the program's picture needs besides itself: what can be captured (`choices`, `choose`, `source_picker`), marking a part of a display, the encoder's name. |
 | `region.rs` | Marking a part of a display on the display itself: it dims, a drag draws the part, which can be moved and resized before it is taken (for capture regions, one-off region screenshots, or drag-to-OCR text snips). Kept out of capture like the overlay. |
 | `annotate.rs` | Quick screenshot annotation modal and pure-Rust RGBA rasterizer supporting arrows, boxes, translucent highlights, and mosaic blur redaction, with clipboard copy and lossless PNG save. |
 | `kit.rs` | The shared look: colours, fonts and the painted widgets every surface uses. |
@@ -372,8 +429,9 @@ are lines in the settings file.
   state, off screen and at the zoom the window would have at that size, to
   `target/shots/`: a picture of each page (`home.png`, `studio.png`, `live.png`,
   `library.png`, `settings.png`), the control bar popped out (`popped.png`,
-  `home-popped.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and profile menus open (`bar-menu.png`,
-  `top-menu.png`), Studio's other modes and sizes (`wall-*.png`), and the overlay, painted
+  `home-popped.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and
+  profile menus open (`bar-menu.png`, `top-menu.png`), Studio with other steps of its mic
+  chain open and at other sizes (`studio-*.png`), and the overlay, painted
   on the CPU, to `overlay.png`, which must match egui's own render of it, and the
   switcher, painted on the CPU, to
   `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,
@@ -573,8 +631,7 @@ integrated GPU, Windows 10 LTSC 21H2.
 
 The look is variant F of the redesign of 2026-11-27 (`prototype/redesign/variant-f.html`,
 its verdict in that folder's README): variant A's Home on variant C's canvas, with C's
-Studio, Live, Library and Settings. It replaced concept 07, "Live Wall", whose wall of
-tiles still draws the Studio page until that page is rebuilt.
+Studio, Live, Library and Settings. It replaced concept 07, "Live Wall".
 
 Every page sits in the same frame. Along the top, three trays: the logo and the name
 on the left; the five pages in the middle, the one on show lifted; on the right the
@@ -595,7 +652,13 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   circle each.
 - **Trays.** What a page holds sits in trays on the canvas (`kit::tray`): one grey,
   rounded 16, a 1 point edge, and a title line with a small dot and the title, and a
-  quiet note or a small action (`kit::link`) on its right.
+  quiet note or a small action (`kit::link`) on its right. `kit::Head` draws one whose
+  note follows the title or that keeps room for its own buttons.
+- **Controls.** In trays: switches (`kit::switch`), sliders (`kit::slider`), options
+  side by side in a well (`kit::choice`), raised or ghost buttons (`kit::action`),
+  chips of a value (`kit::tag`), level bars (`kit::meter`); over a picture, dark tags
+  (`kit::label`); buttons along a line of their own (`kit::trayline`). No wires: an
+  order is a list, a routing a grid of dots.
 - **Steps of grey.** Ground, tray (`SURFACE`), a button or a hovered row (`RAISED`),
   what is chosen or a hovered button (`NESTED`), held (`PRESSED`); wells are darker
   (`WELL`). Text is white, `MUTED` or `FAINT`; nothing fainter is used for words.
@@ -608,8 +671,7 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   (`kit::glow` with the picture's `kit::average`). No other glow, no glow for depth.
 - **Flat fills, smooth edges.** Surfaces are flat rounded rects, which epaint smooths
   and snaps to pixels like the outline on them. Outlines are never thinner than one
-  screen pixel (`kit::outline`). A wash over a picture is a textured rect with the
-  picture's corners (`kit::shade`).
+  screen pixel (`kit::outline`).
 - **Concentric corners.** A shape inside another has the outer radius minus the gap
   between them.
 - **Masked edges.** A row or list that goes on past what is shown fades out at that
