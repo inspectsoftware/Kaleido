@@ -150,7 +150,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
         ("", &[
             item("video.cursor", "Capture cursor", "", Ctl::Toggle, 1),
             item("video.clicks", "Show mouse clicks", "A ring round the pointer at each click: yellow for the left button, red for the right. On displays; a captured window draws its own pointer", Ctl::Toggle, 0),
+            item("video.keys", "Keystroke overlay", "Draws pressed keys and mouse buttons in the bottom-left corner of the video (automatically hidden when Privacy shield is active)", Ctl::Toggle, 0),
+            item("video.telemetry", "Cursor telemetry (.cursor.json)", "Saves normalized cursor positions and clicks beside each recording and clip for automated zoom editors", Ctl::Toggle, 0),
             item("video.resize", "When the picture changes size", "A game switching resolution, say 2560×1440 to a stretched 1280×960, or a window being resized. Fit and Stretch keep one file at its first size; Stretch fills it, as stretched games look to the player", Ctl::Seg(&["Fit", "Stretch", "New file"]), 0),
+        ]),
+        ("Privacy shield", &[
+            item("privacy.on", "Freeze on sensitive apps", "Holds the last safe frame and hides the keystroke overlay whenever a listed app is in front during display capture", Ctl::Toggle, 0),
+            item("privacy.apps", "Protected apps", "Names without .exe, with commas between", Ctl::Words("1password, bitwarden, keepass, keepassxc, dashlane, lastpass, protonpass, authy, signal"), 0),
         ]),
         ("Webcam overlay", &[
             item("pip.place", "Corner", "Where the webcam appears over your capture, instant replay and Discord output", Ctl::Drop(&["Top left", "Top right", "Bottom left", "Bottom right"]), 3),

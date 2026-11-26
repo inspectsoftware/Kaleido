@@ -696,6 +696,9 @@ impl State {
             webcam_pip: self.webcam_pip(),
             auto_bookmark_db: [None, Some(-18.0), Some(-12.0), Some(-6.0)][self.get("mic.automark")],
             filename_template: self.words.get("out.template").cloned().unwrap_or_default(),
+            privacy_apps: if self.get("privacy.on") == 1 { self.programs("privacy.apps") } else { Vec::new() },
+            keystroke_overlay: self.get("video.keys") == 1,
+            cursor_telemetry: self.get("video.telemetry") == 1,
         }
     }
 

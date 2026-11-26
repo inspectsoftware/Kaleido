@@ -472,15 +472,19 @@ impl Capture {
         self.window.is_none() && self.camera.is_none() && self.duplication.is_none()
     }
 
+    /// Whether Desktop Duplication is active (display/region capture, not window or camera).
+    pub fn is_display(&self) -> bool {
+        self.output.is_some()
+    }
+
     /// Waits up to `wait` for the desktop to change and takes the new image.
-    ///
-    /// Windows takes the desktop away now and then: when a game goes fullscreen,
-    /// when it shows a protected screen (sign-in, a permission prompt), when the
-    /// display changes mode. The last image then stands, and this asks for the
-    /// desktop again a few times a second; nothing downstream has to stop.
-    /// An error means the desktop is not coming back as it was (another size,
-    /// the display unplugged, the GPU reset): open a new capture.
+    /// When `freeze` is true (Privacy Shield), DXGI frames are still drained so
+    /// the queue never stalls, while `frame` keeps the last safe picture.
     pub fn poll(&mut self, wait: Duration) -> Result<()> {
+        self.poll_with_freeze(wait, false)
+    }
+
+    pub fn poll_with_freeze(&mut self, wait: Duration, freeze: bool) -> Result<()> {
         unsafe {
             if self.window.is_some() {
                 return self.poll_window(wait);
@@ -553,7 +557,7 @@ impl Capture {
                 Ok(()) => {
                     // A frame with no present time carries no picture: it only moved
                     // the pointer, or it is the empty first frame of a new duplication.
-                    if let (true, Some(resource)) = (info.LastPresentTime != 0, resource) {
+                    if let (false, true, Some(resource)) = (freeze, info.LastPresentTime != 0, resource) {
                         let acquired = resource.cast::<ID3D11Texture2D>()?;
                         let mut adesc = D3D11_TEXTURE2D_DESC::default();
                         acquired.GetDesc(&mut adesc);

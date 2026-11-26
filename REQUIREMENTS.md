@@ -74,6 +74,13 @@ wait until the engine is competitive.
 - [x] Mouse click visualization: a ring round the pointer at each click, yellow for
       the left button and red for the right. On displays and their parts, not in a
       captured window
+- [x] Privacy shield: optional foreground-app guard freezing display capture on the last
+      safe frame (with a subtle badge) and hiding keystroke overlays whenever a listed
+      password manager or private app is in front
+- [x] Keystroke overlay: optional GPU pill in the bottom-left corner showing active keys
+      and mouse buttons without keyboard hook injection (auto-hidden under Privacy shield)
+- [x] Cursor & click telemetry: optional `<video>.cursor.json` sidecar writing deduplicated
+      normalized cursor coordinates and button clicks beside saved recordings and clips
 - [ ] Transparent window handling
 - [x] HDR desktop capture: detects HDR displays via `IDXGIOutput6` and Windows' SDR white
       level, captures scRGB (`R16G16B16A16_FLOAT`) via `DuplicateOutput1`, automatically

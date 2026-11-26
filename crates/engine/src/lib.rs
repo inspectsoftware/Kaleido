@@ -34,6 +34,7 @@ mod gif;
 mod hdr;
 mod mux;
 mod offline;
+mod overlay_gfx;
 mod pipeline;
 mod playback;
 mod pointer;
@@ -45,6 +46,7 @@ mod shrink;
 mod sound;
 mod stage;
 mod stage_sound;
+mod telemetry;
 mod voice;
 
 pub use alert::{Alert, Place};
@@ -253,6 +255,12 @@ pub struct Settings {
     pub auto_bookmark_db: Option<f32>,
     /// Custom file name stem template supporting `{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`. Empty uses Kaleido's default naming.
     pub filename_template: String,
+    /// Freeze display capture and hide keystroke overlay while any listed program is in front (lowercase names without `.exe`).
+    pub privacy_apps: Vec<String>,
+    /// Draw pressed keys and mouse buttons in the bottom-left corner of the video.
+    pub keystroke_overlay: bool,
+    /// Save normalized cursor & click telemetry (`<video>.cursor.json`) beside recordings and clips.
+    pub cursor_telemetry: bool,
 }
 
 impl Default for Settings {
@@ -296,6 +304,9 @@ impl Default for Settings {
             webcam_pip: None,
             auto_bookmark_db: None,
             filename_template: String::new(),
+            privacy_apps: Vec::new(),
+            keystroke_overlay: false,
+            cursor_telemetry: false,
         }
     }
 }
@@ -517,6 +528,8 @@ pub struct Snapshot {
     pub hdr_display: bool,
     /// Active encoding is 10-bit HDR10 (BT.2020 PQ).
     pub hdr: bool,
+    /// Privacy shield is actively freezing display capture because a sensitive app is in front.
+    pub privacy_active: bool,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
     /// Each of [`Settings::extra_sources`], in that order.

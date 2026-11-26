@@ -733,6 +733,15 @@ struct Pipeline {
     /// The alert picture on show, and what lays it over the frame.
     alerts: Board,
     alert_drawer: Option<alert::Drawer>,
+    /// Cached GPU text-pill overlay drawer for keystrokes, privacy badge and text overlays.
+    banner_drawer: Option<crate::overlay_gfx::BannerDrawer>,
+    keys_tracker: crate::overlay_gfx::KeystrokeTracker,
+    /// Optional cursor & click telemetry sidecar collector.
+    telemetry: crate::telemetry::Telemetry,
+    rec_telemetry_path: Option<PathBuf>,
+    /// Privacy shield state (checked at 4 Hz on display capture).
+    privacy_checked: Instant,
+    privacy_active: bool,
     /// Optional live webcam picture-in-picture feed and GPU drawer.
     pip_feed: Option<(usize, CameraFeed)>,
     pip_drawer: Option<PipDrawer>,
@@ -941,6 +950,7 @@ impl Pipeline {
         let preview_reader = capture::Readback::new(device, &preview)?;
 
         let alert_drawer = alert::Drawer::new(&capture.device).ok();
+        let banner_drawer = crate::overlay_gfx::BannerDrawer::new(&capture.device).ok();
         let pip_drawer = PipDrawer::new(&capture.device).ok();
         let mut pipeline = Self {
             fixed: fixed(settings),
@@ -963,6 +973,12 @@ impl Pipeline {
             stage: None,
             stage_failed: false,
             alert_drawer,
+            banner_drawer,
+            keys_tracker: Default::default(),
+            telemetry: Default::default(),
+            rec_telemetry_path: None,
+            privacy_checked: Instant::now() - Duration::from_secs(1),
+            privacy_active: false,
             alerts,
             pip_feed: None,
             pip_drawer,
@@ -1040,10 +1056,28 @@ impl Pipeline {
         let period = Duration::from_secs_f64(1.0 / self.fps as f64);
         let deadline = self.epoch + period.mul_f64(self.tick as f64);
         wait_until(deadline);
-        self.capture.poll(deadline.saturating_duration_since(Instant::now()))?;
+        if !settings.privacy_apps.is_empty() && self.capture.is_display() {
+            if self.privacy_checked.elapsed() >= Duration::from_millis(250) {
+                self.privacy_checked = Instant::now();
+                self.privacy_active = desktop::foreground().is_some_and(|fg| crate::overlay_gfx::is_private_app(&settings.privacy_apps, &fg.program));
+                if self.privacy_active {
+                    self.keys_tracker.clear();
+                }
+            }
+        } else {
+            self.privacy_active = false;
+        }
+        self.capture.poll_with_freeze(deadline.saturating_duration_since(Instant::now()), self.privacy_active)?;
 
         let work_started = Instant::now();
-        self.capture.compose(settings.cursor, settings.clicks);
+        if !self.privacy_active {
+            self.capture.compose(settings.cursor, settings.clicks);
+        }
+        if settings.cursor_telemetry && !self.privacy_active {
+            let now_pts = (self.epoch.elapsed().as_nanos() / 100) as i64;
+            let orig = (self.capture.origin.x, self.capture.origin.y);
+            self.telemetry.poll(now_pts, orig, (self.capture.width, self.capture.height), self.part, self.replay.is_some(), self.recording.is_some());
+        }
         if let (Some(cfg), Some((_, feed)), Some(drawer)) = (&settings.webcam_pip, &self.pip_feed, &mut self.pip_drawer) {
             self.capture.before_overlay();
             drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), feed, cfg);
@@ -1052,6 +1086,17 @@ impl Pipeline {
             if alert::Drawer::active(&self.alerts) {
                 self.capture.before_overlay();
                 drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), &self.alerts);
+            }
+        }
+        if let Some(drawer) = &mut self.banner_drawer {
+            if self.privacy_active {
+                self.capture.before_overlay();
+                drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), "Privacy shield active", crate::alert::Place::TopLeft);
+            } else if settings.keystroke_overlay {
+                if let Some(combo) = self.keys_tracker.poll() {
+                    self.capture.before_overlay();
+                    drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), combo, crate::alert::Place::BottomLeft);
+                }
             }
         }
         self.show_stage(stage, shared);
@@ -1188,7 +1233,12 @@ impl Pipeline {
             }
         }
         if self.recording.as_ref().is_some_and(Recording::drain_done) {
-            self.recording = None;
+            if let (Some(rec), Some(path)) = (self.recording.take(), self.rec_telemetry_path.take()) {
+                if settings.cursor_telemetry {
+                    let samples = self.telemetry.finish_recording(rec.first.unwrap_or(0));
+                    let _ = crate::telemetry::write_sidecar(&path, self.output, &samples);
+                }
+            }
         }
         let spiked = self.encoder.as_ref().is_some_and(|(_, a)| a.mixer.auto_bookmark.swap(false, Relaxed))
             || self.rec.as_ref().and_then(|r| r.audio.as_ref()).is_some_and(|a| a.mixer.auto_bookmark.swap(false, Relaxed));
@@ -1319,6 +1369,9 @@ impl Pipeline {
         if let Some(drawer) = &mut self.alert_drawer {
             drawer.let_go();
         }
+        if let Some(drawer) = &mut self.banner_drawer {
+            drawer.let_go();
+        }
         if let Some(drawer) = &mut self.pip_drawer {
             drawer.let_go();
         }
@@ -1426,6 +1479,7 @@ impl Pipeline {
         (self.shown.frozen, self.shown.recovered, self.shown.bordered) = (self.capture.lost(), self.capture.recovered, self.capture.bordered());
         self.shown.hdr_display = self.capture.is_hdr();
         self.shown.hdr = self.hdr;
+        self.shown.privacy_active = self.privacy_active;
         self.shown.protected = self.capture.protected();
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
@@ -1439,6 +1493,8 @@ impl Pipeline {
             return;
         }
         let thumbnail = self.thumbnail(settings);
+        self.telemetry.start_recording();
+        self.rec_telemetry_path = settings.cursor_telemetry.then(|| path.clone());
         let mut recording = Recording::open(path, settings, shared, thumbnail, Event::RecordingSaved, String::new(), writers);
         // With its own encoder the file starts at that encoder's first keyframe.
         if self.rec.is_none() {
@@ -1512,6 +1568,11 @@ impl Pipeline {
             return shared.fail("Instant replay has nothing to save yet");
         };
         let thumbnail = self.thumbnail(settings);
+        if settings.cursor_telemetry {
+            let start = packets.iter().find(|stored| stored.track == Track::Video && stored.key).map_or(from, |stored| stored.pts);
+            let samples = self.telemetry.slice_replay(start);
+            let _ = crate::telemetry::write_sidecar(&path, self.output, &samples);
+        }
         writers.push(write_clip(path, packets, formats, settings, shared, thumbnail, &self.marks, Event::ClipSaved, String::new()));
     }
 
