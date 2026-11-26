@@ -139,6 +139,8 @@ pub enum Ask {
     Shrink(PathBuf, Duration, Duration, u64),
     /// Extract text from a saved screenshot via Windows OCR and copy it to the clipboard.
     Ocr(PathBuf),
+    /// A large picture of the file for the library's view and, for a screenshot, the words in it.
+    Still(PathBuf),
     /// The trim view has closed: let go of its file.
     Close,
 }
@@ -335,7 +337,7 @@ pub struct State {
     pub t: f64,
     pub items: Vec<Item>,
     /// What the library's search box holds, and its filters: the kind of file
-    /// (all, clips, recordings, screenshots, favorites), length, format/resolution/codec,
+    /// (all, clips, recordings, screenshots, favorites, with bookmarks), length, format/resolution/codec,
     /// active collection tag, and duplicate-file mode.
     pub search: String,
     pub filter: usize,
@@ -357,6 +359,8 @@ pub struct State {
     /// Active hover-scrub preview on a library video card: `(path, last_asked_t, frac, texture)`.
     pub hover_scrub: Option<(PathBuf, f64, f32, Option<TextureHandle>)>,
     pub trim: Option<Trim>,
+    /// The large picture of the file the library shows, once read.
+    pub still: Option<crate::library::Still>,
     /// Quick screenshot annotation modal when open.
     pub annotate: Option<crate::annotate::Editor>,
     /// Where the engine keeps each file's thumbnail and bookmarks. `None`, as in tests: it keeps none.
@@ -442,6 +446,7 @@ impl State {
             details: HashMap::new(),
             hover_scrub: None,
             trim: None,
+            still: None,
             annotate: None,
             thumbs: None,
             free: None,
@@ -1057,7 +1062,8 @@ impl State {
                 1 => item.kind == FileKind::Clip,
                 2 => item.kind == FileKind::Recording,
                 3 => item.kind == FileKind::Screenshot,
-                _ => self.favorites.contains(&item.path),
+                4 => self.favorites.contains(&item.path),
+                _ => self.details.get(&item.path).is_some_and(|detail| !detail.marks.is_empty()),
             };
             // A length filter leaves out pictures, and videos not read yet.
             let seconds = info.map(|info| info.length.as_secs_f32()).filter(|&seconds| seconds > 0.0);

@@ -55,19 +55,12 @@ pub const BODY: f32 = 13.0;
 pub const SMALL: f32 = 12.0;
 pub const HEADING: f32 = 20.0;
 
-/// The names the pages not yet rebuilt use.
-pub const BG: Color32 = GROUND;
-pub const PANEL: Color32 = SURFACE;
-pub const INSET: Color32 = Color32::from_rgb(13, 13, 14);
 pub const SUNK: Color32 = Color32::from_rgb(9, 9, 10);
 pub const LIFTED: Color32 = NESTED;
 pub const FLOAT: Color32 = MENU;
 /// Dialogs over the dimmed window.
 pub const MODAL: Color32 = Color32::from_rgb(26, 26, 28);
-/// Outlines are white at a low alpha, so one reads the same on the page, a tile or a picture.
-pub const BORDER: Color32 = Color32::from_rgba_premultiplied(17, 17, 17, 17);
 pub const BORDER_HI: Color32 = Color32::from_rgba_premultiplied(36, 36, 36, 36);
-pub const BORDER_HOT: Color32 = Color32::from_rgba_premultiplied(64, 64, 64, 64);
 pub const LINE: Color32 = Color32::from_rgba_premultiplied(24, 24, 24, 24);
 pub const DIM: Color32 = Color32::from_rgb(146, 146, 150);
 /// On, live, chosen: white.
@@ -107,6 +100,9 @@ pub mod ico {
     pub const POP_OUT: &str = "\u{E8A7}";
     pub const ON_AIR: &str = "\u{E93E}";
     pub const LAYERS: &str = "\u{E81E}";
+    pub const TAG: &str = "\u{E8EC}";
+    pub const EDIT: &str = "\u{E70F}";
+    pub const ADD: &str = "\u{E710}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }
@@ -116,9 +112,6 @@ pub fn f(size: f32) -> FontId {
 }
 pub fn sb(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("sb".into()))
-}
-pub fn mono(size: f32) -> FontId {
-    FontId::monospace(size)
 }
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
@@ -175,48 +168,6 @@ pub fn elide(ui: &Ui, s: &str, font: FontId, max_w: f32) -> String {
     let mut out = s.to_owned();
     while out.pop().is_some() && text_w(ui, &format!("{out}…"), font.clone()) > max_w {}
     out + "…"
-}
-
-/// 5x7 dot-matrix shapes: character, width in dots, one row of bits per line.
-#[rustfmt::skip]
-const DOTS: [(char, u32, [u8; 7]); 14] = [
-    ('0', 5, [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110]),
-    ('1', 5, [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110]),
-    ('2', 5, [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111]),
-    ('3', 5, [0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110]),
-    ('4', 5, [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010]),
-    ('5', 5, [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110]),
-    ('6', 5, [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110]),
-    ('7', 5, [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000]),
-    ('8', 5, [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110]),
-    ('9', 5, [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100]),
-    ('.', 1, [0, 0, 0, 0, 0, 0, 1]),
-    (':', 1, [0, 0, 1, 0, 1, 0, 0]),
-    ('-', 3, [0, 0, 0, 0b111, 0, 0, 0]),
-    ('+', 3, [0, 0, 0b010, 0b111, 0b010, 0, 0]),
-];
-
-/// The reference's dot-matrix readout. `dot` is the distance from one dot to the
-/// next; the text is seven dots tall. Draws digits and `. : - +`, skips the rest.
-pub fn digits(ui: &Ui, pos: Pos2, anchor: Align2, text: &str, dot: f32, color: Color32) -> Rect {
-    // Whole pixels, or the squares blur.
-    let snap = |v: f32| (v * ui.pixels_per_point()).round() / ui.pixels_per_point();
-    let dot = snap(dot);
-    let shape = |ch: char| DOTS.iter().find(|d| d.0 == ch).map_or((1, [0; 7]), |d| (d.1, d.2));
-    let width = text.chars().map(|ch| (shape(ch).0 + 1) as f32 * dot).sum::<f32>() - dot;
-    let r = anchor.anchor_size(pos, vec2(width, 7.0 * dot));
-    let (mut x, top) = (snap(r.left()), snap(r.top()));
-    for ch in text.chars() {
-        let (w, rows) = shape(ch);
-        for (y, bits) in rows.iter().enumerate() {
-            for col in (0..w).filter(|col| bits >> (w - 1 - col) & 1 == 1) {
-                let at = pos2(x + col as f32 * dot, top + y as f32 * dot);
-                ui.painter().rect_filled(Rect::from_min_size(at, Vec2::splat(snap(dot * 0.8))), 0.0, color);
-            }
-        }
-        x += (w + 1) as f32 * dot;
-    }
-    r
 }
 
 /// Hands out rects from either end of a strip, one tile gap apart.
@@ -324,16 +275,6 @@ pub fn icon_button(ui: &Ui, r: Rect, salt: impl Salt, glyph: &str) -> Response {
     }
     ui.painter().text(r.center(), Align2::CENTER_CENTER, glyph, icon(15.0), if resp.hovered() { TEXT } else { DIM });
     resp
-}
-
-pub fn chip_w(ui: &Ui, s: &str) -> f32 {
-    text_w(ui, s, sb(12.0)) + 18.0
-}
-
-pub fn chip(ui: &Ui, r: Rect, s: &str, fg: Color32, fill: Color32) {
-    let r = Rect::from_center_size(r.center(), vec2(r.width(), r.height().min(24.0)));
-    ui.painter().rect_filled(r, R_CHIP, fill);
-    ui.painter().text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, s, sb(12.0), fg);
 }
 
 /// Returns true when clicked; the caller flips the value.
@@ -455,11 +396,6 @@ pub fn steps(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Op
     (picked != sel).then_some(picked)
 }
 
-pub fn kv(ui: &Ui, r: Rect, k: &str, v: &str) {
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, k, f(13.0), DIM);
-    ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, v, mono(12.0), TEXT);
-}
-
 /// Dark tag with a status dot, for overlays on video. Returns its width.
 pub fn badge(ui: &Ui, at: Pos2, dot: Color32, s: &str) -> f32 {
     let w = text_w(ui, s, sb(11.5)) + 32.0;
@@ -478,14 +414,6 @@ pub fn picture(ui: &Ui, r: Rect, texture: &TextureHandle, rad: f32) -> Rect {
     let fitted = Rect::from_center_size(r.center(), size * (r.width() / size.x).min(r.height() / size.y));
     ui.painter().add(epaint::RectShape::filled(fitted, rad, Color32::WHITE).with_texture(texture.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
     fitted
-}
-
-/// A button that looks like a well: for a value you click to change.
-pub fn well_button(ui: &Ui, r: Rect, salt: impl Salt, text: &str) -> Response {
-    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
-    card(ui, r, if resp.hovered() { Color32::from_rgb(36, 36, 36) } else { SUNK });
-    ui.painter().text(pos2(r.left() + 14.0, r.center().y - 1.0), Align2::LEFT_CENTER, text, f(13.5), TEXT);
-    resp
 }
 
 /// Like `elide`, but drops the start: the end of a path says more than its drive.
@@ -899,6 +827,116 @@ pub fn menu(ui: &Ui, resp: &Response, r: Rect, title: &str, items: &[(&str, &str
     }
     ui.data_mut(|data| data.insert_temp(id, open));
     picked
+}
+
+/// How a button is filled: raised grey, the white pill of what matters most, or bare until hovered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Fill {
+    Raised,
+    White,
+    Bare,
+}
+
+/// The width `btn` needs for a glyph ("" for none) and words ("" for none).
+pub fn btn_w(ui: &Ui, glyph: &str, label: &str, fill: Fill) -> f32 {
+    let pad = if fill == Fill::White { 16.0 } else { 12.0 };
+    let glyph_w = if glyph.is_empty() { 0.0 } else if label.is_empty() { 14.0 } else { 21.0 };
+    2.0 * pad + glyph_w + text_w(ui, label, if fill == Fill::White { sb(BODY) } else { f(BODY) })
+}
+
+/// A button: a glyph and words centred in `r`.
+pub fn btn(ui: &Ui, r: Rect, salt: impl Salt, glyph: &str, label: &str, fill: Fill) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    let (hot, held) = (resp.hovered(), resp.is_pointer_button_down_on());
+    if hot {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let (bg, fg, rad, font) = match fill {
+        Fill::Raised => (if held { PRESSED } else if hot { NESTED } else { RAISED }, TEXT, R_BUTTON, f(BODY)),
+        Fill::White => (if held { Color32::from_rgb(217, 217, 219) } else if hot { Color32::WHITE } else { TEXT }, Color32::from_rgb(10, 10, 11), r.height() / 2.0, sb(BODY)),
+        Fill::Bare => (if held { NESTED } else if hot { RAISED } else { Color32::TRANSPARENT }, if hot { TEXT } else { MUTED }, R_BUTTON, f(BODY)),
+    };
+    let p = ui.painter();
+    p.rect_filled(r, rad, bg);
+    let pad = if fill == Fill::White { 16.0 } else { 12.0 };
+    let mut x = r.center().x - (btn_w(ui, glyph, label, fill) - 2.0 * pad) / 2.0;
+    if !glyph.is_empty() {
+        p.text(pos2(x + 7.0, r.center().y), Align2::CENTER_CENTER, glyph, icon(14.0), fg);
+        x += 21.0;
+    }
+    if !label.is_empty() {
+        p.text(pos2(x, r.center().y - 1.0), Align2::LEFT_CENTER, label, font, fg);
+    }
+    resp
+}
+
+/// A well to type in, with a glyph at its start ("" for none) and what it says while empty.
+pub fn field(ui: &mut Ui, r: Rect, glyph: &str, text: &mut String, hint: &str, password: bool) -> Response {
+    ui.painter().rect_filled(r, R_BUTTON, WELL);
+    let mut left = r.left() + 10.0;
+    if !glyph.is_empty() {
+        ui.painter().text(pos2(left + 7.0, r.center().y), Align2::CENTER_CENTER, glyph, icon(13.0), FAINT);
+        left += 22.0;
+    }
+    let inner = Rect::from_min_max(pos2(left, r.top()), pos2(r.right() - 10.0, r.bottom()));
+    let mut line = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+    line.visuals_mut().selection.bg_fill = NESTED;
+    let typed = line.add(TextEdit::singleline(text).password(password).hint_text(RichText::new(hint).color(FAINT)).frame(Frame::NONE).desired_width(inner.width()).font(f(BODY)).text_color(TEXT));
+    outline(ui.painter(), r, R_BUTTON, 1.0, if typed.has_focus() { STROKE_HI } else { STROKE });
+    typed
+}
+
+pub fn select_w(ui: &Ui, label: &str) -> f32 {
+    text_w(ui, label, f(BODY)) + 38.0
+}
+
+/// A raised button that shows the current option and opens a list of all of
+/// them. Returns the newly picked option, if any.
+pub fn select(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Option<usize> {
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    p.rect_filled(r, R_BUTTON, if resp.hovered() { NESTED } else { RAISED });
+    let label = elide(ui, opts.get(sel).copied().unwrap_or_default(), f(BODY), r.width() - 38.0);
+    p.text(pos2(r.left() + 10.0, r.center().y - 1.0), Align2::LEFT_CENTER, label, f(BODY), TEXT);
+    p.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, ico::DOWN, icon(10.0), FAINT);
+    popup(ui, &resp, r, opts, sel)
+}
+
+pub fn segments_w(ui: &Ui, opts: &[&str]) -> f32 {
+    opts.iter().map(|o| text_w(ui, o, f(SMALL)) + 20.0).sum::<f32>() + 2.0 * opts.len().saturating_sub(1) as f32 + 6.0
+}
+
+/// A choice of a few, side by side in a well; the chosen one raised. Returns the newly picked option, if any.
+pub fn segments(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Option<usize> {
+    ui.painter().rect_filled(r, R_ROW, WELL);
+    let (mut x, mut hit) = (r.left() + 3.0, None);
+    for (i, o) in opts.iter().enumerate() {
+        let w = text_w(ui, o, f(SMALL)) + 20.0;
+        let cell = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(w, r.height() - 6.0));
+        let resp = ui.interact(cell, ui.scope_id().with((salt, i)), Sense::click());
+        if resp.clicked() && i != sel {
+            hit = Some(i);
+        }
+        if i == sel || resp.hovered() {
+            ui.painter().rect_filled(cell, R_CHIP, if i == sel { NESTED } else { RAISED });
+        }
+        let fg = if i == sel || resp.hovered() { TEXT } else { MUTED };
+        ui.painter().text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *o, f(SMALL), fg);
+        x += w + 2.0;
+    }
+    hit
+}
+
+/// A row in a tray: chosen (`on`) or hovered, it is lifted. Returns its response.
+pub fn list_row(ui: &Ui, r: Rect, salt: impl Salt, on: bool) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    if on || resp.hovered() {
+        ui.painter().rect_filled(r, R_ROW, if on { NESTED } else { RAISED });
+    }
+    resp
 }
 
 fn elide_on(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {

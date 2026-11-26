@@ -155,7 +155,18 @@ default output there, which is how test runs stay out of the user's own files.
 
 The default hotkeys are Alt + one key (Alt + R records, Alt + C saves a clip, Alt + 1 to 4 pick the output window's programs), so they need no F row, and none holds Shift, which with Alt switches the keyboard language. `settings::OLD_KEYS` lists the F-key defaults before 0.26: a settings file holding one unchanged takes today's.
 
-The settings pages: Instant replay, Recording, Output (the output window), Capture, Sound, Hotkeys, Alerts, Stream, Files.
+The Settings page (`settings.rs`) lists its sections on the left, each with what it is set
+to now: Instant replay, Recording, Picture, Capture, Sound, Hotkeys, Scenes, Stream,
+Alerts, Profiles, Privacy, Output window, Files and Control API. The one picked is a
+sheet in the middle: its settings in rows (title and what it does on the left, the
+control on the right), groups under headings, Reset this page, and for instant replay
+and recording a note of what they make ("Alt + C saves a 2:00 clip of about 300 MB"),
+from the rate instant replay is really writing, else the bit rate set, else what the
+quality makes at that size. On the right the Profiles tray (each profile, the one in
+use, the programs that pick it, these settings saved as a new one) and the Hotkeys
+tray (every hotkey as keys; a click, then the new keys). The settings themselves stay
+in `settings::PAGES`, by page and group, which the Studio's tiles also show;
+`settings::SECTIONS` says which groups each section shows, and every group is in one.
 
 **Every control in the window works.** A setting that is not implemented yet is not
 shown.
@@ -166,9 +177,8 @@ cluster along the top, the page's body under it in three columns (`layout::Body`
 points, the rest, 300, 20 apart, 24 from the window's edges), the control bar docked
 under the centre column, and the corner stats under the side columns (`chrome.rs`).
 Each page's body is one function in its own module, `show(ui, body, state)`:
-`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`. Home, Studio
-and Live are built to variant F; Library and Settings are still the old library and
-settings list in the new frame, until each is built.
+`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`, all built
+to variant F.
 
 Home (`home.rs`) is built to F, less the Screenshot, Bookmark and Pause buttons under
 its title, which repeat the control bar. On the left, "Home" and one sentence of what is
@@ -372,7 +382,7 @@ The rest of the app's files:
 |---|---|
 | `main.rs` | The eframe app: starts the engine and the background thread, carries out the window's actions, and the off-screen render tests. |
 | `state.rs` | The window's plain data, named settings profiles (`save_profile`, `load_profile`, per-game rule matching) and the actions it queues. |
-| `settings.rs` | The settings pages, their items and defaults, and drawing them. |
+| `settings.rs` | The settings, their items and defaults, the sections of the Settings page, and drawing it. |
 | `wall.rs` | The Studio page, and drawing helpers the overlay, the switcher and the older pages share. |
 | `live.rs` | The Live page. |
 | `studio.rs` | What the program's picture needs besides itself: what can be captured (`choices`, `choose`, `source_picker`), marking a part of a display, the encoder's name. |
@@ -386,12 +396,34 @@ The rest of the app's files:
 
 ### library (`crates/app/src/library.rs`, built in part)
 
-The second view of the window: every saved file as a card with its thumbnail, a
-search box, two filters, and the picked file's details with play, show in folder,
-favorite and delete (to the Recycle Bin). There is no database: the output folder is
-the truth (`State::scan`, the folder and one level of folders in it), and favorites
-are lines in the settings file.
+The Library page, as variant F lays it out. There is no database: the output folder
+is the truth (`State::scan`, the folder and one level of folders in it), and
+favourites and tags are lines in the settings file.
 
+- On the left, the Filters tray: the search box, the kinds with their counts (All,
+  Clips, Recordings, Screenshots), Favourites, With bookmarks and Duplicates (one
+  row is chosen at a time; Duplicates also offers "Pick the extra copies"), the
+  length and format pickers, and the collections the tags make. At its foot the
+  folder, how much of its drive the library takes, the room left, and Open folder.
+  Kaleido saves no stream files of their own, so there is no Streams row.
+- In the middle, the picked file as large as fits with the glow of its own colours,
+  its name, program, time and format over it. Under it the transport: for a video
+  the white Play pill, where it is, the scrub bar (the part to keep between two
+  handles, the bookmarks as blue marks), Trim (a menu: the part as a copy, a GIF,
+  an AV1 WebM, shrunk to 10, 25 or 50 MB, or the whole video again) and the sound
+  track heard (a menu of the tracks, and mute). For a screenshot: Copy text, Mark
+  up (`annotate.rs`) and Copy picture. Under that, every file that passes the
+  filters in a strip by day, newest first, which the wheel scrolls sideways and
+  which brings the picked file into view.
+- On the right, the Details tray (kind, made in, saved, size, length, picture,
+  frame rate, format, sound tracks and their names, the bookmarks, which seek the
+  video, with Export .edl, the angles saved with it, a screenshot's words, and the
+  tags) with the favourite star at its top; under it the Share tray: shrink for
+  Discord (a video), open in its program, copy, show in Explorer, check the file is
+  whole (a video), delete to the Recycle Bin.
+- A card's right click opens a menu of all of it; with several picked, of what can
+  be done to all of them. Ctrl C copies what is picked, Del sends it to the Recycle
+  Bin and Space plays and pauses, while no text field has the keyboard.
 - What a file holds comes from `kaleido_engine::probe`, read on a thread of the
   library's own and kept until the file changes. A file written to in the last few
   seconds is left alone.
@@ -400,27 +432,31 @@ are lines in the settings file.
   own. Kaleido's are needed because Windows has no thumbnail for a codec it
   cannot decode, and HEVC is one on most PCs. Only cards on screen have their
   thumbnail loaded, and it is dropped ten seconds after it was last shown.
+- The large picture (`Ask::Still`, `library::Still`) is read when a file is picked:
+  a frame of a video up to 1280 by 720, else the engine's or Windows' thumbnail at
+  that size, and a picture through Windows. For a PNG or JPEG screenshot the reader
+  also asks Windows OCR for its words, which the Details tray shows. Copy text reads
+  them again and puts them on the clipboard.
 - The search box matches every word against the name, the program's folder, the
-  day, the kind, and what the file holds ("1080p", "60 fps", "hevc").
-
-- The trim view takes the cards' place: the video's picture at the moment picked,
-  and a track with the part to keep and the file's bookmarks. The reader thread
-  keeps one `Viewer` open for it and answers only the newest moment asked for.
+  day, the kind, what the file holds ("1080p", "60 fps", "hevc") and the tags.
+- Playing, the scrub bar and the handles open the video in the trim state
+  (`State::trim`): the player plays it with its sound, and the reader thread keeps
+  one `Viewer` open for the picture at the moment picked, answering only the newest
+  moment asked for. Picking another file closes it.
 - Bookmarks (`Command::Bookmark`) are kept by the engine beside the thumbnail AND
   embedded into the MP4 `moov/udta/chpl` chapter box (patched into a crash-safe `free`
   slot on `finish`), read back from MP4 chapters if the sidecar is absent, preserved and
   offset across trims, and exportable as CMX 3600 `.edl` marker files from Library details.
-
 - Tags are the user's own words for a file, kept in the settings file and searched
   with everything else. `verify` reads a video through without decoding it.
-
 - Multi-source saves sharing a Kaleido timestamp stem (`group_sessions`, unit tested)
-  collapse into one card with an angle-count badge and an inline angle switcher in
-  details, arranged under local day timeline headers (`Today`, `Yesterday`, `YYYY-MM-DD`).
-- Hovering horizontally over a video card lazily requests coalesced 384×216 keyframe
-  scrub previews (`Ask::HoverFrame`) from the reader thread without stalling UI frames.
-- Ctrl and a click picks several files; the details then offer what can be done to
-  all of them: favorite, copy to clipboard, copy to a folder, Recycle Bin.
+  are one card with an angle-count badge, and the angles are in its details, under
+  local day labels (`Today`, `Yesterday`, `YYYY-MM-DD`).
+- Hovering across a video card lazily requests coalesced 384×216 keyframe scrub
+  previews (`Ask::HoverFrame`) from the reader thread without stalling UI frames.
+- Ctrl and a click picks several files; the right column then counts them and
+  offers what can be done to all of them: favourite, copy to the clipboard, copy to
+  a folder, pick none, the Recycle Bin.
 
 ## Testing
 

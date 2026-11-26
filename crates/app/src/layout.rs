@@ -32,15 +32,6 @@ pub struct Body {
     pub right: Rect,
 }
 
-impl Body {
-    /// All three columns as one, down to the highest of their bottoms, for a page
-    /// laid out across them.
-    pub fn whole(&self) -> Rect {
-        let bottom = self.left.bottom().min(self.centre.bottom()).min(self.right.bottom());
-        Rect::from_min_max(self.left.min, pos2(self.right.right(), bottom))
-    }
-}
-
 /// The body of `page` in a window of `window`. Home has no corner stats, so its
 /// side columns run down to the margin; the centre column always stops above the
 /// control bar, or above the chip that stands for it when it is `popped` out.
@@ -65,10 +56,8 @@ mod tests {
         assert_eq!(studio.left, Rect::from_min_max(pos2(24.0, 72.0), pos2(324.0, 776.0)));
         assert_eq!(studio.centre.width(), 752.0, "the centre is as wide as F's control bar");
         assert_eq!(studio.right.right(), 1416.0);
-        assert_eq!(studio.whole(), Rect::from_min_max(pos2(24.0, 72.0), pos2(1416.0, 776.0)));
         let home = body(window, Page::Home, false);
         assert_eq!((home.left.bottom(), home.centre.bottom()), (876.0, 776.0));
-        assert_eq!(home.whole().bottom(), 776.0, "the whole never reaches under the control bar");
         assert_eq!(body(window, Page::Settings, true).centre.bottom(), 834.0);
         assert_eq!(body(window, Page::Library, true).centre.bottom(), 776.0);
     }

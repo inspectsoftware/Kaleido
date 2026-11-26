@@ -187,7 +187,7 @@ pub fn top(ui: &Ui, window: Rect, s: &mut State) {
     if let Some(i) = kit::menu(ui, &resp, at, "Profile", &items) {
         match s.profiles.get(i) {
             Some(name) => s.actions.push(Action::LoadProfile(name.clone())),
-            None => (s.page, s.tab, s.open) = (Page::Settings, settings::page_at("Files"), None),
+            None => (s.page, s.tab, s.open) = (Page::Settings, settings::section_at("Profiles"), None),
         }
     }
 
@@ -383,7 +383,7 @@ fn controls(ui: &Ui, p: &Painter, row: Rect, s: &mut State) {
         if streaming.is_some() || s.stream_to().is_some() {
             s.actions.push(Action::Stream);
         } else {
-            (s.page, s.tab, s.open) = (Page::Settings, settings::page_at("Stream"), None);
+            (s.page, s.tab, s.open) = (Page::Settings, settings::section_at("Stream"), None);
             s.say("Paste your stream key on the Stream page to go live", false);
         }
     }

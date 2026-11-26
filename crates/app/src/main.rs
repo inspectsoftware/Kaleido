@@ -1055,9 +1055,10 @@ mod shots {
     /// Renders the window off screen from made-up engine state, so the look can
     /// be checked without a display or an encoder, each page at the size the
     /// layout is drawn for: `target/shots/home.png`, `studio.png`, `live.png`,
-    /// `settings.png`; Studio with the controls popped out to `popped.png`, and
-    /// Home to `home-popped.png`, and Home at a small zoom to `home-zoom-small.png`; the
-    /// screenshot and profile menus open to `bar-menu.png` and `top-menu.png`; Studio
+    /// `settings.png`, other sections of Settings to `settings-*.png` (one with a
+    /// hotkey waiting for its keys); Studio with the controls popped out to `popped.png`,
+    /// and Home to `home-popped.png`, and Home at a small zoom to `home-zoom-small.png`;
+    /// the screenshot and profile menus open to `bar-menu.png` and `top-menu.png`; Studio
     /// with other steps of the mic chain open to `studio-input.png` and
     /// `studio-plugin.png`, and in smaller and wider windows to `studio-small.png` and
     /// `studio-wide.png`.
@@ -1093,8 +1094,7 @@ mod shots {
             // Whatever the engine reports beyond this is left at its default.
             ..Default::default()
         };
-        // Audio, with a track per program and one left out.
-        state.tab = 2;
+        state.tab = 0;
         state.set("audio.tracks", 2);
         state.words.insert("apps.leave", "spotify".into());
         state.set("audio.mic", 1);
@@ -1127,6 +1127,7 @@ mod shots {
             state.details.insert(path.clone(), state::Detail { stamp: (modified, 0), info: Some(info), marks: Vec::new(), thumb: None, thumb_asked: true, seen: 0.0 });
             state.items.push(state::Item { path, name: name.into(), app: app.into(), kind, bytes: (seconds + 1) * (3 << 20), modified });
         }
+        state.items.sort_by_key(|item| std::cmp::Reverse(item.modified));
         let state = std::cell::RefCell::new(state);
         let shot_with = |size: Vec2, pixels_per_point: f32, name: &str, menu: Option<&str>| {
             let mut step = 0;
@@ -1176,6 +1177,16 @@ mod shots {
         shot_at(design, 0.6, "live-zoom-small.png");
         page(Page::Settings);
         shot(design, "settings.png");
+        for (section, name) in [("Recording", "settings-recording.png"), ("Sound", "settings-sound.png"), ("Capture", "settings-capture.png"), ("Scenes", "settings-scenes.png"), ("Alerts", "settings-alerts.png"), ("Output window", "settings-output.png"), ("Files", "settings-files.png")] {
+            state.borrow_mut().tab = settings::section_at(section);
+            shot(design, name);
+        }
+        state.borrow_mut().tab = settings::section_at("Hotkeys");
+        state.borrow_mut().binding = Some("key.record");
+        shot(design, "settings-binding.png");
+        state.borrow_mut().binding = None;
+        state.borrow_mut().tab = 0;
+        shot_at(design, 0.6, "settings-zoom-small.png");
         page(Page::Library);
         shot_at(design, 0.6, "library-zoom-small.png");
         page(Page::Studio);
@@ -1279,7 +1290,33 @@ mod shots {
         harness.render().unwrap().save(out.join("video.png")).unwrap();
     }
 
-    /// The library, off screen, to `target/shots/library.png`, from made-up files.
+    fn landscape(n: usize, width: usize, height: usize) -> ColorImage {
+        let hues = [(92, 60, 110), (150, 110, 60), (60, 90, 150), (40, 120, 110), (130, 70, 90), (70, 120, 70), (120, 100, 150), (160, 90, 70)];
+        let (r, g, b) = hues[n % hues.len()];
+        let pixels = (0..height).flat_map(|y| {
+            (0..width).map(move |x| {
+                let (u, v) = (x as f32 / width as f32, y as f32 / height as f32);
+                let hill = 0.62 - 0.18 * (1.0 - ((u - 0.35 - (0.1 * n as f32) % 0.3) * 3.0).abs()).max(0.0) - 0.05 * (u * 9.0 + n as f32).sin();
+                let sun = ((u - 0.62).powi(2) + ((v - 0.38) * height as f32 / width as f32).powi(2)).sqrt() < 0.07;
+                let shade = |c: i32, k: f32| (c as f32 * k).clamp(0.0, 255.0) as u8;
+                if v > hill {
+                    Color32::from_rgb(shade(r, 0.35), shade(g, 0.45), shade(b, 0.5))
+                } else if sun {
+                    Color32::from_rgb(240, 196, 120)
+                } else {
+                    let k = 0.55 + 0.6 * v;
+                    Color32::from_rgb(shade(r, k), shade(g, k), shade(b, k))
+                }
+            })
+        });
+        ColorImage::new([width, height], pixels.collect())
+    }
+
+    /// The library, off screen, from made-up files of every kind, to
+    /// `target/shots/library.png` (a clip picked, with its bookmarks and tags),
+    /// `library-shot.png` (a screenshot and the words in it), `library-many.png`
+    /// (three files picked with Ctrl), `library-menu.png` (a card's right-click
+    /// menu) and `library-trim.png` (the part to keep moved in from both ends).
     #[test]
     fn render_library() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1289,49 +1326,99 @@ mod shots {
         std::fs::create_dir_all(&out).unwrap();
         let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
         state.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
-        state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
+        state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, encoded_fps: 59.9, encode_ms: 5.5, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
         state.page = Page::Library;
         state.free = Some(212 << 30);
+        state.load = (Some(7.0), Some(31.0));
+        state.profiles = vec!["Starfall".into()];
+        state.active_profile = Some("Starfall".into());
         let made = [
-            ("Starfall Clip 2026-11-14 20-15-02", "Starfall", FileKind::Clip, 20, 3),
-            ("Starfall 2026-11-14 19-40-11", "Starfall", FileKind::Recording, 1840, 40),
-            ("Screenshot 2026-11-14 18-02-45", "", FileKind::Screenshot, 0, 70),
-            ("Counter-Strike 2 Clip 2026-11-13 23-10-00", "Counter-Strike 2", FileKind::Clip, 45, 1300),
-            ("My holiday film", "", FileKind::Recording, 612, 9000),
-            ("Clip 2026-11-12 08-00-00", "", FileKind::Clip, 30, 3600),
-            ("Blender 2026-11-11 12-00-00", "Blender", FileKind::Recording, 95, 5000),
+            ("Starfall Clip 2026-11-14 20-15-02", "Starfall", FileKind::Clip, 20, 3, "mp4"),
+            ("Starfall Clip 2026-11-14 20-15-02 · Display 2", "Starfall", FileKind::Clip, 20, 3, "mp4"),
+            ("Ace on Mirage Clip 2026-11-14 19-52-10", "Counter-Strike 2", FileKind::Clip, 45, 26, "mp4"),
+            ("Starfall 2026-11-14 19-40-11", "Starfall", FileKind::Recording, 1840, 60, "mp4"),
+            ("Screenshot 2026-11-14 18-02-45", "Starfall", FileKind::Screenshot, 0, 120, "png"),
+            ("Clutch 1v3 Clip 2026-11-13 23-10-00", "Counter-Strike 2", FileKind::Clip, 30, 1500, "mp4"),
+            ("Build tour 2026-11-13 21-00-00", "Blender", FileKind::Recording, 612, 1600, "mkv"),
+            ("Screenshot 2026-11-13 20-30-00", "", FileKind::Screenshot, 0, 1630, "png"),
+            ("Boss phase two Clip 2026-11-12 22-00-00", "Starfall", FileKind::Clip, 90, 3000, "mp4"),
+            ("Desktop 2026-11-12 08-00-00", "", FileKind::Recording, 95, 3500, "mp4"),
+            ("Inventory 2026-11-11 12-00-00", "Starfall", FileKind::Screenshot, 0, 5000, "jpg"),
         ];
-        for (n, (name, app, kind, seconds, minutes_old)) in made.into_iter().enumerate() {
-            let path = state.folder.join(app).join(format!("{name}.mp4"));
+        for (name, app, kind, seconds, minutes_old, ending) in made {
+            let path = state.folder.join(app).join(format!("{name}.{ending}"));
             let modified = SystemTime::now() - Duration::from_secs(minutes_old * 60);
             let video = kind != FileKind::Screenshot;
-            let info = kaleido_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: 5, audio_track_names: vec!["Everything".into(), "Games".into(), "Microphone".into(), "Discord".into(), "Spotify".into()] };
-            state.details.insert(path.clone(), Detail { stamp: (modified, 0), info: Some(info), marks: Vec::new(), thumb: None, thumb_asked: n == 4, seen: 0.0 });
+            let tracks: Vec<String> = if video { vec!["Mix".into(), "Mic".into(), "Starfall".into(), "Discord".into(), "Spotify".into()] } else { Vec::new() };
+            let info = kaleido_engine::Info { length: Duration::from_secs(seconds), size: (1920, 1080), fps: if video { 60.0 } else { 0.0 }, codec: if video { "HEVC" } else { "PNG" }.into(), audio_tracks: tracks.len() as u32, audio_track_names: tracks };
+            let marks = if name.starts_with("Starfall Clip") { vec![8.0, 14.0] } else if video && seconds > 60 { vec![31.0] } else { Vec::new() };
+            state.details.insert(path.clone(), Detail { stamp: (modified, 0), info: Some(info), marks, thumb: None, thumb_asked: false, seen: 0.0 });
             state.items.push(Item { path, name: name.into(), app: app.into(), kind, bytes: (seconds + 1) * (3 << 20), modified });
         }
-        state.selected = Some(state.items[0].path.clone());
-        state.favorites.insert(state.items[0].path.clone());
-        state.favorites.insert(state.items[3].path.clone());
-        let size = vec2(1280.0, 800.0);
-        let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
-            step += 1;
-            if step == 1 {
-                return first_pass(ui, size);
-            }
-            // Stand-ins for thumbnails: a gradient each, and one file without.
-            for (n, item) in state.items.iter().enumerate() {
-                let detail = state.details.get_mut(&item.path).unwrap();
-                if detail.thumb.is_none() && !detail.thumb_asked {
-                    let pixels = (0..108usize).flat_map(|y| (0..192usize).map(move |x| Color32::from_rgb((30 + n * 20 + x / 2).min(255) as u8, (40 + y) as u8, (150 - n * 15) as u8)));
-                    detail.thumb = Some(ui.ctx().load_texture("thumbnail", ColorImage::new([192, 108], pixels.collect()), TextureOptions::LINEAR));
+        for (n, tags) in [(0, "starfall, boss"), (2, "aces"), (3, "starfall"), (5, "aces"), (6, "builds"), (8, "starfall, vod")] {
+            state.tags.insert(state.items[n].path.clone(), tags.into());
+        }
+        for n in [0, 2, 8] {
+            state.favorites.insert(state.items[n].path.clone());
+        }
+        let state = std::cell::RefCell::new(state);
+        let shoot = |name: &str, pick: &[usize], words: Option<&str>, menu: bool, part: Option<(f32, f32)>| {
+            {
+                let mut s = state.borrow_mut();
+                s.end_trim();
+                s.details.values_mut().for_each(|detail| detail.thumb = None);
+                s.selected = Some(s.items[pick[0]].path.clone());
+                s.also = pick[1..].iter().map(|&n| s.items[n].path.clone()).collect();
+                s.still = None;
+                if let Some((from, to)) = part {
+                    let path = s.items[pick[0]].path.clone();
+                    s.start_trim(&path);
+                    let trim = s.trim.as_mut().unwrap();
+                    (trim.from, trim.to, trim.at, trim.asked) = (from, to, from + 200.0, from + 200.0);
                 }
             }
-            draw(ui, &mut state);
-            state.actions.clear();
-        });
-        harness.run_steps(4);
-        harness.render().unwrap().save(out.join("library.png")).unwrap();
+            let size = layout::DESIGN;
+            let mut step = 0;
+            let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+                let s = &mut *state.borrow_mut();
+                step += 1;
+                if step == 1 {
+                    return first_pass(ui, size);
+                }
+                for (n, item) in s.items.iter().enumerate() {
+                    let detail = s.details.get_mut(&item.path).unwrap();
+                    if detail.thumb.is_none() {
+                        detail.thumb = Some(ui.ctx().load_texture("thumbnail", landscape(n, 192, 108), TextureOptions::LINEAR));
+                    }
+                }
+                if s.still.is_none() {
+                    let n = pick[0];
+                    let image = landscape(n, 640, 360);
+                    let mut still = library::Still::asked(&s.items[n].path);
+                    (still.tint, still.read, still.words) = (Some(kit::average(&image)), true, words.map(str::to_owned));
+                    still.picture = Some(ui.ctx().load_texture("still", image, TextureOptions::LINEAR));
+                    s.still = Some(still);
+                }
+                draw(ui, s);
+                s.actions.clear();
+            });
+            harness.run_steps(4);
+            if menu {
+                let at = pos2(420.0, 690.0);
+                harness.hover_at(at);
+                harness.run_steps(1);
+                harness.event(eframe::egui::Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE });
+                harness.run_steps(1);
+                harness.event(eframe::egui::Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE });
+                harness.run_steps(4);
+            }
+            harness.render().unwrap().save(out.join(name)).unwrap();
+        };
+        shoot("library.png", &[0], None, false, None);
+        shoot("library-shot.png", &[4], Some("QUEST LOG  The Ember Gate: speak to the warden before nightfall. Reward: 450 gold, Starforged Blade. Party: Mira (level 34), Oskar (level 33), Vell (level 31)"), false, None);
+        shoot("library-many.png", &[2, 5, 8], None, false, None);
+        shoot("library-menu.png", &[0], None, true, None);
+        shoot("library-trim.png", &[3], None, false, Some((310.0, 1290.0)));
     }
 
     /// The overlay over a 1920 × 1080 display, off screen. What egui draws is
@@ -1462,7 +1549,7 @@ mod shots {
             if step == 1 {
                 return kit::install(ui.ctx());
             }
-            ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, kit::BG);
+            ui.painter().rect_filled(ui.ctx().content_rect(), 0.0, kit::GROUND);
             settings::page(ui, settings::page_at("Output"), &mut state);
         });
         harness.run_steps(4);
@@ -1591,11 +1678,12 @@ mod shots {
         };
         run(&mut harness, 30);
         harness.render().unwrap().save(root.join("shots\\trim.png")).unwrap();
-        // The Save button: right end of the row under the track.
-        let save = pos2(800.0, 739.0);
-        harness.hover_at(save);
-        harness.drag_at(save);
-        harness.drop_at(save);
+        for at in [pos2(826.0, 467.0), pos2(850.0, 536.0)] {
+            harness.hover_at(at);
+            harness.drag_at(at);
+            harness.drop_at(at);
+            run(&mut harness, 2);
+        }
         run(&mut harness, 30);
         drop(harness);
 

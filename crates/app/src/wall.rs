@@ -22,8 +22,6 @@ use std::{hash::Hash, sync::Arc};
 
 // ---------------------------------------------------------------- the look
 
-pub(crate) const TILE: Color32 = kit::PANEL;
-pub(crate) const EDGE: Color32 = kit::BORDER;
 pub(crate) const CHIP: Color32 = Color32::from_rgb(28, 28, 30);
 pub(crate) const CAP: Color32 = Color32::from_rgb(40, 40, 43);
 pub(crate) const TXT: Color32 = kit::TEXT;
@@ -38,8 +36,6 @@ pub(crate) const RED: Color32 = kit::ACCENT;
 /// Dark text on a white fill.
 pub(crate) const INK: Color32 = kit::INK;
 
-pub(crate) const R_TILE: f32 = 12.0;
-pub(crate) const GAP: f32 = 12.0;
 
 pub(crate) mod ico {
     pub const PHOTO: &str = "\u{EB9F}";
