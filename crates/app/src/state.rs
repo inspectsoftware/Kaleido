@@ -296,10 +296,8 @@ pub struct State {
     pub preview_tint: Option<eframe::egui::Color32>,
     /// How busy the processor and the graphics card are, in percent.
     pub load: (Option<f32>, Option<f32>),
-    /// The tile of the wall that is open in place to its full options.
-    pub open: Option<crate::wall::T>,
-    /// The mode the wall shows: 0 instant replay, 1 recording, 2 the output for Discord.
-    pub mode: usize,
+    /// The step of the microphone's chain whose controls Studio shows; `None` shows the EQ's.
+    pub open: Option<crate::wall::Step>,
     /// What recording captures, when it is not what instant replay captures.
     pub rec_target: Option<Target>,
     /// Where the sound for Discord is played, by the output's id; `None` picks a quiet one.
@@ -322,8 +320,6 @@ pub struct State {
     pub pip_camera: Option<String>,
     /// Per-application volume multipliers (lowercase program name -> gain 0.0..=2.0).
     pub app_gains: HashMap<String, f32>,
-    /// A still of it, when it is another source than instant replay's: the preview is instant replay's.
-    pub rec_still: Option<eframe::egui::TextureHandle>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
     pub scrub: f32,
     /// Decoded live replay-buffer preview frame `(texture, seconds_back, received_at)` and last request time.
@@ -411,9 +407,7 @@ impl State {
             preview_tint: None,
             load: (None, None),
             open: None,
-            mode: 0,
             rec_target: None,
-            rec_still: None,
             stage_output: None,
             outputs: Vec::new(),
             inputs: Vec::new(),
@@ -1500,11 +1494,12 @@ pub fn decode_scene(line: &str) -> Option<kaleido_engine::Scene> {
 }
 
 /// Parses comma/newline-separated extra multistream destinations (`url|key` or `srt://host:port?...`).
+/// One that starts with `#` is turned off, and left out.
 pub fn parse_extra_destinations(text: &str) -> Vec<(String, String)> {
     text.split([',', '\n'])
         .filter_map(|entry| {
             let entry = entry.trim();
-            if entry.is_empty() {
+            if entry.is_empty() || entry.starts_with('#') {
                 return None;
             }
             if let Some((url, key)) = entry.split_once('|') {

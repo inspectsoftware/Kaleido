@@ -156,8 +156,12 @@ pub fn install(ctx: &Context) {
     ctx.set_visuals(visuals);
 }
 
+/// A length as "1:12", or "1:30:12" from an hour up.
 pub fn mmss(secs: u32) -> String {
-    format!("{}:{:02}", secs / 60, secs % 60)
+    match secs / 3600 {
+        0 => format!("{}:{:02}", secs / 60, secs % 60),
+        hours => format!("{hours}:{:02}:{:02}", secs / 60 % 60, secs % 60),
+    }
 }
 
 pub fn text_w(ui: &Ui, s: &str, font: FontId) -> f32 {
@@ -234,20 +238,6 @@ impl Row {
 /// An outline inside `r`, never thinner than one pixel of the screen.
 pub fn outline(p: &Painter, r: Rect, rad: f32, w: f32, c: Color32) {
     p.rect_stroke(r, rad, Stroke::new(w.max(1.0 / p.pixels_per_point()), c), StrokeKind::Inside);
-}
-
-/// A dark wash over a picture, from `alpha` at the `top` (or bottom) edge to
-/// nothing, with the corners of the picture it lies on.
-pub fn shade(p: &Painter, r: Rect, rad: CornerRadius, top: bool, alpha: f32) {
-    let id = Id::NULL.with("kit::shade");
-    let ramp = p.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
-        let pixels = (0..64).map(|y| Color32::from_black_alpha((255.0 * (1.0 - y as f32 / 63.0)) as u8)).collect();
-        let ramp = p.ctx().load_texture("kit::shade", ColorImage::new([1, 64], pixels), TextureOptions::LINEAR);
-        p.ctx().data_mut(|d| d.insert_temp(id, ramp.clone()));
-        ramp
-    });
-    let uv = if top { Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)) } else { Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)) };
-    p.add(epaint::RectShape::filled(r, rad, Color32::from_white_alpha((alpha * 255.0) as u8)).with_texture(ramp.id(), uv));
 }
 
 /// Fades the `side` edge of `r` into `bg` over `depth` points, where content
@@ -542,16 +532,233 @@ pub fn canvas(p: &Painter, r: Rect) {
 /// and `note` quiet at the right of that line ("" for none). Returns the rect
 /// under the title line, inset 8 points from the tray's edges.
 pub fn tray(p: &Painter, r: Rect, mark: Color32, title: &str, note: &str) -> Rect {
-    p.rect_filled(r, R_TRAY, SURFACE);
-    outline(p, r, R_TRAY, 1.0, STROKE);
-    let y = r.top() + 25.0;
-    p.circle_filled(pos2(r.left() + 17.5, y), 3.5, mark);
-    let title = p.text(pos2(r.left() + 30.0, y), Align2::LEFT_CENTER, title, sb(BODY), TEXT);
-    if !note.is_empty() {
-        let note = elide_on(p, note, f(SMALL), r.right() - 26.0 - title.right());
-        p.text(pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, note, f(SMALL), FAINT);
+    Head { mark, title, note, ..Head::default() }.draw(p, r).0
+}
+
+/// A tray's title line, for a tray with more on it than `tray` draws: the note
+/// right after the title (`lead`) instead of at the right, `room` points kept
+/// at the right for the tray's own actions, and a lower line (`slim`).
+#[derive(Clone, Copy)]
+pub struct Head<'a> {
+    pub mark: Color32,
+    pub title: &'a str,
+    pub note: &'a str,
+    pub lead: bool,
+    pub room: f32,
+    pub slim: bool,
+}
+
+impl Default for Head<'_> {
+    fn default() -> Self {
+        Head { mark: TEXT, title: "", note: "", lead: false, room: 0.0, slim: false }
     }
-    Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 42.0), r.max - vec2(8.0, 8.0))
+}
+
+impl Head<'_> {
+    /// The middle of the title line, from the tray's top.
+    pub fn line(&self) -> f32 {
+        if self.slim { 19.0 } else { 25.0 }
+    }
+
+    /// Draws the tray. Returns the rect under the title line, inset 8 points
+    /// from the tray's edges, and where the note went.
+    pub fn draw(&self, p: &Painter, r: Rect) -> (Rect, Rect) {
+        p.rect_filled(r, R_TRAY, SURFACE);
+        outline(p, r, R_TRAY, 1.0, STROKE);
+        let y = r.top() + self.line();
+        p.circle_filled(pos2(r.left() + 17.5, y), 3.5, self.mark);
+        let title = p.text(pos2(r.left() + 30.0, y), Align2::LEFT_CENTER, self.title, sb(BODY), TEXT);
+        let end = r.right() - 14.0 - if self.room > 0.0 { self.room + 4.0 } else { 0.0 };
+        let mut note_at = Rect::from_min_size(pos2(end, y), Vec2::ZERO);
+        if !self.note.is_empty() {
+            let note = elide_on(p, self.note, f(SMALL), end - title.right() - 12.0);
+            note_at = if self.lead {
+                p.text(pos2(title.right() + 10.0, y), Align2::LEFT_CENTER, note, f(SMALL), FAINT)
+            } else {
+                p.text(pos2(end, y), Align2::RIGHT_CENTER, note, f(SMALL), FAINT)
+            };
+        }
+        let top = if self.slim { 37.0 } else { 42.0 };
+        (Rect::from_min_max(pos2(r.left() + 8.0, r.top() + top), r.max - vec2(8.0, 8.0)), note_at)
+    }
+}
+
+/// A switch, white with a dark knob when on. Returns its click.
+pub fn switch(ui: &Ui, r: Rect, salt: impl Salt, on: bool) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(("switch", salt)), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let k = r.height() / 2.0;
+    let fill = match (on, resp.hovered()) {
+        (true, _) => TEXT,
+        (false, true) => PRESSED,
+        (false, false) => NESTED,
+    };
+    p.rect_filled(r, k, fill);
+    let x = if on { r.right() - k } else { r.left() + k };
+    p.circle_filled(pos2(x, r.center().y), k - 3.0, if on { GROUND } else { FAINT });
+    resp
+}
+
+pub const SWITCH: Vec2 = vec2(32.0, 18.0);
+
+/// A slider along `count` steps, `at` the one chosen: a thin track, white up to
+/// a round handle. A drag or a click picks the nearest step. Returns it when it changes.
+pub fn slider(ui: &Ui, r: Rect, salt: impl Salt, count: usize, at: usize) -> Option<usize> {
+    let resp = ui.interact(r, ui.scope_id().with(("slider", salt)), Sense::click_and_drag());
+    let last = count.saturating_sub(1).max(1);
+    let track = Rect::from_min_max(pos2(r.left() + 7.0, r.center().y - 2.0), pos2(r.right() - 7.0, r.center().y + 2.0));
+    let mut picked = at.min(last);
+    if let Some(pointer) = resp.interact_pointer_pos() {
+        picked = (((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) * last as f32).round() as usize;
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let x = lerp(track.left()..=track.right(), picked as f32 / last as f32);
+    p.rect_filled(track.expand2(vec2(7.0, 0.0)), 2.0, NESTED);
+    p.rect_filled(Rect::from_min_max(pos2(r.left(), track.top()), pos2(x, track.bottom())), 2.0, TEXT);
+    p.circle_filled(pos2(x, track.center().y), 7.0, TEXT);
+    (picked != at).then_some(picked)
+}
+
+/// A level from 0 to 1 as a bar in a dark well, and a white tick at `mark` (0 to 1) when there is one.
+pub fn meter(p: &Painter, r: Rect, level: f32, mark: Option<f32>) {
+    p.rect_filled(r, r.height() / 2.0, WELL);
+    if level > 0.0 {
+        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * level.clamp(0.0, 1.0), r.height())), r.height() / 2.0, MUTED);
+    }
+    if let Some(mark) = mark {
+        let x = r.left() + (r.width() - 2.0) * mark.clamp(0.0, 1.0);
+        p.rect_filled(Rect::from_min_size(pos2(x, r.top()), vec2(2.0, r.height())), 0.0, TEXT);
+    }
+}
+
+/// The width of `choice` with these options, `pad` points either side of each word.
+pub fn choice_w(ui: &Ui, opts: &[&str], pad: f32, inset: f32) -> f32 {
+    opts.iter().map(|o| text_w(ui, o, f(SMALL)) + 2.0 * pad).sum::<f32>() + 2.0 * (opts.len().saturating_sub(1)) as f32 + 2.0 * inset
+}
+
+/// Options side by side in a well, the chosen one raised: `r` as wide as
+/// `choice_w`, the options `inset` from its edges. Returns the one clicked.
+pub fn choice(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: Option<usize>, pad: f32, inset: f32) -> Option<usize> {
+    let p = ui.painter();
+    let cell_h = r.height() - 2.0 * inset;
+    p.rect_filled(r, if inset < 3.0 { 8.0 } else { 10.0 }, WELL);
+    let (mut x, mut clicked) = (r.left() + inset, None);
+    for (i, o) in opts.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(x, r.top() + inset), vec2(text_w(ui, o, f(SMALL)) + 2.0 * pad, cell_h));
+        let resp = ui.interact(cell, ui.scope_id().with(("choice", salt, i)), Sense::click());
+        let on = sel == Some(i);
+        if on || resp.hovered() {
+            p.rect_filled(cell, if inset < 3.0 { 6.0 } else { R_CHIP }, if on { NESTED } else { RAISED });
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        p.text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *o, f(SMALL), if on || resp.hovered() { TEXT } else { MUTED });
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+        x = cell.right() + 2.0;
+    }
+    clicked
+}
+
+/// A raised button: an icon ("" for none) and words, or a ghost one that shows
+/// only when hovered. `width` gives the room it needs.
+pub fn action(ui: &Ui, r: Rect, salt: impl Salt, glyph: &str, words: &str, ghost: bool) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(("action", salt)), Sense::click());
+    let (hot, held) = (resp.hovered(), resp.is_pointer_button_down_on());
+    if hot {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let fill = match (ghost, hot, held) {
+        (_, _, true) => PRESSED,
+        (false, true, _) => NESTED,
+        (false, false, _) => RAISED,
+        (true, true, _) => RAISED,
+        (true, false, _) => Color32::TRANSPARENT,
+    };
+    p.rect_filled(r, R_BUTTON.min(r.height() / 2.0), fill);
+    let fg = if ghost && !hot { MUTED } else { TEXT };
+    let w = action_w(ui, glyph, words) - 24.0;
+    let mut x = if words.is_empty() { r.center().x - 7.0 } else { r.center().x - w / 2.0 };
+    if !glyph.is_empty() {
+        p.text(pos2(x + 7.0, r.center().y), Align2::CENTER_CENTER, glyph, icon(14.0), fg);
+        x += 21.0;
+    }
+    if !words.is_empty() {
+        p.text(pos2(x, r.center().y - 1.0), Align2::LEFT_CENTER, words, f(BODY), fg);
+    }
+    resp
+}
+
+pub fn action_w(ui: &Ui, glyph: &str, words: &str) -> f32 {
+    let glyph_w = if glyph.is_empty() { 0.0 } else if words.is_empty() { 14.0 } else { 21.0 };
+    24.0 + glyph_w + if words.is_empty() { 0.0 } else { text_w(ui, words, f(BODY)) }
+}
+
+/// A small chip of a value: quiet words, then the value in white ("" for either).
+/// `on` turns it white, for a switch that is on.
+pub fn tag(ui: &Ui, r: Rect, salt: impl Salt, quiet: &str, value: &str, on: bool) -> Response {
+    let resp = ui.interact(r, ui.scope_id().with(("tag", salt)), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let p = ui.painter();
+    let fill = match (on, resp.hovered()) {
+        (true, _) => TEXT,
+        (false, true) => NESTED,
+        (false, false) => RAISED,
+    };
+    p.rect_filled(r, R_CHIP, fill);
+    let (soft, strong) = if on { (GROUND, GROUND) } else { (MUTED, TEXT) };
+    let mut x = r.left() + (r.width() - tag_w(ui, quiet, value)) / 2.0 + 8.0;
+    if !quiet.is_empty() {
+        x = p.text(pos2(x, r.center().y - 1.0), Align2::LEFT_CENTER, quiet, f(SMALL), soft).right() + 5.0;
+    }
+    if !value.is_empty() {
+        p.text(pos2(x, r.center().y - 1.0), Align2::LEFT_CENTER, value, sb(SMALL), strong);
+    }
+    resp
+}
+
+pub fn tag_w(ui: &Ui, quiet: &str, value: &str) -> f32 {
+    let gap = if quiet.is_empty() || value.is_empty() { 0.0 } else { 5.0 };
+    16.0 + text_w(ui, quiet, f(SMALL)) + gap + text_w(ui, value, sb(SMALL))
+}
+
+/// A tag on a picture: dark, with a dot, an icon or neither before its words
+/// and a number after them. `right` anchors it by its top right corner.
+pub fn label(p: &Painter, at: Pos2, right: bool, dot_of: Option<Color32>, glyph: &str, words: &str, number: &str, fg: Color32) -> Rect {
+    let w = |s: &str, font: FontId| if s.is_empty() { 0.0 } else { p.layout_no_wrap(s.to_owned(), font, TEXT).size().x + 7.0 };
+    let lead = if dot_of.is_some() { 14.0 } else if glyph.is_empty() { 0.0 } else { 21.0 };
+    let width = 20.0 + lead + w(words, f(SMALL)) + w(number, din(SMALL)) - 7.0;
+    let r = if right { Rect::from_min_size(pos2(at.x - width, at.y), vec2(width, 26.0)) } else { Rect::from_min_size(at, vec2(width, 26.0)) };
+    p.rect_filled(r, 8.0, Color32::from_rgba_unmultiplied(6, 6, 7, 200));
+    let (mut x, y) = (r.left() + 10.0, r.center().y);
+    if let Some(c) = dot_of {
+        dot(p, pos2(x + 3.5, y), c);
+    } else if !glyph.is_empty() {
+        p.text(pos2(x + 7.0, y), Align2::CENTER_CENTER, glyph, icon(13.0), fg);
+    }
+    x += lead;
+    if !words.is_empty() {
+        x = p.text(pos2(x, y - 1.0), Align2::LEFT_CENTER, words, f(SMALL), fg).right() + 7.0;
+    }
+    if !number.is_empty() {
+        num(p, pos2(x, y), Align2::LEFT_CENTER, number, SMALL, TEXT);
+    }
+    r
+}
+
+/// A line of rounded corners that holds buttons, as along the top of the window.
+pub fn trayline(p: &Painter, r: Rect) {
+    p.rect_filled(r, R_LINE, SURFACE);
+    outline(p, r, R_LINE, 1.0, STROKE);
 }
 
 /// A small action in bold words, its right edge at `right`, such as a tray's "All settings".

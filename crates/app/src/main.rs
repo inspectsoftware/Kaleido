@@ -118,9 +118,6 @@ struct App {
     annotate_next_shot: bool,
     /// Active in-app video+audio player for the Library / Trim view, plus last frame serial.
     player: Option<(kaleido_engine::MediaPlayer, u64)>,
-    /// A still of recording's own source being taken, and when the last was asked for.
-    rec_still: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
-    rec_still_asked: f64,
     /// The output window's picture being taken, and when the last was asked for.
     on_air: Option<std::sync::mpsc::Receiver<Option<ColorImage>>>,
     on_air_asked: f64,
@@ -179,7 +176,7 @@ impl App {
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } };
+        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } };
         app.sync_api();
         app
     }
@@ -553,26 +550,6 @@ impl App {
             }
         } else if self.player.is_some() {
             self.player = None;
-        }
-        if let Some(taken) = self.rec_still.as_ref().and_then(|taking| taking.try_recv().ok()) {
-            self.rec_still = None;
-            if let Some(image) = taken {
-                update_texture(&mut state.rec_still, ui.ctx(), "rec-still", image);
-            }
-        }
-        if self.rec_still.is_none() && state.page == state::Page::Studio && state.mode == 1 && !state.records_main() && !occluded && state.t - self.rec_still_asked > 1.0 {
-            self.rec_still_asked = state.t;
-            let target = state.recorded();
-            let (give, take) = std::sync::mpsc::channel();
-            self.rec_still = Some(take);
-            std::thread::spawn(move || {
-                let picture = match target {
-                    Target::Window(handle) => switcher::window_picture(handle, 960),
-                    Target::Display(display) | Target::Region(display, _) => switcher::screen_picture(display, 960),
-                    Target::Camera(_) => None,
-                };
-                let _ = give.send(picture.map(|(width, height, rgba)| ColorImage::from_rgba_premultiplied([width, height], &rgba)));
-            });
         }
         if state.countdown.is_some_and(|at| state.t >= at) {
             state.countdown = None;
@@ -1023,17 +1000,15 @@ mod shots {
             draw(ui, state);
         });
         harness.run_steps(2);
-        // While marking, the whole picture shows in the preview's tile, as large as fits.
-        let tile = wall::preview_rect(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))).shrink(1.0);
-        let shown = Rect::from_center_size(tile.center(), vec2(320.0, 180.0) * (tile.width() / 320.0).min(tile.height() / 180.0));
+        let shown = wall::preview_rect(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), &state.borrow());
         let scale = 1920.0 / shown.width();
-        let want = [(200.0 - shown.left()) * scale, (200.0 - shown.top()) * scale, 300.0 * scale, 200.0 * scale].map(|v| v as u32);
-        harness.hover_at(pos2(200.0, 200.0));
-        harness.drag_at(pos2(200.0, 200.0));
+        let want = [(400.0 - shown.left()) * scale, (200.0 - shown.top()) * scale, 300.0 * scale, 200.0 * scale].map(|v| v as u32);
+        harness.hover_at(pos2(400.0, 200.0));
+        harness.drag_at(pos2(400.0, 200.0));
         harness.run_steps(2);
-        harness.hover_at(pos2(500.0, 400.0));
+        harness.hover_at(pos2(700.0, 400.0));
         harness.run_steps(2);
-        harness.drop_at(pos2(500.0, 400.0));
+        harness.drop_at(pos2(700.0, 400.0));
         harness.run_steps(2);
         let part = state.borrow().pick.as_ref().and_then(|pick| pick.part).expect("nothing was marked");
         for (got, want) in part.into_iter().zip(want) {
@@ -1079,8 +1054,9 @@ mod shots {
     /// layout is drawn for: `target/shots/home.png`, `studio.png`, `live.png`,
     /// `settings.png`; Studio with the controls popped out to `popped.png`, and
     /// Home to `home-popped.png`; the screenshot and profile menus open to
-    /// `bar-menu.png` and `top-menu.png`; Studio's other modes, its Audio tile
-    /// open, and smaller and wider windows to `wall-*.png`.
+    /// `bar-menu.png` and `top-menu.png`; Studio with other steps of the mic
+    /// chain open to `studio-input.png` and `studio-plugin.png`, and in smaller
+    /// and wider windows to `studio-small.png` and `studio-wide.png`.
     #[test]
     fn render_window() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1129,6 +1105,7 @@ mod shots {
         state.free = Some(212 << 30);
         state.load = (Some(7.0), Some(31.0));
         state.preview_tint = Some(kit::average(&gradient()));
+        made_up_studio(&mut state);
         let state = std::cell::RefCell::new(state);
         let shot_with = |size: Vec2, pixels_per_point: f32, name: &str, menu: Option<&str>| {
             let mut step = 0;
@@ -1161,18 +1138,16 @@ mod shots {
         shot_at(design, 0.6, "studio-zoom-small.png");
         shot_with(design, 1.5, "bar-menu.png", Some("screenshot"));
         shot_with(design, 1.5, "top-menu.png", Some("profile"));
-        state.borrow_mut().mode = 1;
-        state.borrow_mut().set("rec.size", 4);
-        shot(design, "wall-record.png");
-        state.borrow_mut().mode = 2;
-        shot(design, "wall-output.png");
-        shot_at(design, 0.6, "wall-output-zoom-small.png");
-        state.borrow_mut().mode = 0;
-        state.borrow_mut().open = Some(wall::T::Audio);
-        shot(vec2(1600.0, 1700.0), "wall-audio.png");
+        state.borrow_mut().open = Some(wall::Step::Input);
+        shot(design, "studio-input.png");
+        state.borrow_mut().open = Some(wall::Step::Plugin);
+        state.borrow_mut().set("mic.talk", 1);
+        shot(design, "studio-plugin.png");
+        state.borrow_mut().set("mic.talk", 0);
         state.borrow_mut().open = None;
         page(Page::Live);
         shot(design, "live.png");
+        shot_at(design, 0.6, "live-zoom-small.png");
         page(Page::Settings);
         shot(design, "settings.png");
         page(Page::Library);
@@ -1184,8 +1159,50 @@ mod shots {
         shot(design, "home-popped.png");
         state.borrow_mut().popped = false;
         page(Page::Studio);
-        shot(vec2(1280.0, 800.0), "wall-small.png");
-        shot(vec2(2400.0, 1000.0), "wall-wide.png");
+        shot(vec2(1280.0, 800.0), "studio-small.png");
+        shot(vec2(2400.0, 1000.0), "studio-wide.png");
+    }
+
+    /// What Studio and Live show beyond the engine's made-up state: scenes with
+    /// their layers, a microphone with a plugin, a screenshot, and a second
+    /// place to stream to beside one turned off.
+    fn made_up_studio(state: &mut State) {
+        use kaleido_engine::{LayerKind, Scene, SceneLayer};
+        let layer = |name: &str, rect: [f32; 4], kind: LayerKind| SceneLayer { name: name.into(), visible: true, rect, opacity: 1.0, kind };
+        let full = [0.0, 0.0, 1.0, 1.0];
+        let backdrop = || layer("Backdrop", full, LayerKind::Color([16, 16, 22, 255]));
+        state.scenes = vec![
+            Scene {
+                name: "Gameplay".into(),
+                layers: vec![
+                    SceneLayer::main_capture(),
+                    layer("Webcam frame", [0.76, 0.70, 0.21, 0.25], LayerKind::Image(r"C:\Pictures\frame.png".into())),
+                    layer("Alerts", [0.36, 0.04, 0.28, 0.12], LayerKind::Web { url: "https://streamlabs.com/alert-box".into(), refresh_secs: 5 }),
+                    SceneLayer { visible: false, ..layer("Banner", [0.25, 0.84, 0.5, 0.1], LayerKind::Text("Back in five".into())) },
+                ],
+            },
+            Scene { name: "Just chatting".into(), layers: vec![backdrop(), SceneLayer::main_capture()] },
+            Scene { name: "Starting soon".into(), layers: vec![backdrop(), layer("Title", [0.25, 0.42, 0.5, 0.14], LayerKind::Text("Starting soon".into()))] },
+            Scene { name: "Be right back".into(), layers: vec![backdrop()] },
+        ];
+        state.snap.track_levels = vec![0.42, 0.21, 0.31, 0.12, 0.0, 0.0];
+        state.snap.levels = [0.32, 0.21];
+        state.snap.stream_megabits = 6.0;
+        state.inputs = vec![kaleido_engine::SoundOutput { id: "mv7".into(), name: "Shure MV7".into(), default: true }];
+        state.mic_device = Some("mv7".into());
+        let comp = PathBuf::from(r"C:\Program Files\Common Files\VST3\ReaComp.vst3");
+        state.vst3_plugins = vec![kaleido_engine::Vst3Plugin { name: "ReaComp".into(), path: comp.clone() }];
+        state.vst3_plugin = Some(comp);
+        for (key, value) in [("mic.clean", 3), ("mic.mid", 3), ("mic.treble", 1), ("mic.duck", 1), ("mic.limit", 1), ("mic.even", 1), ("video.scale", 2), ("rec.split", 2)] {
+            state.set(key, value);
+        }
+        state.words.insert("stream.key", "live_0000".into());
+        state.words.insert("stream.extra", "rtmps://a.rtmps.youtube.com/live2|abc, #srt://edit-pc:9000".into());
+        let shot = state.folder.join("Starfall").join("Starfall 2026-11-26 18-02-45.png");
+        let modified = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+        let info = kaleido_engine::Info { length: Duration::ZERO, size: (1920, 1080), fps: 0.0, codec: "PNG".into(), audio_tracks: 0, audio_track_names: Vec::new() };
+        state.details.insert(shot.clone(), state::Detail { stamp: (modified, 0), info: Some(info), marks: Vec::new(), thumb: None, thumb_asked: true, seen: 0.0 });
+        state.items = vec![state::Item { path: shot, name: "Starfall 2026-11-26 18-02-45".into(), app: "Starfall".into(), kind: state::FileKind::Screenshot, bytes: 3 << 20, modified }];
     }
     /// The Video page with two sources recorded beside the main one, one of
     /// which the graphics card gave no encoder, to `target/shots/video.png`.
