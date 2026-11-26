@@ -61,9 +61,16 @@ is killed. It also has a built-in library for browsing, playing, trimming and sh
   hang, and only one copy runs at a time. An optional storage limit deletes the oldest
   Kaleido files.
 
-Live streaming over RTMP exists in the engine, but its settings page is hidden in the
-app for now. [REQUIREMENTS.md](REQUIREMENTS.md) lists what is built, what is partly
-there, and what is not started.
+- **Live streaming.** RTMP and Windows Schannel encrypted RTMPS to Twitch, YouTube,
+  Kick and custom servers, with an independent H.264 CBR encoder (record 4K60 HEVC/AV1/HDR10
+  locally while streaming 1080p60 6 Mb/s), configurable stream delay (0–60 s), and
+  VOD-safe muted apps.
+- **Overlays, privacy & automation.** Webcam PiP (rounded/circle/chroma key), GPU text/watermark
+  and keystroke overlays, Privacy Shield for password managers, cursor telemetry sidecars,
+  named profiles with per-game auto-switching, lossless PCM audio, voice auto-ducking,
+  RNNoise AI denoising, VST3 mic plugins, and a loopback WebSocket/HTTP + CLI `--cmd` API.
+
+[REQUIREMENTS.md](REQUIREMENTS.md) lists what is built, what is partly there, and what is not started.
 
 ## System requirements
 
@@ -78,8 +85,7 @@ there, and what is not started.
   thumbnails and trimming work without them.
 
 On Windows 10, Windows draws a yellow border round a window captured with Windows
-Graphics Capture. Rotated displays and HDR are not handled. [DESIGN.md](DESIGN.md) has
-the full list of known limits.
+Graphics Capture. [DESIGN.md](DESIGN.md) has the full list of known limits.
 
 ## Install
 
@@ -106,9 +112,9 @@ Restart" downloads the setup, runs it silently and starts Kaleido again.
 - "Start with Windows" adds a `Kaleido` value under
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
 
-Kaleido's only network traffic is the update check and the download of a new setup,
-both from GitHub. The hidden streaming feature would add an RTMP connection to the
-chosen service, but only once a stream is started. There is no telemetry, analytics or
+Kaleido's only outbound network traffic is the update check and installer download from
+GitHub, plus RTMP/RTMPS traffic to your chosen server while actively streaming. The
+optional automation API listens on `127.0.0.1` only. There is no telemetry, analytics or
 crash reporting.
 
 ## Build from source

@@ -47,6 +47,8 @@ mod sound;
 mod stage;
 mod stage_sound;
 mod telemetry;
+mod tls;
+mod vcam;
 mod voice;
 mod vst3;
 
@@ -69,6 +71,7 @@ pub use sound::Sound;
 pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE, window as stage_window};
 pub use stage_sound::{Output as SoundOutput, StageSound, inputs as sound_inputs, outputs as sound_outputs, quiet_output};
+pub use vcam::virtual_camera_supported;
 pub use voice::Voice;
 pub use vst3::{Vst3Plugin, vst3_plugins};
 
@@ -267,6 +270,10 @@ pub struct Settings {
     pub privacy_apps: Vec<String>,
     /// Draw pressed keys and mouse buttons in the bottom-left corner of the video.
     pub keystroke_overlay: bool,
+    /// Optional persistent GPU text/watermark overlay (`(text, corner)`).
+    pub text_overlay: Option<(String, Place)>,
+    /// Publish capture to Windows 11 Virtual Camera when supported and registered.
+    pub virtual_camera: bool,
     /// Save normalized cursor & click telemetry (`<video>.cursor.json`) beside recordings and clips.
     pub cursor_telemetry: bool,
 }
@@ -317,6 +324,8 @@ impl Default for Settings {
             filename_template: String::new(),
             privacy_apps: Vec::new(),
             keystroke_overlay: false,
+            text_overlay: None,
+            virtual_camera: false,
             cursor_telemetry: false,
         }
     }
@@ -443,13 +452,23 @@ pub enum Command {
     Sound(Sound),
 }
 
-/// Where a live stream goes.
+/// Where and how a live stream goes out.
 #[derive(Clone, PartialEq)]
 pub struct StreamTo {
-    /// The service's address for taking in streams: `rtmp://live.twitch.tv/app`.
+    /// The service's address for taking in streams: `rtmp://...` or `rtmps://...`.
     pub url: String,
     /// The key the service gave the user. It is a secret.
     pub key: String,
+    /// Stream output height (`None` keeps the source size).
+    pub height: Option<u32>,
+    /// Stream frame rate (30 or 60 fps).
+    pub fps: u32,
+    /// Constant video bit rate in bits a second (e.g. `6_000_000`).
+    pub bitrate: u32,
+    /// Optional broadcast delay (0 to 60 s).
+    pub delay: Duration,
+    /// Programs muted on the live stream while still kept in local recordings (VOD-safe audio).
+    pub mute_apps: Vec<String>,
 }
 
 /// Never prints the key.
@@ -543,6 +562,8 @@ pub struct Snapshot {
     pub hdr: bool,
     /// Privacy shield is actively freezing display capture because a sensitive app is in front.
     pub privacy_active: bool,
+    /// Windows 11 Virtual Camera output is actively publishing frames.
+    pub virtual_camera: bool,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
     /// Each of [`Settings::extra_sources`], in that order.

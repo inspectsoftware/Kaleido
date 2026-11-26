@@ -47,8 +47,7 @@ pub enum Action {
     Bookmark,
     /// Export a file's bookmarks as a CMX 3600 `.edl` file beside it.
     ExportEdl(PathBuf, f32, Vec<f32>),
-    /// Go live, or end the stream. Nothing asks for it while the Stream page is hidden.
-    #[allow(dead_code)]
+    /// Go live, or end the stream.
     Stream,
     /// Mark a part of this display on the display itself, for a mode: 0 instant replay, 1 recording.
     MarkPart(usize, usize),
@@ -544,16 +543,27 @@ impl State {
         programs(self.words.get(list).map_or("", String::as_str))
     }
 
-    /// Where a live stream would go: the service's own address, or the user's
-    /// for a custom one, and the stream key. `None` while there is no key.
+    /// Where and how a live stream goes out: service address (or custom URL),
+    /// independent resolution/fps/CBR bitrate, broadcast delay and VOD-safe muted apps.
+    /// `None` while there is no stream key.
     pub fn stream_to(&self) -> Option<StreamTo> {
         let typed = |key: &str| self.words.get(key).map_or("", |text| text.trim()).to_owned();
+        let key = typed("stream.key");
+        if key.is_empty() {
+            return None;
+        }
         let url = match self.get("stream.to") {
             0 => "rtmp://live.twitch.tv/app".to_owned(),
-            1 => "rtmp://a.rtmp.youtube.com/live2".to_owned(),
+            1 => "rtmps://a.rtmps.youtube.com/live2".to_owned(),
+            2 => "rtmps://fa723fc1b171.global-contribute.live-video.net/app".to_owned(),
             _ => typed("stream.url"),
         };
-        Some(StreamTo { url, key: typed("stream.key") }).filter(|to| !to.key.is_empty())
+        let height = [None, Some(1080), Some(720)][self.get("stream.size")];
+        let fps = [30, 60][self.get("stream.rate")];
+        let bitrate = [4, 6, 8, 12, 20][self.get("stream.bitrate")] * 1_000_000;
+        let delay = Duration::from_secs([0, 5, 15, 30, 60][self.get("stream.delay")]);
+        let mute_apps = self.programs("apps.stream.mute");
+        Some(StreamTo { url, key, height, fps, bitrate, delay, mute_apps })
     }
 
     /// The hotkeys in the order of what they set off (clip, record, screenshot,
@@ -707,6 +717,11 @@ impl State {
             filename_template: self.words.get("out.template").cloned().unwrap_or_default(),
             privacy_apps: if self.get("privacy.on") == 1 { self.programs("privacy.apps") } else { Vec::new() },
             keystroke_overlay: self.get("video.keys") == 1,
+            text_overlay: self.words.get("overlay.text").map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).map(|t| {
+                let place = [kaleido_engine::Place::TopLeft, kaleido_engine::Place::TopRight, kaleido_engine::Place::BottomLeft, kaleido_engine::Place::BottomRight][self.get("overlay.text.place")];
+                (t, place)
+            }),
+            virtual_camera: self.get("video.vcam") == 1,
             cursor_telemetry: self.get("video.telemetry") == 1,
         }
     }
@@ -1487,13 +1502,21 @@ mod tests {
         assert_eq!(loaded.settings().left_out, ["spotify"], "left out whatever the tracks");
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
         assert_eq!(loaded.hotkeys()[1].0, "Alt + R", "a hotkey that was not changed keeps its default");
-        // No stream key, no stream. With one: the service's own address, or the user's.
+        // No stream key, no stream. With one: the service's own address (including Kick RTMPS), or the user's.
         assert_eq!(loaded.stream_to(), None);
         loaded.words.insert("stream.key", " live_123 ".into());
-        assert_eq!(loaded.stream_to(), Some(StreamTo { url: "rtmp://live.twitch.tv/app".into(), key: "live_123".into() }));
+        let twitch = loaded.stream_to().unwrap();
+        assert_eq!((twitch.url.as_str(), twitch.key.as_str(), twitch.height, twitch.fps, twitch.bitrate, twitch.delay), ("rtmp://live.twitch.tv/app", "live_123", Some(1080), 60, 6_000_000, Duration::ZERO));
+        assert_eq!(twitch.mute_apps, ["spotify"]);
         loaded.set("stream.to", 2);
-        loaded.words.insert("stream.url", "rtmp://10.0.0.2/live".into());
-        assert_eq!(loaded.stream_to().unwrap().url, "rtmp://10.0.0.2/live");
+        loaded.set("stream.delay", 3);
+        let kick = loaded.stream_to().unwrap();
+        assert!(kick.url.starts_with("rtmps://") && kick.delay == Duration::from_secs(30));
+        loaded.set("stream.to", 3);
+        loaded.words.insert("stream.url", "rtmps://10.0.0.2/live".into());
+        assert_eq!(loaded.stream_to().unwrap().url, "rtmps://10.0.0.2/live");
+        loaded.words.insert("overlay.text", " @kaleido ".into());
+        assert_eq!(loaded.settings().text_overlay, Some(("@kaleido".into(), kaleido_engine::Place::TopRight)));
     }
 
     #[test]

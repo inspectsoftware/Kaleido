@@ -230,6 +230,33 @@ pub(crate) fn cfr_frames(prev: Option<u64>, current: u64, cfr: bool, max_fill: u
     }
 }
 
+fn apply_stream_audio(mixer: &crate::audio::Mixer, settings: &Settings, mute_apps: &[String]) {
+    apply_audio(mixer, settings, [settings.system_audio, settings.microphone]);
+    let mut left_out = settings.left_out.clone();
+    for app in mute_apps {
+        if !app.is_empty() && !left_out.iter().any(|existing| existing.eq_ignore_ascii_case(app)) {
+            left_out.push(app.clone());
+        }
+    }
+    *mixer.left_out.lock().unwrap() = left_out;
+}
+
+/// Independent H.264 CBR video + AAC audio encoder for live streaming when local
+/// recording/replay uses HEVC/AV1, HDR10, lossless PCM, another resolution/fps/bitrate,
+/// or stream-muted apps (VOD-safe audio).
+struct StreamOut {
+    output: (u32, u32),
+    fps: u32,
+    bitrate: u32,
+    mute_apps: Vec<String>,
+    to_encoder: Converter,
+    ring: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+    encoder: Encoder,
+    audio: Audio,
+    warming: bool,
+    frame: Option<u64>,
+}
+
 /// Recording's own encoder, when recording has a profile of its own: the
 /// conversion to its size, and while it runs, its encoder and sound.
 struct RecordOut {
@@ -773,9 +800,14 @@ struct Pipeline {
     /// The alert picture on show, and what lays it over the frame.
     alerts: Board,
     alert_drawer: Option<alert::Drawer>,
-    /// Cached GPU text-pill overlay drawer for keystrokes, privacy badge and text overlays.
+    /// Cached GPU text-pill overlay drawer for keystrokes and privacy badge.
     banner_drawer: Option<crate::overlay_gfx::BannerDrawer>,
+    /// Dedicated GPU text-pill drawer for persistent custom watermark / text overlay.
+    text_drawer: Option<crate::overlay_gfx::BannerDrawer>,
     keys_tracker: crate::overlay_gfx::KeystrokeTracker,
+    /// Optional Windows 11 Virtual Camera output handle.
+    vcam: Option<crate::vcam::VirtualCamera>,
+    vcam_failed: bool,
     /// Optional cursor & click telemetry sidecar collector.
     telemetry: crate::telemetry::Telemetry,
     rec_telemetry_path: Option<PathBuf>,
@@ -797,6 +829,8 @@ struct Pipeline {
     /// The live stream, whether it has been told the video's format yet, and
     /// where it goes (to go there again if capture has to start afresh).
     stream: Option<(Stream, bool, StreamTo)>,
+    /// Independent H.264 CBR + AAC stream encoder when local settings differ from the stream's.
+    stream_out: Option<StreamOut>,
     /// What the stream had sent when the snapshot's numbers were last worked out.
     stream_sent: u64,
     /// The stream times of the bookmarks of the last hour.
@@ -991,6 +1025,7 @@ impl Pipeline {
 
         let alert_drawer = alert::Drawer::new(&capture.device).ok();
         let banner_drawer = crate::overlay_gfx::BannerDrawer::new(&capture.device).ok();
+        let text_drawer = crate::overlay_gfx::BannerDrawer::new(&capture.device).ok();
         let pip_drawer = PipDrawer::new(&capture.device).ok();
         let mut pipeline = Self {
             fixed: fixed(settings),
@@ -1014,7 +1049,10 @@ impl Pipeline {
             stage_failed: false,
             alert_drawer,
             banner_drawer,
+            text_drawer,
             keys_tracker: Default::default(),
+            vcam: None,
+            vcam_failed: false,
             telemetry: Default::default(),
             rec_telemetry_path: None,
             privacy_checked: Instant::now() - Duration::from_secs(1),
@@ -1028,6 +1066,7 @@ impl Pipeline {
             replay: None,
             recording: None,
             stream: None,
+            stream_out: None,
             stream_sent: 0,
             marks: Vec::new(),
             auto_marked: None,
@@ -1069,6 +1108,23 @@ impl Pipeline {
                 let own = settings.for_recording();
                 apply_audio(&audio.mixer, settings, [own.system_audio, own.microphone]);
             }
+        }
+        if let Some(out) = &self.stream_out {
+            apply_stream_audio(&out.audio.mixer, settings, &out.mute_apps);
+        }
+        if settings.virtual_camera {
+            if self.vcam.is_none() && !self.vcam_failed {
+                match crate::vcam::VirtualCamera::start() {
+                    Ok(vc) => self.vcam = Some(vc),
+                    Err(why) => {
+                        self.vcam_failed = true;
+                        self.shared.fail(why);
+                    }
+                }
+            }
+        } else {
+            self.vcam = None;
+            self.vcam_failed = false;
         }
         let wanted_cam = settings.webcam_pip.as_ref().map(|p| p.camera).filter(|&idx| settings.source != Target::Camera(idx));
         match (wanted_cam, self.pip_feed.as_ref().map(|(idx, _)| *idx)) {
@@ -1139,6 +1195,14 @@ impl Pipeline {
                 }
             }
         }
+        if !self.privacy_active {
+            if let (Some((text, place)), Some(drawer)) = (&settings.text_overlay, &mut self.text_drawer) {
+                if !text.trim().is_empty() {
+                    self.capture.before_overlay();
+                    drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), text, *place);
+                }
+            }
+        }
         self.show_stage(stage, shared);
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_millis(500);
         let want_fps = shared.preview_fps.load(Relaxed).clamp(1, 30);
@@ -1153,12 +1217,16 @@ impl Pipeline {
         // A stream that could not reach its server, time after time, is over.
         if self.stream.as_ref().is_some_and(|(stream, ..)| stream.health.gave_up.load(Relaxed)) {
             self.stream = None;
+            self.stream_out = None;
         }
         // Recording's own encoder and sound, while recording wants them.
         self.encode_record(settings, shared)?;
+        // Dedicated stream encoder when local settings differ from the live stream's.
+        self.encode_stream(settings)?;
         // Instant replay's encoder feeds the recording too when recording has no profile of its own.
         let feeds_recording = self.rec.is_none() && (self.recording.is_some() || self.recording_elsewhere);
-        if self.replay.is_none() && !feeds_recording && self.stream.is_none() {
+        let main_feeds_stream = self.stream.is_some() && self.stream_out.is_none();
+        if self.replay.is_none() && !feeds_recording && !main_feeds_stream {
             if self.encoder.take().is_some() {
                 *shared.sound.lock().unwrap() = None;
             }
@@ -1253,16 +1321,18 @@ impl Pipeline {
                     self.recording = None;
                 }
             }
-            if let (Some((stream, told, _)), Some((encoder, _))) = (&mut self.stream, &self.encoder) {
-                // The stream needs to know the video before it can take a packet.
-                if !*told {
-                    if let Some(video) = encoder.format() {
-                        stream.format(&video, self.enc_fps, self.bitrate);
-                        *told = true;
+            if self.stream_out.is_none() {
+                if let (Some((stream, told, _)), Some((encoder, _))) = (&mut self.stream, &self.encoder) {
+                    // The stream needs to know the video before it can take a packet.
+                    if !*told {
+                        if let Some(video) = encoder.format() {
+                            stream.format(&video, self.enc_fps, self.bitrate);
+                            *told = true;
+                        }
                     }
-                }
-                if *told {
-                    stream.send(&packet);
+                    if *told {
+                        stream.send(&packet);
+                    }
                 }
             }
             if let Some(replay) = &mut self.replay {
@@ -1397,6 +1467,42 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Independent H.264 CBR + AAC stream encoder when local settings differ from the stream's.
+    fn encode_stream(&mut self, settings: &Settings) -> Result<()> {
+        let (Some(out), Some((stream, told, _))) = (&mut self.stream_out, &mut self.stream) else { return Ok(()) };
+        let frame = frame_at(self.tick, out.fps, self.fps);
+        let slots = cfr_frames(out.frame, frame, settings.cfr, out.fps as u64);
+        if !slots.is_empty() {
+            out.frame = Some(frame);
+            let (texture, view) = &out.ring[frame as usize % RING];
+            out.to_encoder.convert(view)?;
+            unsafe { self.capture.context.Flush() };
+            for slot in slots {
+                out.encoder.push(texture, slot as i64 * SECOND / out.fps as i64, SECOND / out.fps as i64)?;
+            }
+        }
+        let mut packets = Vec::new();
+        out.encoder.poll(&mut packets)?;
+        out.audio.poll(&mut packets)?;
+        for packet in packets {
+            if packet.track == Track::Video && out.warming {
+                out.warming = false;
+                out.encoder.force_keyframe();
+                continue;
+            }
+            if !*told {
+                if let Some(video) = out.encoder.format() {
+                    stream.format(&video, out.fps, out.bitrate);
+                    *told = true;
+                }
+            }
+            if *told {
+                stream.send(&packet);
+            }
+        }
+        Ok(())
+    }
+
     /// Captures again after the source changed size, keeping the encoder, the
     /// recording, instant replay and the stream as they are: the new picture is
     /// fitted into the old size, or stretched to it. A part of a display is
@@ -1410,6 +1516,9 @@ impl Pipeline {
             drawer.let_go();
         }
         if let Some(drawer) = &mut self.banner_drawer {
+            drawer.let_go();
+        }
+        if let Some(drawer) = &mut self.text_drawer {
             drawer.let_go();
         }
         if let Some(drawer) = &mut self.pip_drawer {
@@ -1431,6 +1540,15 @@ impl Pipeline {
         self.to_preview.place(crate::stage::fit(from, small));
         for (texture, view) in &mut self.ring {
             *view = self.to_encoder.target(texture)?;
+        }
+        if let Some(out) = &mut self.stream_out {
+            out.to_encoder = Converter::new(device, context, &self.capture.frame, from, None, out.output, out.fps, true)?;
+            if settings.resize == Resize::Fit {
+                out.to_encoder.place(crate::stage::fit(from, out.output));
+            }
+            for (texture, view) in &mut out.ring {
+                *view = out.to_encoder.target(texture)?;
+            }
         }
         self.preview.1 = self.to_preview.target(&self.preview.0)?;
         self.name = desktop_name(&self.capture, &self.name);
@@ -1520,6 +1638,7 @@ impl Pipeline {
         self.shown.hdr_display = self.capture.is_hdr();
         self.shown.hdr = self.hdr;
         self.shown.privacy_active = self.privacy_active;
+        self.shown.virtual_camera = self.vcam.is_some();
         self.shown.protected = self.capture.protected();
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
@@ -1575,22 +1694,49 @@ impl Pipeline {
                 shared.emit(Event::Bookmarked);
             }
             Command::Stream(Some(to)) => {
-                // Every streaming service takes H.264 over RTMP; the newer codecs need a newer protocol.
-                if settings.codec != Codec::H264 {
-                    return shared.fail("Streaming needs H.264: pick it as the codec on the Video page");
-                }
-                match Stream::start(&to.url, &to.key, shared.clone()) {
+                let share_main = settings.codec == Codec::H264
+                    && !settings.pcm_audio
+                    && !self.hdr
+                    && to.mute_apps.is_empty()
+                    && to.height == settings.height
+                    && to.fps == self.enc_fps
+                    && to.bitrate == self.bitrate;
+                let dedicated = if share_main {
+                    None
+                } else {
+                    let from = (self.capture.width, self.capture.height);
+                    let (_, out) = sizes(&self.capture, self.part, to.height);
+                    let fps = to.fps.clamp(1, 60);
+                    let made = (|| -> Result<StreamOut> {
+                        let to_encoder = Converter::new(&self.capture.device, &self.capture.context, &self.capture.frame, from, self.part, out, fps, true)?;
+                        let ring = encoder_ring(&self.capture.device, &to_encoder, out)?;
+                        let encoder = Encoder::new_with_mode(&self.manager, Codec::H264, out, fps, to.bitrate, crate::RateControl::Cbr)?;
+                        let audio = Audio::start(self.epoch, 160, false, Layout::Mixed, self.sounds.clone())?;
+                        apply_stream_audio(&audio.mixer, settings, &to.mute_apps);
+                        Ok(StreamOut { output: out, fps, bitrate: to.bitrate, mute_apps: to.mute_apps.clone(), to_encoder, ring, encoder, audio, warming: true, frame: None })
+                    })();
+                    match made {
+                        Ok(out) => Some(out),
+                        Err(e) => return shared.fail(format!("Could not start dedicated stream encoder: {}", e.message())),
+                    }
+                };
+                match Stream::start(&to.url, &to.key, to.delay, shared.clone()) {
                     Ok(stream) => {
-                        // Viewers can only join at a keyframe: make one now rather than in two seconds.
-                        if let Some((encoder, _)) = &self.encoder {
-                            encoder.force_keyframe();
+                        if dedicated.is_none() {
+                            if let Some((encoder, _)) = &self.encoder {
+                                encoder.force_keyframe();
+                            }
                         }
+                        self.stream_out = dedicated;
                         (self.stream, self.stream_sent) = (Some((stream, false, to)), 0);
                     }
                     Err(why) => shared.fail(why),
                 }
             }
-            Command::Stream(None) => self.stream = None,
+            Command::Stream(None) => {
+                self.stream = None;
+                self.stream_out = None;
+            }
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             Command::ScreenshotRegion { display, part } => self.screenshot_region(display, part, settings, shared, writers),
             // The engine loop handles these itself.

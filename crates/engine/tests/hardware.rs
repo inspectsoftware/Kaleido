@@ -1342,7 +1342,7 @@ fn a_stream_reaches_a_server() {
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(1));
-    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "secret-key".into() })));
+    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "secret-key".into(), height: Some(720), fps: 60, bitrate: 6_000_000, delay: Duration::ZERO, mute_apps: Vec::new() })));
     std::thread::sleep(Duration::from_secs(6));
     let state = engine.snapshot();
     println!("streaming {:?}, live {}, {:.2} Mb/s, {} skipped, encoder {:?}", state.streaming, state.stream_live, state.stream_megabits, state.stream_skipped, state.encoder);
@@ -1376,14 +1376,12 @@ fn a_stream_reaches_a_server() {
     assert!(events.is_empty(), "{events:?}");
 
     // What cannot work is refused in words, at once.
-    engine.send(Command::Stream(Some(StreamTo { url: "rtmps://live.example/app".into(), key: "k".into() })));
-    engine.send(Command::Apply(Settings { codec: Codec::Hevc, ..settings }));
-    std::thread::sleep(Duration::from_millis(500));
-    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "k".into() })));
+    engine.send(Command::Stream(Some(StreamTo { url: "https://live.example/app".into(), key: "k".into(), height: Some(720), fps: 60, bitrate: 6_000_000, delay: Duration::ZERO, mute_apps: Vec::new() })));
+    engine.send(Command::Stream(Some(StreamTo { url: "rtmps://127.0.0.1:19350/live".into(), key: "".into(), height: Some(720), fps: 60, bitrate: 6_000_000, delay: Duration::ZERO, mute_apps: Vec::new() })));
     std::thread::sleep(Duration::from_millis(500));
     let refused: Vec<String> = engine.events().into_iter().filter_map(|event| if let Event::Failed(why) = event { Some(why) } else { None }).collect();
     println!("{refused:?}");
-    assert!(refused.len() == 2 && refused[0].contains("rtmp://") && refused[1].contains("H.264"), "{refused:?}");
+    assert!(refused.len() == 2 && refused[0].contains("rtmp://") && refused[1].contains("key"), "{refused:?}");
     drop(engine);
 
     // The server ends when its sender has gone.

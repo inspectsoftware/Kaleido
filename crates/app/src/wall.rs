@@ -724,8 +724,8 @@ fn contents(t: T, mode: usize) -> &'static [&'static [(&'static str, &'static [&
         (T::Audio, 2) => &[&[("Output", &["Sound for Discord"])]],
         (T::Audio, _) => &[&[("Instant replay", &["Sound"])], &[("Sound", &["Devices", "Programs"])]],
         (T::Mic, _) => &[&[("Sound", &["Microphone"])], &[("Sound", &["Microphone tone"])]],
-        (T::Video, 1) => &[&[("Recording", &["Picture"])], &[("Capture", &["", "Webcam overlay"])]],
-        (T::Video, _) => &[&[("Instant replay", &["Picture"])], &[("Capture", &["", "Webcam overlay"])]],
+        (T::Video, 1) => &[&[("Recording", &["Picture"])], &[("Capture", &["", "Webcam overlay", "Text overlay & virtual camera"])]],
+        (T::Video, _) => &[&[("Instant replay", &["Picture"])], &[("Capture", &["", "Webcam overlay", "Text overlay & virtual camera"])]],
         (T::Sources, _) => &[&[]],
         (T::Discord, _) => &[&[("Output", &[""])], &[("Output", &["Switching", "Programs on keys"])]],
         (T::Keys, 2) => &[&[("Output", &["Switching"])], &[("Output", &["Programs on keys"])]],
@@ -877,6 +877,48 @@ fn header(ui: &Ui, r: Rect, s: &mut State) {
     let views = [(ico::MONITOR, "Studio", 0), (ico::CUT, "Library", 1)];
     let widths: Vec<f32> = views.iter().map(|(_, name, _)| wid(&p, name, sb(13.0)) + 50.0).collect();
     let nav = Rect::from_center_size(pos2(r.center().x, y), vec2(widths.iter().sum::<f32>() + 8.0, 40.0));
+
+    // Quick Go Live / Live timer pill beside the mode switches when there is room.
+    let live_label = match s.snap.streaming {
+        Some(t) if s.snap.stream_live => kit::mmss(t.as_secs() as u32),
+        Some(_) => "Connecting".to_owned(),
+        None => "Go live".to_owned(),
+    };
+    let live_is_time = live_label.chars().all(|c| c.is_ascii_digit() || c == ':');
+    let live_tw = if live_is_time { num_w(&p, &live_label, 17.0, 600.0) } else { wid(&p, &live_label, sb(13.0)) };
+    let live_w = live_tw + 52.0;
+    if x + live_w + 12.0 <= nav.left() {
+        let pill = Rect::from_min_size(pos2(x, y - 19.0), vec2(live_w, 38.0));
+        let resp = hit(ui, pill, "head-stream");
+        let on_air = s.snap.streaming.is_some();
+        rrect(&p, pill, 19.0, if on_air { al(RED, 0.22) } else if resp.hovered() { CHIP } else { Color32::from_rgb(20, 20, 22) });
+        edge(&p, pill, 19.0, if on_air { RED } else if resp.hovered() { kit::BORDER_HOT } else { EDGE_HI }, if on_air { 1.5 } else { 1.0 });
+        let dc = pos2(pill.left() + 20.0, y);
+        if on_air {
+            glow(&p, Rect::from_center_size(dc, vec2(8.0, 8.0)), 4.0, al(RED, 0.6), 8);
+            dot(&p, dc, 5.0, RED);
+        } else {
+            p.circle_stroke(dc, 4.5, Stroke::new(1.5, if resp.hovered() { LIT } else { DIM }));
+        }
+        let at = pos2(pill.left() + 34.0, y);
+        if live_is_time {
+            num_mid(&p, at, Align2::LEFT_CENTER, &live_label, 17.0, TXT, 600.0);
+        } else {
+            text(&p, at, Align2::LEFT_CENTER, &live_label, sb(13.0), if on_air || resp.hovered() { TXT } else { DIM });
+        }
+        let tip = if on_air { "Stop live stream" } else { "Start live stream (configure server & key on the Stream page)" };
+        if resp.on_hover_text(tip).clicked() {
+            if on_air || s.stream_to().is_some() {
+                s.actions.push(Action::Stream);
+            } else {
+                s.side = 2;
+                s.tab = settings::page_at("Stream");
+                s.open = None;
+                s.say("Paste your stream key on the Stream page to go live", false);
+            }
+        }
+    }
+
     rrect(&p, nav, 20.0, WELL);
     edge(&p, nav, 20.0, EDGE, 1.0);
     let mut at = nav.left() + 4.0;

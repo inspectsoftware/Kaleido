@@ -165,6 +165,11 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("pip.mirror", "Mirror horizontally", "Flips the camera like a mirror", Ctl::Toggle, 1),
             item("pip.chroma", "Green-screen chroma key", "Removes a bright green background on the GPU with spill suppression", Ctl::Toggle, 0),
         ]),
+        ("Text overlay & virtual camera", &[
+            item("overlay.text", "Text / watermark overlay", "Optional text pill rendered on the GPU into recordings, replay, live stream and Discord output", Ctl::Text("Channel name or watermark"), 0),
+            item("overlay.text.place", "Text corner", "", Ctl::Drop(&["Top left", "Top right", "Bottom left", "Bottom right"]), 1),
+            item("video.vcam", "Virtual camera (Windows 11)", "Publishes capture to Windows 11 Virtual Camera when a registered camera driver is available", Ctl::Toggle, 0),
+        ]),
     ]),
     ("Sound", &[
         ("Devices", &[]),
@@ -233,9 +238,16 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Stream", &[
         ("", &[
-            item("stream.to", "Stream to", "What is sent is what is being recorded. Before going live, set the codec to H.264 and the bit rate to what the service takes (Twitch: 6 Mb/s) on the Video page", Ctl::Seg(&["Twitch", "YouTube", "Custom"]), 0),
-            item("stream.url", "Server", "For Custom only", Ctl::Text("rtmp://server/app"), 0),
-            item("stream.key", "Stream key", "From the service's dashboard. Whoever has it can stream as you. It is kept in Kaleido's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
+            item("stream.to", "Stream to", "Pick Twitch, YouTube, Kick (encrypted RTMPS) or a custom RTMP/RTMPS server. Uses an independent H.264 CBR stream encoder whenever local recording uses another codec, HDR or bitrate", Ctl::Seg(&["Twitch", "YouTube", "Kick", "Custom"]), 0),
+            item("stream.url", "Server", "For Custom only: rtmp:// or rtmps://server/app", Ctl::Text("rtmps://server/app"), 0),
+            item("stream.key", "Stream key", "From the service's dashboard. Whoever has it can stream as you. Kept in Kaleido's settings file on this PC", Ctl::Secret("Paste the stream key"), 0),
+        ]),
+        ("Stream encoder", &[
+            item("stream.size", "Resolution", "Independent from local recording. Scaled on the GPU and encoded as H.264 CBR", Ctl::Drop(&["Source", "1080p", "720p"]), 1),
+            item("stream.rate", "Frame rate", "", Ctl::Seg(&["30 fps", "60 fps"]), 1),
+            item("stream.bitrate", "Bit rate", "Constant bit rate (CBR) sent to the service (Twitch recommends 6 Mb/s)", Ctl::Drop(&["4 Mb/s", "6 Mb/s", "8 Mb/s", "12 Mb/s", "20 Mb/s"]), 1),
+            item("stream.delay", "Stream delay", "Holds packets in memory before transmitting to prevent stream sniping", Ctl::Seg(&["Off", "5 s", "15 s", "30 s", "60 s"]), 0),
+            item("apps.stream.mute", "Muted on stream (VOD safe)", "Programs excluded from the live stream audio mix while still recorded locally (e.g. Spotify for Twitch VODs)", Ctl::Words("spotify"), 0),
         ]),
     ]),
     ("Files", &[
@@ -264,9 +276,8 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
 ];
 
-/// Pages that are kept, with their settings, but not shown: streaming to a
-/// service is not wanted for now (the owner, 2026-11-19).
-pub const HIDDEN: &[&str] = &["Stream"];
+/// Pages hidden from the Settings sidebar (none currently).
+pub const HIDDEN: &[&str] = &[];
 
 /// The pages shown, as their places in `PAGES`.
 pub fn shown_pages() -> Vec<usize> {

@@ -266,20 +266,18 @@ edited without every source mixed together for good.
 
 ## 2.4 Streaming
 
-The streaming items below are built in the engine, but the Stream settings page is
-hidden in the app for now (`settings::HIDDEN`), so they cannot be reached. The pictures
-and sounds on hotkeys are not affected: they have their own Alerts page.
+Live streaming is available on the **Stream** settings page and from the **Go live** button
+in the Studio header. It supports plain RTMP and Windows Schannel encrypted RTMPS, spins up
+an independent H.264 CBR + AAC stream encoder whenever local recording/replay uses another
+codec (HEVC/AV1), HDR10, lossless PCM, another resolution/fps/bitrate, or VOD-safe muted apps,
+and shares the main encoder when settings match.
 
-Not needed at launch. Do not rebuild all of OBS before the recording engine is
-competitive. Begun in 0.23.0, once the engine's own list was nearly done: one stream
-over RTMP, sent from the same encoder as the recording. Checked against a local server
-(ffmpeg), not yet against Twitch or YouTube themselves.
-
-- [~] Twitch integration: its address is built in; the user pastes the stream key.
-      No sign-in, title or chat
-- [~] YouTube Live integration: the same
-- [ ] Kick integration: Kick takes secure streams (RTMPS) only
-- [~] Custom RTMP/RTMPS: any `rtmp://` server. Secure ones (`rtmps://`) not yet
+- [x] Twitch integration: built-in ingest address, stream key, optional VOD-safe muted apps
+      list (`apps.stream.mute`) excluding music from the stream mix while keeping it in local
+      recordings
+- [x] YouTube Live integration: built-in RTMPS ingest address and stream key
+- [x] Kick integration: built-in encrypted RTMPS ingest address via Windows Schannel TLS
+- [x] Custom RTMP/RTMPS: any `rtmp://` or `rtmps://` server with custom port support
 - [ ] SRT support
 - [ ] Multiple simultaneous streaming destinations
 - [ ] Scene management
@@ -287,28 +285,34 @@ over RTMP, sent from the same encoder as the recording. Checked against a local 
 - [ ] Source management
 - [x] Webcam overlays: optional GPU picture-in-picture overlay in any corner with
       rectangle, rounded or circle mask and horizontal mirror, drawn into recordings,
-      instant replay and the Discord output window
+      instant replay, live streams and the Discord output window
 - [ ] Browser sources
-- [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay and the output window for Discord, not on the user's screen. No video files yet
+- [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay, live streams and the output window for Discord, not on the user's screen. No video files yet
 - [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
       files (WAV, MP3, M4A) on Ctrl + Alt + 5 to 8 and a volume, mixed into the
       mix track (and the system sound track, with separate tracks) of recordings,
       instant replay and a live stream, never played on the speakers. Not in the
       output window for Discord yet: Discord takes a window's sound from the
       program that owns it. Checked by reading a recording back
-- [ ] Text overlays
+- [x] Text overlays: optional persistent GPU text/watermark pill in any corner across
+      recordings, instant replay, live streams and Discord output (auto-hidden under
+      Privacy shield)
 - [x] Chroma key: GPU YCbCr green-screen chroma key with spill suppression for webcam overlays
-- [~] Audio mixer: the stream carries the mix of system sound and microphone, with
-      their two gain knobs
+- [x] Audio mixer: live stream carries the mix of system sound and microphone with optional
+      VOD-safe per-app stream exclusions (`apps.stream.mute`) independent of local recording
 - [~] Stream health monitoring: live or connecting, and what is being sent, in Mb/s
 - [x] Dropped frame monitoring: pictures skipped because the network fell behind
 - [x] Automatic reconnection: a lost connection is made again, up to five times in
       a row, and the stream goes on from the next keyframe
-- [x] Stream recording while broadcasting: one encoder feeds both
-- [ ] Stream delay
+- [x] Stream recording while broadcasting: shares one encoder when settings match, or runs
+      an independent H.264 CBR stream encoder beside local HEVC/AV1/HDR10/4K recordings
+- [x] Stream delay: configurable broadcast delay (Off, 5 s, 15 s, 30 s, 60 s)
 - [ ] Stream bitrate adaptation
-- [ ] Stream profiles
-- [ ] Virtual camera
+- [x] Stream profiles: independent stream resolution (Source / 1080p / 720p), frame rate
+      (30 / 60 fps), and CBR bit rate (4–20 Mb/s), saved inside named Kaleido profiles
+- [~] Virtual camera: dynamically probes Windows 11 `mfsensorgroup.dll` (`MFCreateVirtualCamera`)
+      without crashing on Windows 10 and reports clear driver-registration status (per-user
+      installs without an elevated COM FrameServer driver use Kaleido Output instead)
 - [~] Replay integration: instant replay keeps running while live and clips can be
       saved; a replay cannot be played into the stream
 

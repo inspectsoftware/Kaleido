@@ -118,7 +118,8 @@ holds up capture.
 | Desktop | `desktop.rs` | The program in front and its window, names fit for files, PNG and JPEG writing (Windows' codecs), thumbnails. Which program is showing protected video: a browser or player in front, else the topmost one on screen, else the program in front (`protected_by`, unit tested), looked up on a thread of its own each time the masking starts. |
 | Reading back | `reader.rs` | `Viewer`: one picture of a saved video at a time, decoded by Windows. `trim`: a part of a video copied into a new file packet by packet, every track, from the keyframe at or before the start. |
 | GIF | `gif.rs` | A part of a saved video as an animated GIF: our own writer (a fixed table of 252 colours, an ordered dither, LZW), fed by `Viewer`. |
-| Live stream | `rtmp.rs` | One more taker of the encoder's packets: RTMP to a streaming service, on a thread of its own. It skips to the next keyframe when the network falls two seconds behind and makes a lost connection again. H.264 and the first sound track only. |
+| Live stream | `rtmp.rs`, `tls.rs` | RTMP and Windows Schannel encrypted RTMPS streaming (Twitch, YouTube, Kick, custom) on a dedicated thread, with configurable broadcast delay (`DelayQueue`), automatic reconnection, and keyframe catch-up. Shares the main H.264 encoder when settings match, or runs a dedicated `StreamOut` H.264 CBR + AAC encoder with optional VOD-safe app exclusions (`mute_apps`) beside local HEVC/AV1/HDR10/PCM recordings. |
+| Virtual camera | `vcam.rs` | Dynamically probes Windows 11 `mfsensorgroup.dll` (`MFCreateVirtualCamera`) so Windows 10 starts cleanly, reporting explicit status when an elevated FrameServer media source driver is not registered. |
 | Stage | `stage.rs` | The output window, "Kaleido Output", for Discord's screen share to pick up. The engine loop owns the window, so it outlives a pipeline and a share goes on when capture starts again; each pipeline draws into it with a flip-model swap chain on the capture device, through the video processor, letterboxed to the window's size. Or, with listed programs, a feed of its own (`StageFeed`, its own thread and device) captures the window of the listed program in front, looked for ten times a second; another program in front leaves the last listed one on show, so a browser is never shared by accident. A pick (`Command::StageShow(StagePick)`) shows something else whatever is in front: a program (listed or not, by its window nearest the front), a window, a display, or two of them side by side; `StagePick::Front` hands back to the program in front. What is wanted is looked for at the same pace (`wanted`, unit tested): a part already on show stays, a program's window stays its while it is open, and two windows of one program can stand side by side. Two parts are captured on one device, on the graphics card of the first display among them (Desktop Duplication takes no other); a display that Duplication refuses (the main source already duplicates it, or it is on another card) is captured with Windows Graphics Capture instead. Each is converted into its own half of the back buffer (`places`, unit tested; `Converter::place_in` limits a converter to its half, so the second does not paint over the first) and fitted there with black bars; alerts are laid over the whole. What cannot be captured is said once and not tried again for five seconds. A minimised window gives no pictures, so a pinned program that is minimised is not found. Present never waits: a picture the window is not ready for is left out. No minimise or close button, because a minimised window gives Discord nothing. Discord does not list windows of a process running as administrator. |
 | Output sound | `stage_sound.rs` | What Discord hears when it shares the output window with sound. Discord takes a shared window's sound from the program that owns it, so Kaleido plays it: the program on show and the programs the user lists, each captured with process loopback, on an output the user does not listen to, so it is not heard twice. |
 | Alerts | `alert.rs` | A picture at a hotkey (PNG, JPEG, BMP or GIF), laid over the frame on the GPU right after the pointer, so it is in recordings, instant replay and the output window but never on the user's screen. The file is read on a thread of its own (Windows' imaging component); a GIF's frames are put together as browsers do (disposal, delays under 20 ms shown at 100 ms), kept at most 1080 px on the long side and 400 frames, and turned into textures as each is first shown. The pipeline and the stage feed each draw it with a `Drawer` of their own device. |
@@ -150,10 +151,10 @@ default output there, which is how test runs stay out of the user's own files.
 
 The default hotkeys are Alt + one key (Alt + R records, Alt + C saves a clip, Alt + 1 to 4 pick the output window's programs), so they need no F row, and none holds Shift, which with Alt switches the keyboard language. `settings::OLD_KEYS` lists the F-key defaults before 0.26: a settings file holding one unchanged takes today's.
 
-The settings pages: Instant replay, Recording, Output (the output window), Capture, Sound, Hotkeys, Alerts, Files. The Stream page is kept with its settings but not shown (`settings::HIDDEN`): streaming to a service is not wanted for now. The tabs are as wide as their names, and their type gets smaller before a name would be cut.
+The settings pages: Instant replay, Recording, Output (the output window), Capture, Sound, Hotkeys, Alerts, Stream, Files.
 
 **Every control in the window works.** A setting that is not implemented yet is not
-shown. Waiting for their feature: HDR, presets.
+shown.
 
 The Sources tile, opened, picks under "Also captured" up to four sources to record
 beside the main one (`State::extras`, `state::EXTRAS`): displays and open windows
@@ -455,11 +456,9 @@ integrated GPU, Windows 10 LTSC 21H2.
   browser or a film player", which also catches other full-screen programs.
 - A part of a display is a fixed rectangle of that display: it does not follow a
   window that moves.
-- The stream is what is being recorded: one encoder, so one size, frame rate and bit
-  rate for both. A recording at 35 Mb/s cannot go to a service that takes 6.
-- Streaming is RTMP without encryption. Services that take only RTMPS (Kick) cannot
-  be streamed to; the stream key is kept as plain text in the settings file.
-- Rotated (portrait) displays and HDR are not handled.
+- When local recording and live streaming use different codecs, resolutions, frame rates, bitrates or stream-muted apps, Kaleido runs a second hardware H.264 CBR encoder (`StreamOut`) beside the local encoder; consumer NVIDIA cards cap simultaneous hardware encoder sessions.
+- Stream keys and optional local API tokens are kept in `%APPDATA%\Kaleido\settings.txt` (excluded from saved profiles); `rtmps://` uses Windows Schannel TLS with system root verification, while `rtmp://` is unencrypted.
+- Virtual camera publishing on Windows 11 requires an elevated COM media source DLL registration (`HKLM`), which per-user installs do not create; **Kaleido Output** provides driverless sharing into Discord and OBS.
 - The files of one save start each on its own keyframe, at or before the moment the
   clip starts: their starts can be up to two seconds apart. Each is at least as long
   as asked. Their shared sound lines them up in an editor.
