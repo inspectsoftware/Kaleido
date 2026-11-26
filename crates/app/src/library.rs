@@ -32,6 +32,8 @@ pub enum Found {
     Made(Result<(PathBuf, &'static str), String>),
     /// The file read through: its pictures and the time of the last. Or the time at which reading stopped.
     Verified(Result<(u64, Duration), Duration>),
+    /// Recognized text extracted from a saved screenshot via Windows OCR.
+    Ocr(Result<String, String>),
 }
 
 /// Asks go in; what was found comes out, with the file it is about.
@@ -115,6 +117,7 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                     (path, Found::Made(done.map(|_| (copy, "Trimmed copy saved"))))
                 }
                 Ask::Verify(path) => (path.clone(), Found::Verified(kaleido_engine::verify(&path))),
+                Ask::Ocr(path) => (path.clone(), Found::Ocr(kaleido_engine::recognize_file(&path))),
                 Ask::Close => {
                     viewer = None;
                     hover_viewer = None;
@@ -177,6 +180,16 @@ pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
             }
             Found::Verified(Ok((pictures, last))) => s.say(format!("The file is whole: {pictures} pictures, {} long", mmss(last.as_secs() as u32)), false),
             Found::Verified(Err(at)) => s.say(format!("The file is damaged: it cannot be read past {}", mmss(at.as_secs() as u32)), true),
+            Found::Ocr(Ok(text)) => {
+                if text.is_empty() {
+                    s.say("No text was recognized in this screenshot", true);
+                } else if win::copy_text_to_clipboard(&text) {
+                    s.say(format!("Copied {} characters to clipboard", text.chars().count()), false);
+                } else {
+                    s.say("Could not copy recognized text to clipboard", true);
+                }
+            }
+            Found::Ocr(Err(why)) => s.say(why, true),
             Found::Made(Err(why)) => {
                 s.say(why, true);
                 if let Some(trim) = &mut s.trim {
@@ -748,6 +761,21 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     let favorite = s.favorites.contains(&item.path);
     if icon_button(ui, row.right(34.0), "favorite", if favorite { ico::STAR_FILL } else { ico::STAR }).on_hover_text(if favorite { "Remove from favorites" } else { "Add to favorites" }).clicked() {
         s.favor(&item.path);
+    }
+    if item.kind == FileKind::Screenshot && item.path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("gif")) {
+        let extra_y = row.0.bottom() + 8.0;
+        if extra_y + 30.0 < foot.top() - 6.0 {
+            let bw = (inner.width() - GAP) / 2.0;
+            let r1 = Rect::from_min_size(pos2(inner.left(), extra_y), vec2(bw, 30.0));
+            let r2 = Rect::from_min_size(pos2(inner.left() + bw + GAP, extra_y), vec2(bw, 30.0));
+            if button(ui, r1, "detail-annotate", "", "Annotate", false, Kind::Plain).on_hover_text("Draw arrows, boxes, highlights or blur redaction on this screenshot").clicked() {
+                s.actions.push(Action::Annotate(item.path.clone()));
+            }
+            if button(ui, r2, "detail-ocr", "", "Copy text (OCR)", false, Kind::Plain).on_hover_text("Extract text from this screenshot using Windows OCR").clicked() {
+                s.say("Reading text from screenshot…", false);
+                s.actions.push(Action::Ask(Ask::Ocr(item.path.clone())));
+            }
+        }
     }
     if trimmable {
         let len = s.details.get(&item.path).and_then(|d| d.info.as_ref()).map_or(Duration::ZERO, |i| i.length);

@@ -959,7 +959,7 @@ impl Pipeline {
 
         let want_hdr = settings.hdr && capture.is_hdr() && matches!(settings.codec, Codec::Hevc | Codec::Av1);
         let rec_want_hdr = recorded.as_ref().is_some_and(|own| own.hdr && capture.is_hdr() && matches!(own.codec, Codec::Hevc | Codec::Av1));
-        if want_hdr || rec_want_hdr {
+        if want_hdr || rec_want_hdr || settings.hdr_screenshots {
             capture.enable_hdr_output(true);
         }
 
@@ -1095,6 +1095,10 @@ impl Pipeline {
 
     /// Takes over the settings that can change while running.
     fn apply(&mut self, settings: &Settings) {
+        self.capture.set_window_backdrop(settings.window_backdrop);
+        if self.hdr || self.rec.as_ref().is_some_and(|r| r.hdr) || settings.hdr_screenshots {
+            self.capture.enable_hdr_output(true);
+        }
         if settings.main_roles.replay {
             follow_replay(&mut self.replay, settings, self.bitrate);
         } else {
@@ -1739,6 +1743,7 @@ impl Pipeline {
             }
             Command::Screenshot { window } => self.screenshot(window, settings, shared, writers),
             Command::ScreenshotRegion { display, part } => self.screenshot_region(display, part, settings, shared, writers),
+            Command::OcrRegion { display, part } => self.ocr_region(display, part, settings, shared, writers),
             // The engine loop handles these itself.
             Command::Record(true) | Command::SaveClip { .. } | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) | Command::Alert(_) | Command::Sound(_) => {}
         }
@@ -1772,7 +1777,9 @@ impl Pipeline {
     }
 
     fn screenshot(&mut self, window: bool, settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
-        let grab = match capture::Grab::of(&self.capture.device, &self.capture.context, &self.capture.frame) {
+        let hdr16 = settings.hdr_screenshots && !settings.jpeg_screenshots && self.capture.is_hdr() && self.capture.hdr_frame.is_some();
+        let src_tex = if hdr16 { self.capture.hdr_frame.as_ref().unwrap() } else { &self.capture.frame };
+        let grab = match capture::Grab::of(&self.capture.device, &self.capture.context, src_tex) {
             Ok(grab) => grab,
             Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
         };
@@ -1787,7 +1794,7 @@ impl Pipeline {
             (None, Some([left, top, width, height])) => Some((left as i32, top as i32, (left + width) as i32, (top + height) as i32)),
             (None, None) => None,
         };
-        let jpeg = settings.jpeg_screenshots;
+        let jpeg = settings.jpeg_screenshots && !hdr16;
         let path = match file(settings, "Screenshot ", if jpeg { "jpg" } else { "png" }) {
             Ok(path) => path,
             Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
@@ -1797,6 +1804,19 @@ impl Pipeline {
         writers.push(std::thread::spawn(move || {
             let written = (|| {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+                if hdr16 {
+                    let (mut width, mut height, mut rgba16) = grab.wait_hdr16()?;
+                    if let Some((left, top, right, bottom)) = cut {
+                        let (left, top) = (left.clamp(0, width as i32) as usize, top.clamp(0, height as i32) as usize);
+                        let (right, bottom) = (right.clamp(0, width as i32) as usize, bottom.clamp(0, height as i32) as usize);
+                        if right > left && bottom > top {
+                            let rows = rgba16.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
+                            rgba16 = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
+                            (width, height) = ((right - left) as u32, (bottom - top) as u32);
+                        }
+                    }
+                    return desktop::save_picture_hdr16(&path, width, height, &rgba16);
+                }
                 let (mut width, mut height, mut rgba) = grab.wait()?;
                 if let Some((left, top, right, bottom)) = cut {
                     let (left, top) = (left.clamp(0, width as i32) as usize, top.clamp(0, height as i32) as usize);
@@ -1818,15 +1838,17 @@ impl Pipeline {
 
     fn screenshot_region(&mut self, display: usize, part: [u32; 4], settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
         let same_display = matches!(settings.source, Target::Display(d) | Target::Region(d, _) if d == display);
+        let hdr16 = same_display && settings.hdr_screenshots && !settings.jpeg_screenshots && self.capture.is_hdr() && self.capture.hdr_frame.is_some();
         let grab = if same_display {
-            match capture::Grab::of(&self.capture.device, &self.capture.context, &self.capture.frame) {
+            let src_tex = if hdr16 { self.capture.hdr_frame.as_ref().unwrap() } else { &self.capture.frame };
+            match capture::Grab::of(&self.capture.device, &self.capture.context, src_tex) {
                 Ok(grab) => Some(grab),
                 Err(e) => return shared.fail(format!("The screenshot could not be taken: {}", e.message())),
             }
         } else {
             None
         };
-        let jpeg = settings.jpeg_screenshots;
+        let jpeg = settings.jpeg_screenshots && !hdr16;
         let path = match file(settings, "Screenshot ", if jpeg { "jpg" } else { "png" }) {
             Ok(path) => path,
             Err(e) => return shared.fail(format!("Cannot save to {}: {e}", settings.folder.display())),
@@ -1835,6 +1857,18 @@ impl Pipeline {
         writers.push(std::thread::spawn(move || {
             let written = (|| -> Result<()> {
                 unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+                if hdr16 {
+                    let (mut width, mut height, mut rgba16) = grab.unwrap().wait_hdr16()?;
+                    let [l, t, w, h] = part;
+                    let (left, top) = ((l as usize).min(width as usize), (t as usize).min(height as usize));
+                    let (right, bottom) = (((l + w) as usize).min(width as usize), ((t + h) as usize).min(height as usize));
+                    if right > left && bottom > top {
+                        let rows = rgba16.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
+                        rgba16 = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
+                        (width, height) = ((right - left) as u32, (bottom - top) as u32);
+                    }
+                    return desktop::save_picture_hdr16(&path, width, height, &rgba16);
+                }
                 let (mut width, mut height, mut rgba) = match grab {
                     Some(grab) => grab.wait()?,
                     None => {
@@ -1857,6 +1891,50 @@ impl Pipeline {
             match written {
                 Ok(()) => shared.emit(Event::ScreenshotSaved(path)),
                 Err(e) => shared.fail(format!("The screenshot could not be saved: {}", e.message())),
+            }
+        }));
+    }
+
+    fn ocr_region(&mut self, display: usize, part: [u32; 4], settings: &Settings, shared: &Arc<Shared>, writers: &mut Vec<JoinHandle<()>>) {
+        let same_display = matches!(settings.source, Target::Display(d) | Target::Region(d, _) if d == display);
+        let grab = if same_display {
+            match capture::Grab::of(&self.capture.device, &self.capture.context, &self.capture.frame) {
+                Ok(grab) => Some(grab),
+                Err(e) => return shared.fail(format!("OCR capture failed: {}", e.message())),
+            }
+        } else {
+            None
+        };
+        let shared = shared.clone();
+        writers.push(std::thread::spawn(move || {
+            let pixels = (|| -> Result<(u32, u32, Vec<u8>)> {
+                unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+                let (mut width, mut height, mut rgba) = match grab {
+                    Some(grab) => grab.wait()?,
+                    None => {
+                        let displays = capture::displays()?;
+                        let disp = displays.get(display).or_else(|| displays.first()).ok_or_else(|| Error::from(DXGI_ERROR_UNSUPPORTED))?;
+                        let cap = Capture::open(disp)?;
+                        capture::Grab::of(&cap.device, &cap.context, &cap.frame)?.wait()?
+                    }
+                };
+                let [l, t, w, h] = part;
+                let (left, top) = ((l as usize).min(width as usize), (t as usize).min(height as usize));
+                let (right, bottom) = (((l + w) as usize).min(width as usize), ((t + h) as usize).min(height as usize));
+                if right > left && bottom > top {
+                    let rows = rgba.chunks_exact(width as usize * 4).skip(top).take(bottom - top);
+                    rgba = rows.flat_map(|row| row[left * 4..right * 4].iter().copied()).collect();
+                    (width, height) = ((right - left) as u32, (bottom - top) as u32);
+                }
+                Ok((width, height, rgba))
+            })();
+            match pixels {
+                Ok((w, h, rgba)) => match crate::ocr::recognize_rgba(w, h, &rgba) {
+                    Ok(text) if text.is_empty() => shared.fail("No text was recognized in that region"),
+                    Ok(text) => shared.emit(Event::OcrText(text)),
+                    Err(why) => shared.fail(why),
+                },
+                Err(e) => shared.fail(format!("OCR capture failed: {}", e.message())),
             }
         }));
     }

@@ -152,6 +152,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.clicks", "Show mouse clicks", "A ring round the pointer at each click: yellow for the left button, red for the right. On displays; a captured window draws its own pointer", Ctl::Toggle, 0),
             item("video.keys", "Keystroke overlay", "Draws pressed keys and mouse buttons in the bottom-left corner of the video (automatically hidden when Privacy shield is active)", Ctl::Toggle, 0),
             item("video.telemetry", "Cursor telemetry (.cursor.json)", "Saves normalized cursor positions and clicks beside each recording and clip for automated zoom editors", Ctl::Toggle, 0),
+            item("video.backdrop", "Transparent windows", "How transparent areas of a captured window are composited", Ctl::Seg(&["Original", "Solid black", "Chroma green"]), 0),
             item("video.resize", "When the picture changes size", "A game switching resolution, say 2560×1440 to a stretched 1280×960, or a window being resized. Fit and Stretch keep one file at its first size; Stretch fills it, as stretched games look to the player", Ctl::Seg(&["Fit", "Stretch", "New file"]), 0),
         ]),
         ("Privacy shield", &[
@@ -205,6 +206,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + S"), 0),
             item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + X"), 0),
             item("key.snip", "Region screenshot", "Drag a rectangle on screen for a one-off screenshot without changing your recording region", Ctl::Key("Alt + A"), 0),
+            item("key.ocr", "Copy text from screen (OCR)", "Drag a rectangle over any text on screen to copy it to your clipboard with Windows OCR", Ctl::Key("Alt + O"), 0),
             item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
         ]),
     ]),
@@ -257,7 +259,9 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("out.template", "File name template", "Blank keeps Kaleido's default name. Tokens: {app}, {kind}, {date}, {time}, {res}, {fps}", Ctl::Text("{app} {kind} {date} {time}"), 0),
             item("out.limit", "Keep at most", "Past this, Kaleido deletes its oldest files, for good", Ctl::Drop(&["No limit", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"]), 0),
             item("shot.format", "Screenshots as", "PNG keeps every pixel. JPEG is several times smaller", Ctl::Seg(&["PNG", "JPEG"]), 0),
+            item("shot.hdr", "HDR screenshots (16-bit PNG)", "On an HDR display, saves 16-bit HDR10 PQ PNG screenshots instead of tone-mapped SDR", Ctl::Toggle, 0),
             item("shot.copy", "Copy screenshots to clipboard", "Automatically puts each new screenshot on the clipboard so Ctrl+V pastes straight into Discord or chat", Ctl::Toggle, 0),
+            item("shot.annotate", "Annotate after region snip", "Opens the quick markup editor (arrows, boxes, highlight, blur) right after taking a region screenshot", Ctl::Toggle, 0),
         ]),
         ("Profiles", &[
             item("profiles.rules", "Per-game auto-profiles", "Switch profiles when a game or app comes to the front: program=Profile, separated by commas (e.g. cs2=FPS, blender=4K)", Ctl::Text("cs2=FPS, blender=4K"), 0),

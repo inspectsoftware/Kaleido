@@ -25,6 +25,7 @@ pub enum RemoteCmd {
     Screenshot,
     ScreenshotWindow,
     SnipRegion,
+    OcrRegion,
     MicToggle,
     ReplayToggle,
     StreamToggle,
@@ -58,6 +59,7 @@ pub fn parse_command(input: &str) -> Option<RemoteCmd> {
         "screenshot" | "shot" => Some(RemoteCmd::Screenshot),
         "screenshot_window" | "window_shot" => Some(RemoteCmd::ScreenshotWindow),
         "snip" | "screenshot_region" | "region_shot" => Some(RemoteCmd::SnipRegion),
+        "ocr" | "copy_text" => Some(RemoteCmd::OcrRegion),
         "mic_toggle" | "toggle_mic" => Some(RemoteCmd::MicToggle),
         "replay_toggle" | "toggle_replay" => Some(RemoteCmd::ReplayToggle),
         "stream_toggle" | "stream" => Some(RemoteCmd::StreamToggle),
@@ -81,6 +83,10 @@ pub fn dispatch(cmd: &RemoteCmd, engine: &Engine, shared: &Shared, wake: &dyn Fn
         RemoteCmd::ScreenshotWindow => engine.send(Command::Screenshot { window: true }),
         RemoteCmd::SnipRegion => {
             shared.snip.store(true, Relaxed);
+            wake();
+        }
+        RemoteCmd::OcrRegion => {
+            shared.ocr.store(true, Relaxed);
             wake();
         }
         RemoteCmd::MicToggle => {

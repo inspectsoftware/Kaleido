@@ -198,6 +198,7 @@ pub struct Capture {
     rotation: DXGI_MODE_ROTATION,
     is_hdr: bool,
     sdr_white_nits: f32,
+    backdrop: crate::WindowBackdrop,
     surface_pass: Option<crate::hdr::SurfacePass>,
     clean_synced: bool,
     frame_dirty: bool,
@@ -233,7 +234,7 @@ impl Capture {
     /// changed its size. The old capture is let go first, as Windows wants
     /// one duplication of a display at a time.
     pub fn reopen(&mut self) -> Result<()> {
-        let (device, context) = (self.device.clone(), self.context.clone());
+        let (device, context, backdrop) = (self.device.clone(), self.context.clone(), self.backdrop);
         let feed = self.window.take().map(|feed| (feed.handle, feed.monitor));
         let cam = self.camera.take().map(|(feed, _)| feed.index);
         self.duplication = None;
@@ -244,6 +245,7 @@ impl Capture {
             (None, None, Some(output)) => Self::display_on(&output, device, context)?,
             _ => return Err(E_HANDLE.into()),
         };
+        self.backdrop = backdrop;
         Ok(())
     }
 
@@ -262,7 +264,7 @@ impl Capture {
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, frame_misc)?;
             let mut target = None;
             let _ = device.CreateRenderTargetView(&frame, None, Some(&mut target));
-            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, camera: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, hdr_frame: None, rotation, is_hdr, sdr_white_nits, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let mut capture = Self { pointer, target, device, context, output: Some(output.clone()), window: None, camera: None, duplication: Some(duplication), lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, hdr_frame: None, rotation, is_hdr, sdr_white_nits, backdrop: crate::WindowBackdrop::Preserve, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             // A new duplication hands out one empty frame, then the desktop.
             // Wait for the desktop, or the first pictures made would be black.
             let patience = std::time::Instant::now() + Duration::from_secs(1);
@@ -343,7 +345,7 @@ impl Capture {
             let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
             let feed = WindowFeed { handle, monitor, pool, session, arrived, cursor: true, resized: None, border };
-            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), camera: None, duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, hdr_frame: None, rotation: DXGI_MODE_ROTATION_IDENTITY, is_hdr: false, sdr_white_nits: 80.0, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+            let mut capture = Self { pointer: None, target: None, device, context, output: None, window: Some(feed), camera: None, duplication: None, lost: None, recovered: 0, width, height, origin: POINT { x: area.left, y: area.top }, clean, frame, hdr_frame: None, rotation: DXGI_MODE_ROTATION_IDENTITY, is_hdr: false, sdr_white_nits: 80.0, backdrop: crate::WindowBackdrop::Preserve, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
             let patience = Instant::now() + Duration::from_secs(1);
             while !capture.seen && Instant::now() < patience {
                 capture.poll(Duration::from_millis(100))?;
@@ -363,7 +365,7 @@ impl Capture {
         let (width, height, name) = (feed.width, feed.height, feed.name.clone());
         let clean = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
         let frame = texture(&device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET, 0)?;
-        let mut capture = Self { pointer: None, target: None, device, context, output: None, window: None, camera: Some((feed, 0)), duplication: None, lost: None, recovered: 0, width, height, origin: POINT::default(), clean, frame, hdr_frame: None, rotation: DXGI_MODE_ROTATION_IDENTITY, is_hdr: false, sdr_white_nits: 80.0, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
+        let mut capture = Self { pointer: None, target: None, device, context, output: None, window: None, camera: Some((feed, 0)), duplication: None, lost: None, recovered: 0, width, height, origin: POINT::default(), clean, frame, hdr_frame: None, rotation: DXGI_MODE_ROTATION_IDENTITY, is_hdr: false, sdr_white_nits: 80.0, backdrop: crate::WindowBackdrop::Preserve, surface_pass: None, clean_synced: true, frame_dirty: false, last_cursor: None, cursor: (HCURSOR::default(), POINT::default()), clicked: None, seen: false, masked: (false, None), masker: Default::default() };
         let patience = Instant::now() + Duration::from_secs(2);
         while !capture.seen && Instant::now() < patience {
             capture.poll(Duration::from_millis(50))?;
@@ -387,6 +389,11 @@ impl Capture {
             self.hdr_frame = None;
             false
         }
+    }
+
+    /// Sets how transparent pixels in a captured window are composited.
+    pub fn set_window_backdrop(&mut self, backdrop: crate::WindowBackdrop) {
+        self.backdrop = backdrop;
     }
 
     /// A window is being captured, not a display.
@@ -419,7 +426,18 @@ impl Capture {
                 let took = newest.is_some();
                 if let Some(picture) = newest {
                     let texture: ID3D11Texture2D = picture.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-                    self.context.CopyResource(&self.frame, &texture);
+                    if self.backdrop != crate::WindowBackdrop::Preserve {
+                        if self.surface_pass.is_none() {
+                            self.surface_pass = crate::hdr::SurfacePass::new(&self.device).ok();
+                        }
+                        if let Some(pass) = &mut self.surface_pass {
+                            let _ = pass.composite_window(&self.context, &texture, &self.frame, (self.width, self.height), self.backdrop);
+                        } else {
+                            self.context.CopyResource(&self.frame, &texture);
+                        }
+                    } else {
+                        self.context.CopyResource(&self.frame, &texture);
+                    }
                     self.clean_synced = false;
                     self.frame_dirty = false;
                     self.last_cursor = None;
@@ -781,6 +799,40 @@ fn mapped(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, flags: u32) 
     }
 }
 
+/// Unpacks a `DXGI_FORMAT_R10G10B10A2_UNORM` surface (with row stride `pitch`)
+/// into tightly packed 16-bit RGBA samples (`0..=65535`).
+pub fn unpack_r10g10b10a2_to_rgba16(raw: &[u8], width: u32, height: u32, pitch: usize) -> Vec<u16> {
+    let (w, h) = (width as usize, height as usize);
+    let mut out = vec![0u16; w * h * 4];
+    let expand = |v: u32| -> u16 { ((v << 6) | (v >> 4)) as u16 };
+    for y in 0..h {
+        let row = &raw[y * pitch..][..w * 4];
+        let dst = &mut out[y * w * 4..][..w * 4];
+        for (px_out, bytes) in dst.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+            let px = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            px_out[0] = expand(px & 0x3FF);
+            px_out[1] = expand((px >> 10) & 0x3FF);
+            px_out[2] = expand((px >> 20) & 0x3FF);
+            px_out[3] = 65535;
+        }
+    }
+    out
+}
+
+fn mapped_hdr16(context: &ID3D11DeviceContext, staging: &ID3D11Texture2D, flags: u32) -> Result<(u32, u32, Vec<u16>)> {
+    unsafe {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        staging.GetDesc(&mut desc);
+        let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+        context.Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut map))?;
+        let pitch = map.RowPitch as usize;
+        let bytes = std::slice::from_raw_parts(map.pData as *const u8, pitch * desc.Height as usize);
+        let rgba16 = unpack_r10g10b10a2_to_rgba16(bytes, desc.Width, desc.Height, pitch);
+        context.Unmap(staging, 0);
+        Ok((desc.Width, desc.Height, rgba16))
+    }
+}
+
 struct Staging(ID3D11Texture2D);
 unsafe impl Send for Staging {}
 
@@ -849,6 +901,18 @@ impl Grab {
             }
         }
     }
+
+    /// Waits for a 10-bit HDR10 (`R10G10B10A2_UNORM`) copy and unpacks it to 16-bit RGBA rows.
+    pub fn wait_hdr16(self) -> Result<(u32, u32, Vec<u16>)> {
+        let staging = self.staging.as_ref().unwrap();
+        let patience = Instant::now() + Duration::from_secs(2);
+        loop {
+            match mapped_hdr16(&self.context, staging, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING && Instant::now() < patience => std::thread::sleep(Duration::from_millis(1)),
+                done => return done,
+            }
+        }
+    }
 }
 
 /// Reads pictures back from the GPU without ever waiting for it: a picture is
@@ -909,5 +973,18 @@ mod tests {
         let mut capture = Capture::open(&displays[0]).unwrap();
         let first = brightness(&mut capture);
         assert!(first > 1.0, "the first image is black ({first:.2})");
+    }
+
+    #[test]
+    fn unpack_r10g10b10a2_expands_10bit_channels_to_full_16bit_range() {
+        let px0 = 0u32;
+        let px1 = 1023u32 | (512u32 << 10) | (256u32 << 20) | (3u32 << 30);
+        // Pitch 12 bytes for 2-pixel rows (4 bytes padding per row).
+        let mut raw = vec![0u8; 12];
+        raw[0..4].copy_from_slice(&px0.to_le_bytes());
+        raw[4..8].copy_from_slice(&px1.to_le_bytes());
+        let out = unpack_r10g10b10a2_to_rgba16(&raw, 2, 1, 12);
+        assert_eq!(&out[0..4], &[0, 0, 0, 65535]);
+        assert_eq!(&out[4..8], &[65535, (512 << 6) | (512 >> 4), (256 << 6) | (256 >> 4), 65535]);
     }
 }

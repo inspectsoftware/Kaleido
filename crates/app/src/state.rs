@@ -19,6 +19,14 @@ pub enum Action {
     Screenshot { window: bool },
     /// Drag a one-off rectangle on screen to save a region screenshot.
     SnipRegion,
+    /// Drag a rectangle over text on screen to copy it to the clipboard via Windows OCR.
+    OcrRegion,
+    /// Open a saved screenshot in the quick annotation editor.
+    Annotate(PathBuf),
+    /// Save an annotated screenshot copy beside `source`.
+    SaveAnnotated { source: PathBuf, width: u32, height: u32, rgba: Vec<u8> },
+    /// Copy an annotated screenshot directly to the clipboard.
+    CopyAnnotated { width: u32, height: u32, rgba: Vec<u8> },
     /// Copy file(s) or a single screenshot image to the Windows clipboard.
     CopyClipboard(Vec<PathBuf>),
     /// In-app media player controls for the Library / Trim view.
@@ -78,6 +86,8 @@ pub enum Ask {
     Gif(PathBuf, Duration, Duration),
     /// Re-encode the part of a video to fit under a Discord target size in bytes.
     Shrink(PathBuf, Duration, Duration, u64),
+    /// Extract text from a saved screenshot via Windows OCR and copy it to the clipboard.
+    Ocr(PathBuf),
     /// The trim view has closed: let go of its file.
     Close,
 }
@@ -283,6 +293,8 @@ pub struct State {
     /// Active hover-scrub preview on a library video card: `(path, last_asked_t, frac, texture)`.
     pub hover_scrub: Option<(PathBuf, f64, f32, Option<TextureHandle>)>,
     pub trim: Option<Trim>,
+    /// Quick screenshot annotation modal when open.
+    pub annotate: Option<crate::annotate::Editor>,
     /// Where the engine keeps each file's thumbnail and bookmarks. `None`, as in tests: it keeps none.
     pub thumbs: Option<PathBuf>,
     /// Bytes free on the drive the output folder is on.
@@ -354,6 +366,7 @@ impl State {
             details: HashMap::new(),
             hover_scrub: None,
             trim: None,
+            annotate: None,
             thumbs: None,
             free: None,
             preview: None,
@@ -572,7 +585,7 @@ impl State {
     /// as its text, and as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4", "key.snip"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4", "key.snip", "key.ocr"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -669,6 +682,8 @@ impl State {
             folder: self.folder.clone(),
             per_app_folders: self.get("out.games") == 1,
             jpeg_screenshots: self.get("shot.format") == 1,
+            hdr_screenshots: self.get("shot.hdr") == 1,
+            window_backdrop: [kaleido_engine::WindowBackdrop::Preserve, kaleido_engine::WindowBackdrop::Black, kaleido_engine::WindowBackdrop::ChromaGreen][self.get("video.backdrop")],
             library_data: self.thumbs.clone(),
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
@@ -1526,11 +1541,12 @@ mod tests {
         state.words.insert("sound.p2", " C:\\Sounds\\horn.mp3 ".into());
         state.set("sound.volume", 1);
         assert_eq!(state.sounds()[1], Some(kaleido_engine::Sound { file: PathBuf::from("C:\\Sounds\\horn.mp3"), volume: 0.5 }));
-        // Hotkey numbers count from 1: the sounds' four come after the pictures' four, then region snip.
+        // Hotkey numbers count from 1: the sounds' four come after the pictures' four, then region snip and OCR.
         let keys = state.hotkeys();
-        assert_eq!(keys.len(), 21);
+        assert_eq!(keys.len(), 22);
         assert_eq!(keys[16..20].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Alt + 5", "Ctrl + Alt + 6", "Ctrl + Alt + 7", "Ctrl + Alt + 8"]);
         assert_eq!(keys[20].0, "Alt + A");
+        assert_eq!(keys[21].0, "Alt + O");
         assert!(keys.iter().all(|(_, key)| key.is_some()));
         let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
         assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");

@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+mod annotate;
 mod api;
 mod auto;
 mod background;
@@ -40,6 +41,7 @@ fn draw(root: &mut Ui, state: &mut State) {
     ui.painter().rect_filled(full, 0.0, kit::BG);
     state.t = ui.input(|i| i.time);
     wall::show(ui, state);
+    annotate::show_modal(ui, full, state);
     updater::show_modal(ui, full, state);
 
     // What the last action did. Bad news stays longer.
@@ -93,8 +95,10 @@ struct App {
     occluded: bool,
     occluded_checked: f64,
     /// A part of a display being marked on the display itself, and for which mode
-    /// (0 instant replay, 1 recording, 2 one-off region screenshot).
+    /// (0 instant replay, 1 recording, 2 one-off region screenshot, 3 OCR text snip).
     marking: Option<(region::Marking, usize)>,
+    /// Open the annotation editor when the next region screenshot finishes saving.
+    annotate_next_shot: bool,
     /// Active in-app video+audio player for the Library / Trim view, plus last frame serial.
     player: Option<(kaleido_engine::MediaPlayer, u64)>,
     /// A still of recording's own source being taken, and when the last was asked for.
@@ -158,7 +162,7 @@ impl App {
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, player: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } };
+        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, rec_still: None, rec_still_asked: 0.0, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } };
         app.sync_api();
         app
     }
@@ -196,6 +200,13 @@ impl App {
                 _ => 0,
             };
             self.marking = region::start_snip(display).map(|m| (m, 2));
+        }
+        if self.shared.ocr.swap(false, Relaxed) && self.marking.is_none() {
+            let display = match self.state.target {
+                Target::Display(d) | Target::Region(d, _) => d,
+                _ => 0,
+            };
+            self.marking = region::start_ocr(display).map(|m| (m, 3));
         }
         let switched = self.shared.switch_profile.lock().unwrap().take();
         if let Some(name) = switched {
@@ -419,6 +430,21 @@ impl App {
                     } else {
                         state.say("Screenshot saved", false);
                     }
+                    if std::mem::take(&mut self.annotate_next_shot) && state.get("shot.annotate") == 1 {
+                        if let Some(ed) = annotate::Editor::open(&path) {
+                            state.annotate = Some(ed);
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Visible(true));
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(false));
+                            ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+                        }
+                    }
+                }
+                Event::OcrText(text) => {
+                    if win::copy_text_to_clipboard(&text) {
+                        state.say(format!("Copied {} characters from screen", text.chars().count()), false);
+                    } else {
+                        state.say("Could not copy recognized text to clipboard", true);
+                    }
                 }
                 Event::Bookmarked => state.say("Bookmark set", false),
                 Event::Failed(why) => state.say(why, true),
@@ -434,7 +460,10 @@ impl App {
             self.marking = None;
             if let (display, Some(part)) = done {
                 if mode == 2 {
+                    self.annotate_next_shot = state.get("shot.annotate") == 1;
                     self.engine.send(Command::ScreenshotRegion { display, part });
+                } else if mode == 3 {
+                    self.engine.send(Command::OcrRegion { display, part });
                 } else {
                     let target = Target::Region(display, part);
                     match mode {
@@ -533,6 +562,45 @@ impl App {
                         if self.marking.is_none() {
                             state.say("No display found for region screenshot", true);
                         }
+                    }
+                }
+                Action::OcrRegion => {
+                    if self.marking.is_none() {
+                        let display = match state.target {
+                            Target::Display(d) | Target::Region(d, _) => d,
+                            _ => 0,
+                        };
+                        self.marking = region::start_ocr(display).map(|m| (m, 3));
+                        if self.marking.is_none() {
+                            state.say("No display found for text capture", true);
+                        }
+                    }
+                }
+                Action::Annotate(path) => match annotate::Editor::open(&path) {
+                    Some(ed) => state.annotate = Some(ed),
+                    None => state.say("Could not open screenshot for annotation", true),
+                },
+                Action::SaveAnnotated { source, width, height, rgba } => {
+                    let stem = source.file_stem().unwrap_or_default().to_string_lossy();
+                    let out = (1..)
+                        .map(|n| if n == 1 { format!("{stem} edited.png") } else { format!("{stem} edited ({n}).png") })
+                        .map(|name| source.with_file_name(name))
+                        .find(|p| !p.exists())
+                        .unwrap();
+                    match kaleido_engine::save_picture(&out, width, height, &rgba, false) {
+                        Ok(()) => {
+                            state.say("Annotated copy saved", false);
+                            state.scan();
+                            state.selected = Some(out);
+                        }
+                        Err(e) => state.say(format!("Could not save annotated screenshot: {}", e.message()), true),
+                    }
+                }
+                Action::CopyAnnotated { width, height, rgba } => {
+                    if win::copy_rgba_to_clipboard(width, height, &rgba) {
+                        state.say("Annotated screenshot copied to clipboard", false);
+                    } else {
+                        state.say("Could not copy annotated screenshot", true);
                     }
                 }
                 Action::CopyClipboard(paths) => {

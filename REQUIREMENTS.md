@@ -81,7 +81,7 @@ wait until the engine is competitive.
       and mouse buttons without keyboard hook injection (auto-hidden under Privacy shield)
 - [x] Cursor & click telemetry: optional `<video>.cursor.json` sidecar writing deduplicated
       normalized cursor coordinates and button clicks beside saved recordings and clips
-- [ ] Transparent window handling
+- [x] Transparent window handling: optional GPU backdrop compositing (`Original`, `Solid black`, `Chroma green`) on the Capture page for transparent captured windows
 - [x] HDR desktop capture: detects HDR displays via `IDXGIOutput6` and Windows' SDR white
       level, captures scRGB (`R16G16B16A16_FLOAT`) via `DuplicateOutput1`, automatically
       tone-maps to SDR on the GPU when recording SDR, and supports optional 10-bit HDR10
@@ -332,13 +332,13 @@ and shares the main encoder when settings match.
       screenshots also respect an active capture region
 - [x] Copy to clipboard: copy clips/recordings (`CF_HDROP`) or screenshots (`CF_DIB`) from
       the library to paste directly into Discord or chat, plus optional auto-copy for new screenshots
-- [ ] HDR screenshots
+- [x] HDR screenshots: optional 16-bit HDR10 PQ PNG (`64bppRGBA` via WIC) on HDR displays, or automatic tone-mapped SDR PNG/JPEG
 - [~] PNG, JPEG and WebP: PNG and JPEG. Windows has no WebP encoder to use
 - [x] Lossless screenshot option
 - [x] Automatic screenshot organization: into the folder of the program in front
 - [x] Screenshot history: the library lists them, with a filter of their own
-- [ ] Screenshot annotations
-- [ ] OCR text extraction
+- [x] Screenshot annotations: built-in quick markup editor (arrows, boxes, translucent highlight, mosaic blur redaction, undo/clear, copy to clipboard, save copy) openable from the Library or automatically after a region snip
+- [x] OCR text extraction: on-device Windows WinRT OCR (`Alt + O`, Copy text button on the Screenshot tile, tray menu, Library screenshot details, or `--cmd ocr`) copying recognized text straight to the clipboard
 - [x] Automatic screenshot naming
 - [x] Custom filename templates: `{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`
       tokens on the Files page (blank keeps Kaleido's default name)

@@ -331,6 +331,26 @@ pub fn copy_files_to_clipboard(paths: &[PathBuf]) -> bool {
 /// (`CF_DIB`) so Ctrl+V pastes the picture inline in Discord or chat apps.
 pub fn copy_image_to_clipboard(path: &Path) -> bool {
     let Some((w, h, bgra)) = kaleido_engine::read_picture_bgra(path) else { return false };
+    copy_bgra_to_clipboard(w, h, &bgra)
+}
+
+/// Copies tightly packed RGBA8 pixels directly onto the Windows clipboard (`CF_DIB`).
+pub fn copy_rgba_to_clipboard(width: u32, height: u32, rgba: &[u8]) -> bool {
+    let needed = width as usize * height as usize * 4;
+    if width == 0 || height == 0 || rgba.len() < needed {
+        return false;
+    }
+    let mut bgra = vec![0u8; needed];
+    for (dst, src) in bgra.chunks_exact_mut(4).zip(rgba[..needed].chunks_exact(4)) {
+        dst[0] = src[2];
+        dst[1] = src[1];
+        dst[2] = src[0];
+        dst[3] = 255;
+    }
+    copy_bgra_to_clipboard(width, height, &bgra)
+}
+
+fn copy_bgra_to_clipboard(w: u32, h: u32, bgra: &[u8]) -> bool {
     let row = w as usize * 4;
     let total = size_of::<BITMAPINFOHEADER>() + bgra.len();
     unsafe {
@@ -367,6 +387,36 @@ pub fn copy_image_to_clipboard(path: &Path) -> bool {
         let _ = GlobalUnlock(mem);
         const CF_DIB: u32 = 8;
         let ok = SetClipboardData(CF_DIB, Some(HANDLE(mem.0))).is_ok();
+        if !ok {
+            let _ = GlobalFree(Some(mem));
+        }
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// Copies Unicode text (`CF_UNICODETEXT`) onto the Windows clipboard (used for OCR).
+pub fn copy_text_to_clipboard(text: &str) -> bool {
+    let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(mem);
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(mem));
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr as *mut u16, wide.len());
+        let _ = GlobalUnlock(mem);
+        const CF_UNICODETEXT: u32 = 13;
+        let ok = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_ok();
         if !ok {
             let _ = GlobalFree(Some(mem));
         }

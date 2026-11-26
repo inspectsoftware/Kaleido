@@ -122,7 +122,8 @@ struct PassParams {
     rotation: f32,
     /// `sdr_white_nits / 80.0` (scRGB scale for 1.0 SDR white).
     sdr_scale: f32,
-    /// 0 = passthrough/rotate SDR, 1 = scRGB -> SDR tonemap, 2 = scRGB -> HDR10 PQ BT.2020.
+    /// 0 = passthrough/rotate SDR, 1 = scRGB -> SDR tonemap, 2 = scRGB -> HDR10 PQ BT.2020,
+    /// 3 = composite transparent window over black, 4 = composite transparent window over chroma green.
     mode: f32,
     _pad: f32,
 }
@@ -198,9 +199,13 @@ float4 ps(V v) : SV_Target {
     if (mode < 1.5) {
         return float4(tonemap_hdr_to_sdr(c.rgb, sdr_scale), 1.0);
     }
-    float3 bt2020 = max(bt709_to_bt2020(max(c.rgb, 0.0)), 0.0);
-    // scRGB 1.0 equals 80 nits; PQ 1.0 equals 10,000 nits.
-    return float4(linear_to_pq(bt2020 * (80.0 / 10000.0)), 1.0);
+    if (mode < 2.5) {
+        float3 bt2020 = max(bt709_to_bt2020(max(c.rgb, 0.0)), 0.0);
+        // scRGB 1.0 equals 80 nits; PQ 1.0 equals 10,000 nits.
+        return float4(linear_to_pq(bt2020 * (80.0 / 10000.0)), 1.0);
+    }
+    float3 bg = (mode > 3.5) ? float3(0.0, 1.0, 0.0) : float3(0.0, 0.0, 0.0);
+    return float4(saturate(c.rgb + bg * (1.0 - c.a)), 1.0);
 }
 ";
 
@@ -292,6 +297,54 @@ impl SurfacePass {
                 if let Some((_, rtv)) = &self.hdr_rtv {
                     self.draw(context, &srv, rtv, out_size, PassParams { rotation: rot, sdr_scale: scale, mode: 2.0, _pad: 0.0 });
                 }
+            }
+            Ok(())
+        }
+    }
+
+    /// Composites a premultiplied-alpha captured window surface over a solid
+    /// black or chroma-key green backdrop so transparent windows encode cleanly.
+    pub fn composite_window(
+        &mut self,
+        context: &ID3D11DeviceContext,
+        source: &ID3D11Texture2D,
+        out: &ID3D11Texture2D,
+        out_size: (u32, u32),
+        backdrop: crate::WindowBackdrop,
+    ) -> Result<()> {
+        unsafe {
+            let mut sdesc = D3D11_TEXTURE2D_DESC::default();
+            source.GetDesc(&mut sdesc);
+            let srv = if sdesc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0 {
+                let mut view = None;
+                self.device.CreateShaderResourceView(source, None, Some(&mut view))?;
+                view.unwrap()
+            } else {
+                let key = (sdesc.Width, sdesc.Height, sdesc.Format.0 as u32);
+                if self.src_copy.as_ref().is_none_or(|(k, ..)| *k != key) {
+                    let mut copy_desc = sdesc;
+                    copy_desc.Usage = D3D11_USAGE_DEFAULT;
+                    copy_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
+                    copy_desc.MiscFlags = 0;
+                    copy_desc.CPUAccessFlags = 0;
+                    let (mut tex, mut view) = (None, None);
+                    self.device.CreateTexture2D(&copy_desc, None, Some(&mut tex))?;
+                    let tex = tex.unwrap();
+                    self.device.CreateShaderResourceView(&tex, None, Some(&mut view))?;
+                    self.src_copy = Some((key, tex, view.unwrap()));
+                }
+                let (_, tex, view) = self.src_copy.as_ref().unwrap();
+                context.CopyResource(tex, source);
+                view.clone()
+            };
+            let mode = match backdrop {
+                crate::WindowBackdrop::Preserve => 0.0,
+                crate::WindowBackdrop::Black => 3.0,
+                crate::WindowBackdrop::ChromaGreen => 4.0,
+            };
+            Self::ensure_rtv(&self.device, &mut self.sdr_rtv, out)?;
+            if let Some((_, rtv)) = &self.sdr_rtv {
+                self.draw(context, &srv, rtv, out_size, PassParams { rotation: 0.0, sdr_scale: 1.0, mode, _pad: 0.0 });
             }
             Ok(())
         }
@@ -406,5 +459,20 @@ mod tests {
         // 10,000 nits = scRGB 125.0 -> ST.2084 PQ is 1.0.
         let n10k = scrgb_to_hdr10_pq([125.0, 125.0, 125.0]);
         assert!((n10k[0] - 1.0).abs() < 0.002, "10000 nits PQ: {n10k:?}");
+    }
+
+    #[test]
+    fn transparent_window_alpha_composites_over_black_or_chroma_green() {
+        let blend = |rgba: [f32; 4], bg: [f32; 3]| -> [f32; 3] {
+            [
+                (rgba[0] + bg[0] * (1.0 - rgba[3])).clamp(0.0, 1.0),
+                (rgba[1] + bg[1] * (1.0 - rgba[3])).clamp(0.0, 1.0),
+                (rgba[2] + bg[2] * (1.0 - rgba[3])).clamp(0.0, 1.0),
+            ]
+        };
+        assert_eq!(blend([0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
+        assert_eq!(blend([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        assert_eq!(blend([0.5, 0.0, 0.0, 0.5], [0.0, 1.0, 0.0]), [0.5, 0.5, 0.0]);
+        assert_eq!(blend([0.8, 0.2, 0.1, 1.0], [0.0, 1.0, 0.0]), [0.8, 0.2, 0.1]);
     }
 }

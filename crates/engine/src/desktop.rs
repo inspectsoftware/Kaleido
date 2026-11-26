@@ -548,6 +548,32 @@ pub fn save_picture(path: &Path, width: u32, height: u32, rgba: &[u8], jpeg: boo
     }
 }
 
+/// Writes tightly packed 16-bit-per-channel RGBA pixels (`[R, G, B, A]` in 0..=65535)
+/// as a lossless 64-bit PNG, preserving full 10-bit HDR10 PQ precision.
+pub fn save_picture_hdr16(path: &Path, width: u32, height: u32, rgba16: &[u16]) -> Result<()> {
+    let bytes = unsafe { std::slice::from_raw_parts(rgba16.as_ptr() as *const u8, rgba16.len() * 2) };
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or(E_FAIL)?;
+        frame.Initialize(None)?;
+        frame.SetSize(width, height)?;
+        let mut format = GUID_WICPixelFormat64bppRGBA;
+        frame.SetPixelFormat(&mut format)?;
+        if format != GUID_WICPixelFormat64bppRGBA {
+            return Err(E_FAIL.into());
+        }
+        frame.WritePixels(height, width * 8, bytes)?;
+        frame.Commit()?;
+        encoder.Commit()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -33,6 +33,7 @@ mod fmp4;
 mod gif;
 mod hdr;
 mod mux;
+mod ocr;
 mod offline;
 mod overlay_gfx;
 mod pipeline;
@@ -61,7 +62,8 @@ pub use encode::{Codec, RateControl, codecs};
 #[doc(hidden)]
 pub use encode::limit_encoders;
 pub use gif::gif;
-pub use desktop::{Foreground, OpenWindow, export_edl, foreground, forget, format_edl, keep_marks, marks, open_windows, read_picture_bgra, running, save_picture, thumbnail_file};
+pub use ocr::{recognize_bgra, recognize_file, recognize_rgba};
+pub use desktop::{Foreground, OpenWindow, export_edl, foreground, forget, format_edl, keep_marks, marks, open_windows, read_picture_bgra, running, save_picture, save_picture_hdr16, thumbnail_file};
 pub use playback::{MediaPlayer, PlaybackState};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, offset_marks, trim, trim_with_marks, verify};
@@ -147,6 +149,18 @@ pub enum Resize {
     Stretch,
 }
 
+/// How transparent pixels in a captured window are composited.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WindowBackdrop {
+    /// Keep the window surface as Windows delivers it.
+    #[default]
+    Preserve,
+    /// Composite transparent areas over solid black.
+    Black,
+    /// Composite transparent areas over chroma-key green (#00FF00).
+    ChromaGreen,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
     Low,
@@ -181,6 +195,10 @@ pub struct Settings {
     pub per_app_folders: bool,
     /// Save screenshots as JPEG instead of PNG.
     pub jpeg_screenshots: bool,
+    /// On an HDR display, save 16-bit HDR10 PQ PNG screenshots instead of tone-mapped SDR.
+    pub hdr_screenshots: bool,
+    /// How transparent areas of a captured window are filled.
+    pub window_backdrop: WindowBackdrop,
     /// Where to keep what a library shows beside each clip and recording: a
     /// small picture taken as the file is made (`thumbnail_file` names it; it
     /// serves where Windows has no thumbnail to give, such as HEVC without
@@ -292,6 +310,8 @@ impl Default for Settings {
             folder: std::env::temp_dir(),
             per_app_folders: false,
             jpeg_screenshots: false,
+            hdr_screenshots: false,
+            window_backdrop: WindowBackdrop::Preserve,
             library_data: None,
             system_audio: true,
             microphone: false,
@@ -423,6 +443,8 @@ pub enum Command {
     /// One-off cropped screenshot of `part` (`[left, top, width, height]`) on `display`
     /// without changing the active capture source or region.
     ScreenshotRegion { display: usize, part: [u32; 4] },
+    /// Extract text from `part` (`[left, top, width, height]`) on `display` using Windows OCR.
+    OcrRegion { display: usize, part: [u32; 4] },
     /// Mark this moment. The mark is kept with the recording that is running,
     /// and with every clip saved later that reaches back to it.
     Bookmark,
@@ -488,6 +510,8 @@ pub enum Event {
     /// event says it.
     AlsoSaved(PathBuf),
     ScreenshotSaved(PathBuf),
+    /// Recognized text extracted from an OCR region snip.
+    OcrText(String),
     Bookmarked,
     /// A command, or the engine itself, hit a problem. The text is for the user.
     Failed(String),

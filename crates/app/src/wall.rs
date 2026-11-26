@@ -1397,6 +1397,9 @@ fn t_shot(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let last = s.items.iter().filter(|item| item.kind == FileKind::Screenshot).map(|item| item.modified).max();
     let words = last.map_or("None taken yet".to_owned(), |time: SystemTime| format!("Last one {}", library::ago(time).to_lowercase()));
     text(&p, pos2(b.left(), b.bottom() - 10.0), Align2::LEFT_CENTER, &words, f(12.0), DIM);
+    if chip(ui, pos2(b.right(), b.bottom() + 2.0), Align2::RIGHT_BOTTOM, "", "Copy text", Ch::Val, "shot-ocr").on_hover_text("Drag over text on screen to copy via Windows OCR").clicked() {
+        s.actions.push(Action::OcrRegion);
+    }
 }
 
 /// The channels of the recording's sound as the tracks setting lays them out:

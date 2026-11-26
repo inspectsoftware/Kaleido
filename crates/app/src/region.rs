@@ -62,6 +62,11 @@ pub fn start_snip(display: usize) -> Option<Marking> {
     start_with_labels(display, None, "Save screenshot", "Drag to snip a region · Esc cancels")
 }
 
+/// Starts a one-off drag-to-OCR text selection on `display`.
+pub fn start_ocr(display: usize) -> Option<Marking> {
+    start_with_labels(display, None, "Copy text", "Drag over text to copy · Esc cancels")
+}
+
 fn start_with_labels(display: usize, now: Option<[u32; 4]>, action_label: &'static str, hint: &'static str) -> Option<Marking> {
     let area = *kaleido_engine::display_areas().get(display)?;
     let (give, taken) = mpsc::channel();
