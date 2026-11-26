@@ -344,7 +344,7 @@ and shares the main encoder when settings match.
 - [x] Automatic screenshot organization: into the folder of the program in front
 - [x] Screenshot history: the library lists them, with a filter of their own
 - [x] Screenshot annotations: built-in quick markup editor (arrows, boxes, translucent highlight, mosaic blur redaction, undo/clear, copy to clipboard, save copy) openable from the Library or automatically after a region snip
-- [x] OCR text extraction: on-device Windows WinRT OCR (`Alt + O`, Copy text button on the Screenshot tile, tray menu, Library screenshot details, or `--cmd ocr`) copying recognized text straight to the clipboard
+- [x] OCR text extraction: on-device Windows WinRT OCR (`Alt + O`, Copy text button on the Screenshot tile, tray menu, the Library's Copy text, or `--cmd ocr`); the Library shows the words found in a picked screenshot copying recognized text straight to the clipboard
 - [x] Automatic screenshot naming
 - [x] Custom filename templates: `{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`
       tokens on the Files page (blank keeps Kaleido's default name)
@@ -364,12 +364,12 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Video thumbnail generation: Kaleido keeps a small picture of each clip and
       recording as it makes it, and uses Windows' thumbnail for other files. Its own
       is needed for HEVC, which Windows cannot decode without an extra codec
-- [x] Timeline previews: the trim view shows the picture at any moment of a video
-      Windows can decode, and hovering across a video card in the library lazily scrubs
-      a live 384×216 preview with progress indicator
+- [x] Timeline previews: the library's scrub bar shows the picture at any moment of a
+      video Windows can decode, and hovering across a video card in the library lazily
+      scrubs a live 384×216 preview with progress indicator
 - [x] Grouped multi-source sessions & day timeline: synced extra-source saves group into
-      a single card with an angle-count badge and per-angle switcher in details, organized
-      under Today / Yesterday / date timeline headers
+      a single card with an angle-count badge and the angles in its details, in a strip
+      of every file by day (Today / Yesterday / date)
 - [x] Search by filename
 - [x] Search by application/game: the folder a file is in is searched
 - [x] Search by recording date: written as 2026-11-14
@@ -379,7 +379,8 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Filter by codec: dedicated Format dropdown (`H.264`, `HEVC`, `AV1`) plus search box
 - [x] Favorite clips
 - [x] Tags: the user's own words for a file, typed in its details and found by search
-- [x] Collections: horizontal collection strip above Library cards listing every tag with item count; clicking filters immediately
+- [x] Collections: the Library's Filters tray lists every tag with its count; a click filters at once
+- [x] Filter by bookmarks: the files that have bookmarks
 - [x] Clip metadata: kind, program, date, size, length, picture size, frame rate,
       codec, audio tracks
 - [x] Video playback: in-app playback with synchronized WASAPI audio, Spacebar toggle,
@@ -389,12 +390,13 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Basic trimming: a copy of the part between two marks, with every audio track,
       nothing encoded again. It starts on the keyframe at or before the start mark,
       up to 2 s earlier
-- [x] Clip deletion: to the Recycle Bin
+- [x] Clip deletion: to the Recycle Bin, also with Del in the library; Ctrl C copies
+      what is picked, and a right click on a file opens a menu of what can be done to it
 - [x] Batch export: Ctrl and a click picks several files; they can be copied to the
       clipboard, copied to a folder, moved to the Recycle Bin or made favorites together
 - [x] File integrity verification: "check" reads a video through, every track, and
       says whether it is whole or where it stops
-- [x] Duplicate detection: automatic exact byte-size + head/tail FNV-1a content fingerprint grouping with a "Duplicates" toolbar filter and 1-click "Select redundant copies" batch cleanup
+- [x] Duplicate detection: automatic exact byte-size + head/tail FNV-1a content fingerprint grouping with a "Duplicates" filter and 1-click "Pick the extra copies" batch cleanup
 - [x] Disk space tracking: the library's total size and the drive's free space
 
 Wanted in particular: a searchable recording timeline, so every recording made while

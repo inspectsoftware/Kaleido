@@ -1,5 +1,7 @@
-//! The settings pages as data, and the one renderer that lays them out.
-//! Every setting listed here works. One that does not work yet is not listed.
+//! The settings as data, and the Settings page as variant F lays it out: the
+//! sections on the left, the one picked as a sheet of settings in the middle,
+//! the profiles and the hotkeys on the right. Every setting listed here works.
+//! One that does not work yet is not listed.
 use crate::{
     kit,
     state::{Action, EXTRAS, Extra, PROGRAM_TRACKS, State},
@@ -61,9 +63,9 @@ const fn item(key: &'static str, title: &'static str, desc: &'static str, ctl: C
 }
 
 /// A named group is drawn as an inner card; the "" group sits directly on the page.
-type Group = (&'static str, &'static [Item]);
+type Named = (&'static str, &'static [Item]);
 
-pub const PAGES: &[(&str, &[Group])] = &[
+pub const PAGES: &[(&str, &[Named])] = &[
     ("Instant replay", &[
         ("", &[
             item("replay.on", "Instant replay", "Keeps the last minutes in memory · nothing is written until you clip", Ctl::Toggle, 1),
@@ -294,12 +296,40 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
 ];
 
-/// Pages hidden from the Settings sidebar (none currently).
-pub const HIDDEN: &[&str] = &[];
+/// What a section of the Settings page shows, in order.
+pub enum Part {
+    /// A group of `PAGES`, by its page and its name, under a heading ("" for none).
+    Group(&'static str, &'static str, &'static str),
+    /// Single settings, by their keys, with nothing over them.
+    Items(&'static [&'static str]),
+    /// The sources recorded beside the main one.
+    Also,
+}
 
-/// The pages shown, as their places in `PAGES`.
-pub fn shown_pages() -> Vec<usize> {
-    (0..PAGES.len()).filter(|&page| !HIDDEN.contains(&PAGES[page].0)).collect()
+use Part::{Also, Group, Items};
+
+/// The Settings page's sections, as F lists them on the left. Each shows
+/// groups of `PAGES`; every group is in one of them.
+pub const SECTIONS: &[(&str, &[Part])] = &[
+    ("Instant replay", &[Group("Instant replay", "", ""), Items(&["key.clip"]), Group("Instant replay", "When a clip is saved", "When a clip is saved")]),
+    ("Recording", &[Group("Recording", "", ""), Items(&["key.record", "key.pause"]), Group("Recording", "Recording by itself", "Recording by itself")]),
+    ("Picture", &[Group("Instant replay", "Picture", "Instant replay"), Group("Recording", "Picture", "Recordings")]),
+    ("Capture", &[Group("Capture", "", ""), Also, Group("Capture", "Webcam overlay", "Webcam overlay"), Group("Capture", "Text overlay & virtual camera", "Text overlay and virtual camera")]),
+    ("Sound", &[Group("Sound", "Devices", "Devices"), Group("Instant replay", "Sound", "Instant replay"), Group("Recording", "Sound", "Recordings"), Group("Sound", "Programs", "Programs"), Group("Sound", "Microphone", "Microphone"), Group("Sound", "Microphone tone", "Microphone tone")]),
+    ("Hotkeys", &[Group("Hotkeys", "", "")]),
+    ("Scenes", &[Group("Scenes", "", ""), Group("Scenes", "Scenes & layers", "Scenes and layers")]),
+    ("Stream", &[Group("Stream", "", ""), Group("Stream", "Stream encoder", "Stream encoder")]),
+    ("Alerts", &[Group("Alerts", "", "Pictures and videos"), Group("Alerts", "How they show", "How they show"), Group("Alerts", "Sounds", "Sounds")]),
+    ("Profiles", &[Group("Files", "Profiles", "")]),
+    ("Privacy", &[Group("Capture", "Privacy shield", "")]),
+    ("Output window", &[Group("Output", "", ""), Group("Output", "Sound for Discord", "Sound for Discord"), Group("Output", "Switching", "Switching"), Group("Output", "Programs on keys", "Programs on keys")]),
+    ("Files", &[Group("Files", "", ""), Group("Files", "Kaleido itself", "Kaleido itself")]),
+    ("Control API", &[Group("Files", "Automation", "")]),
+];
+
+/// The section with this name, by its place in `SECTIONS`.
+pub fn section_at(name: &str) -> usize {
+    SECTIONS.iter().position(|(section, _)| *section == name).unwrap_or_else(|| panic!("no section {name}"))
 }
 
 /// The hotkeys before 0.26, on F-keys and Ctrl, which many keyboards no longer have
@@ -331,18 +361,41 @@ pub fn items() -> impl Iterator<Item = &'static Item> {
     PAGES.iter().flat_map(|p| p.1).flat_map(|g| g.1)
 }
 
-pub fn reset(s: &mut State, page: usize) {
-    for it in PAGES[page].1.iter().flat_map(|g| g.1) {
-        match it.ctl {
-            Ctl::Key(default) | Ctl::Letter(default) => drop(s.keys.insert(it.key, default.to_owned())),
-            Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
-            Ctl::Text(_) | Ctl::Secret(_) | Ctl::File(_) => drop(s.words.insert(it.key, String::new())),
-            _ => {}
-        }
-        s.set(it.key, it.default);
+fn item_at(key: &str) -> Option<&'static Item> {
+    items().find(|item| item.key == key)
+}
+
+fn reset_item(s: &mut State, it: &Item) {
+    match it.ctl {
+        Ctl::Key(default) | Ctl::Letter(default) => drop(s.keys.insert(it.key, default.to_owned())),
+        Ctl::Words(default) => drop(s.words.insert(it.key, default.to_owned())),
+        Ctl::Text(_) | Ctl::Secret(_) | Ctl::File(_) => drop(s.words.insert(it.key, String::new())),
+        _ => {}
+    }
+    s.set(it.key, it.default);
+}
+
+/// The settings a section shows.
+fn section_items(section: usize) -> Vec<&'static Item> {
+    SECTIONS[section]
+        .1
+        .iter()
+        .flat_map(|part| match part {
+            Group(page, group, _) => PAGES[page_at(page)].1.iter().filter(|(name, _)| name == group).flat_map(|(_, items)| items.iter()).collect::<Vec<_>>(),
+            Items(keys) => keys.iter().filter_map(|key| item_at(key)).collect(),
+            Also => Vec::new(),
+        })
+        .collect()
+}
+
+/// Puts every setting of a section back as it came.
+pub fn reset_section(s: &mut State, section: usize) {
+    for it in section_items(section) {
+        reset_item(s, it);
     }
 }
 
+#[cfg(test)]
 pub fn page(ui: &mut Ui, page: usize, s: &mut State) {
     let names: Vec<&str> = PAGES[page].1.iter().map(|(group, _)| *group).collect();
     groups(ui, page, &names, s);
@@ -353,52 +406,12 @@ pub fn page_at(name: &str) -> usize {
     PAGES.iter().position(|(page, _)| *page == name).unwrap_or_else(|| panic!("no page {name}"))
 }
 
-/// Some of a page's groups, in the page's order. `""` is the group that sits
-/// directly on the page; `ALSO` is the Video page's sources recorded beside the
-/// main one on their own, which otherwise follow its `""` group.
+/// Some of a page's groups, in the page's order, each under its name. `ALSO`
+/// is the Video page's sources recorded beside the main one on their own,
+/// which otherwise follow its `""` group.
 pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
-    for (group, items) in PAGES[page].1.iter().filter(|(group, _)| which.contains(group)) {
-        if group.is_empty() {
-            items.iter().for_each(|it| row(ui, it, s));
-            ui.add_space(6.0);
-            continue;
-        }
-        Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
-            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-            ui.painter().text(head.left_center(), Align2::LEFT_CENTER, *group, kit::f(13.5), kit::DIM);
-            ui.add_space(6.0);
-            if PAGES[page].0 == "Sound" && *group == "Devices" {
-                audio_devices(ui, s);
-            } else if PAGES[page].0 == "Scenes" && *group == "Scenes & layers" {
-                scenes_panel(ui, s);
-            } else {
-                if PAGES[page].0 == "Capture" && *group == "Webcam overlay" {
-                    webcam_picker(ui, s);
-                }
-                if PAGES[page].0 == "Files" && *group == "Profiles" {
-                    profiles_panel(ui, s);
-                }
-                items.iter().for_each(|it| row(ui, it, s));
-                if PAGES[page].0 == "Sound" && *group == "Microphone" {
-                    vst3_picker(ui, s);
-                }
-            }
-        });
-        ui.add_space(10.0);
-        // Right under instant replay's sound: which program's sound goes to which track, live.
-        let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
-        if PAGES[page].0 == "Instant replay" && *group == "Sound" && (s.get("audio.tracks") != 0 || leaving) {
-            heard(ui, s, leaving);
-            ui.add_space(10.0);
-        }
-        if PAGES[page].0 == "Sound" && *group == "Programs" && !s.snap.audio_apps.is_empty() {
-            app_volumes(ui, s);
-            ui.add_space(10.0);
-        }
-        if *group == "Sound for Discord" {
-            sound_output(ui, s);
-            ui.add_space(10.0);
-        }
+    for (name, _) in PAGES[page].1.iter().filter(|(group, _)| which.contains(group)) {
+        group(ui, page, name, name, s);
     }
     if which.contains(&ALSO) {
         extra_record(ui, s);
@@ -408,10 +421,85 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
 /// The name `groups` knows the Video page's "Also record" by.
 pub const ALSO: &str = "Also record";
 
+fn heading(ui: &mut Ui, words: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    ui.painter().text(pos2(r.left() + 8.0, r.bottom() - 10.0), Align2::LEFT_CENTER, words, kit::sb(kit::BODY), kit::MUTED);
+}
+
+fn group(ui: &mut Ui, page: usize, name: &str, title: &str, s: &mut State) {
+    let Some((_, items)) = PAGES[page].1.iter().find(|(group, _)| *group == name) else { return };
+    let page_name = PAGES[page].0;
+    if !title.is_empty() {
+        heading(ui, title);
+    }
+    match (page_name, name) {
+        ("Sound", "Devices") => audio_devices(ui, s),
+        ("Scenes", "Scenes & layers") => scenes_panel(ui, s),
+        _ => {
+            if (page_name, name) == ("Capture", "Webcam overlay") {
+                webcam_picker(ui, s);
+            }
+            if (page_name, name) == ("Files", "Profiles") {
+                profiles_panel(ui, s);
+            }
+            items.iter().for_each(|it| row(ui, it, s));
+            if (page_name, name) == ("Sound", "Microphone") {
+                vst3_picker(ui, s);
+            }
+        }
+    }
+    let leaving = !s.words.get("apps.leave").is_none_or(|list| list.trim().is_empty());
+    if (page_name, name) == ("Instant replay", "Sound") && (s.get("audio.tracks") != 0 || leaving) {
+        heard(ui, s, leaving);
+    }
+    if (page_name, name) == ("Sound", "Programs") && !s.snap.audio_apps.is_empty() {
+        app_volumes(ui, s);
+    }
+    if name == "Sound for Discord" {
+        sound_output(ui, s);
+    }
+}
+
+fn labelled(ui: &mut Ui, title: &str, desc: &str, size: Vec2) -> Rect {
+    let avail = ui.available_width();
+    let stacked = size.x > avail * 0.55;
+    let words_w = if stacked { avail - 16.0 } else { avail - 16.0 - size.x - 24.0 };
+    let described = !desc.is_empty();
+    let title = ui.painter().layout(title.to_owned(), kit::sb(kit::BODY), kit::TEXT, words_w);
+    let desc = ui.painter().layout(desc.to_owned(), kit::f(kit::SMALL), kit::FAINT, words_w);
+    let title_h = title.size().y;
+    let words_h = title_h + if described { desc.size().y + 1.0 } else { 0.0 };
+    let inner_h = if stacked { words_h + 8.0 + size.y } else { words_h.max(size.y) };
+    let h = (inner_h + 26.0).max(60.0);
+    let (r, _) = ui.allocate_exact_size(vec2(avail, h), Sense::hover());
+    let top = r.top() + (h - inner_h) / 2.0;
+    let words_y = if stacked { top } else { r.center().y - words_h / 2.0 };
+    let p = ui.painter();
+    p.galley(pos2(r.left() + 8.0, words_y), title, kit::TEXT);
+    if described {
+        p.galley(pos2(r.left() + 8.0, words_y + title_h + 1.0), desc, kit::FAINT);
+    }
+    p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, kit::STROKE));
+    if stacked {
+        Rect::from_min_size(pos2(r.left() + 8.0, top + words_h + 8.0), size)
+    } else {
+        Rect::from_center_size(pos2(r.right() - 8.0 - size.x / 2.0, r.center().y), size)
+    }
+}
+
+fn pick(ui: &mut Ui, title: &str, desc: &str, salt: impl kit::Salt, names: &[String], at: usize) -> Option<usize> {
+    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(kit::BODY), 300.0)).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let w = refs.iter().map(|name| kit::select_w(ui, name)).fold(120.0, f32::max).min(338.0);
+    let r = labelled(ui, title, desc, vec2(w, 30.0));
+    kit::select(ui, r, salt, &refs, at.min(refs.len().saturating_sub(1)))
+}
+
 /// Multi-layer scene management: switch scenes with GPU transitions, add/delete
 /// scenes, and reorder/toggle/add Capture, Color, Text, Image, and Browser/Web layers.
 fn scenes_panel(ui: &mut Ui, s: &mut State) {
     use kaleido_engine::{LayerKind, Scene, SceneLayer};
+    use kit::{Fill, btn, btn_w};
     if s.scenes.is_empty() {
         s.scenes.push(Scene::default_main());
         s.active_scene = 0;
@@ -420,20 +508,18 @@ fn scenes_panel(ui: &mut Ui, s: &mut State) {
         s.active_scene = 0;
     }
     let w = ui.available_width();
-
-    // Row 1: Scene switcher pills + Delete button.
-    let (pill_line, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-    let mut x = pill_line.left();
-    let del_w = if s.scenes.len() > 1 { kit::button_w(ui, "", "Delete scene", false) } else { 0.0 };
-    let limit_x = if del_w > 0.0 { pill_line.right() - del_w - kit::GAP } else { pill_line.right() };
+    let (pills, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+    let mut x = pills.left() + 8.0;
+    let del_w = if s.scenes.len() > 1 { btn_w(ui, "", "Delete scene", Fill::Bare) } else { 0.0 };
+    let limit = pills.right() - 8.0 - del_w - 8.0;
     let mut switch_to = None;
-    for (idx, sc) in s.scenes.iter().enumerate() {
-        let bw = kit::button_w(ui, "", &sc.name, false);
-        if x + bw > limit_x && idx > 0 {
+    for (idx, scene) in s.scenes.iter().enumerate() {
+        let fill = if idx == s.active_scene { Fill::White } else { Fill::Raised };
+        let bw = btn_w(ui, "", &scene.name, fill);
+        if x + bw > limit && idx > 0 {
             break;
         }
-        let br = Rect::from_min_size(pos2(x, pill_line.top()), vec2(bw, 30.0));
-        if kit::button(ui, br, ("scene-pick", idx), "", &sc.name, idx == s.active_scene, kit::Kind::Plain).clicked() {
+        if btn(ui, Rect::from_min_size(pos2(x, pills.top() + 5.0), vec2(bw, 30.0)), ("scene-pick", idx), "", &scene.name, fill).clicked() {
             switch_to = Some(idx);
         }
         x += bw + 6.0;
@@ -441,26 +527,18 @@ fn scenes_panel(ui: &mut Ui, s: &mut State) {
     if let Some(idx) = switch_to {
         s.actions.push(Action::SwitchScene(idx));
     }
-    if del_w > 0.0 {
-        let dr = Rect::from_min_size(pos2(pill_line.right() - del_w, pill_line.top()), vec2(del_w, 30.0));
-        if kit::button(ui, dr, "scene-del", "", "Delete scene", false, kit::Kind::Ghost).clicked() {
-            s.scenes.remove(s.active_scene);
-            s.active_scene = s.active_scene.min(s.scenes.len().saturating_sub(1));
-            s.changed = true;
-        }
+    if del_w > 0.0 && btn(ui, Rect::from_min_size(pos2(pills.right() - 8.0 - del_w, pills.top() + 5.0), vec2(del_w, 30.0)), "scene-del", "", "Delete scene", Fill::Bare).clicked() {
+        s.scenes.remove(s.active_scene);
+        s.active_scene = s.active_scene.min(s.scenes.len().saturating_sub(1));
+        s.changed = true;
     }
 
-    // Row 2: Add new scene draft input.
-    let (add_line, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
-    let add_w = kit::button_w(ui, "", "Add scene", false);
-    let field_r = Rect::from_min_max(pos2(add_line.left(), add_line.top() + 2.0), pos2(add_line.right() - add_w - kit::GAP, add_line.bottom() - 2.0));
-    kit::card(ui, field_r, kit::SUNK);
-    let inner = field_r.shrink2(vec2(12.0, 0.0));
-    let mut ed = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-    ed.visuals_mut().selection.bg_fill = kit::RAISED;
-    ed.add(TextEdit::singleline(&mut s.scene_draft).hint_text("New scene name (e.g. BRB, Starting Soon, Just Chatting)").frame(Frame::NONE).desired_width(inner.width()).font(kit::f(13.5)).text_color(kit::TEXT));
-    let add_r = Rect::from_min_max(pos2(field_r.right() + kit::GAP, add_line.top() + 2.0), pos2(add_line.right(), add_line.bottom() - 2.0));
-    if kit::button(ui, add_r, "scene-add", "", "Add scene", false, kit::Kind::Plain).clicked() {
+    let (add_line, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+    let add_w = btn_w(ui, kit::ico::ADD, "Add scene", Fill::Raised);
+    let field = Rect::from_min_max(pos2(add_line.left() + 8.0, add_line.top() + 5.0), pos2(add_line.right() - 8.0 - add_w - 6.0, add_line.bottom() - 5.0));
+    kit::field(ui, field, "", &mut s.scene_draft, "New scene name: BRB, Starting soon, Just chatting", false);
+    let add = Rect::from_min_max(pos2(field.right() + 6.0, field.top()), pos2(add_line.right() - 8.0, field.bottom()));
+    if btn(ui, add, "scene-add", kit::ico::ADD, "Add scene", Fill::Raised).clicked() {
         let name = s.scene_draft.trim().to_owned();
         if !name.is_empty() {
             s.scenes.push(Scene { name, layers: vec![SceneLayer::main_capture()] });
@@ -471,48 +549,49 @@ fn scenes_panel(ui: &mut Ui, s: &mut State) {
         }
     }
 
-    ui.add_space(6.0);
     let scene_idx = s.active_scene;
     let scene_name = s.scenes[scene_idx].name.clone();
-    let (lh, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-    ui.painter().text(lh.left_center(), Align2::LEFT_CENTER, format!("Layers in \"{scene_name}\" (bottom to top) · CLI/API: --cmd scene:{scene_name}"), kit::f(12.5), kit::DIM);
+    let (lh, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+    let about = format!("Layers in {scene_name}, bottom to top. Scripts switch to it with --cmd scene:{scene_name}");
+    ui.painter().text(pos2(lh.left() + 8.0, lh.center().y), Align2::LEFT_CENTER, kit::elide(ui, &about, kit::f(kit::SMALL), w - 16.0), kit::f(kit::SMALL), kit::FAINT);
 
-    // Ordered layers list.
     let mut move_op: Option<(usize, isize)> = None;
     let mut remove_idx: Option<usize> = None;
     let mut toggle_idx: Option<usize> = None;
     let count = s.scenes[scene_idx].layers.len();
     for (li, layer) in s.scenes[scene_idx].layers.iter().enumerate() {
-        let (row_r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+        let (row_r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
         let kind_label = match &layer.kind {
             LayerKind::MainCapture => "Capture".to_owned(),
-            LayerKind::Color(_) => "Color".to_owned(),
-            LayerKind::Image(p) => format!("Image: {}", p.file_name().unwrap_or_default().to_string_lossy()),
-            LayerKind::Text(t) => format!("Text: {t}"),
-            LayerKind::Web { url, refresh_secs } => format!("Web ({refresh_secs}s): {url}"),
+            LayerKind::Color(_) => "Colour".to_owned(),
+            LayerKind::Image(p) => format!("Image, {}", p.file_name().unwrap_or_default().to_string_lossy()),
+            LayerKind::Text(t) => format!("Text, {t}"),
+            LayerKind::Web { url, refresh_secs } => format!("Web page every {refresh_secs} s, {url}"),
         };
-        let label = kit::elide(ui, &format!("{}. {} — {kind_label}", li + 1, layer.name), kit::f(13.0), (w - 220.0).max(80.0));
-        ui.painter().text(row_r.left_center(), Align2::LEFT_CENTER, label, kit::f(13.0), if layer.visible { kit::TEXT } else { kit::DIM });
-
-        let mut rx = row_r.right();
-        let rw = kit::button_w(ui, "", "Remove", false);
-        rx -= rw;
-        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(rw, 28.0)), ("l-rm", scene_idx, li), "", "Remove", false, kit::Kind::Ghost).clicked() {
+        let shown_words = if layer.visible { "Shown" } else { "Hidden" };
+        let mut rx = row_r.right() - 8.0;
+        let mut at = |w: f32| {
+            rx -= w;
+            let r = Rect::from_min_size(pos2(rx, row_r.top() + 4.0), vec2(w, 28.0));
+            rx -= 4.0;
+            r
+        };
+        let remove_w = btn_w(ui, "", "Remove", Fill::Bare);
+        if btn(ui, at(remove_w), ("l-rm", scene_idx, li), "", "Remove", Fill::Bare).clicked() {
             remove_idx = Some(li);
         }
-        rx -= 34.0;
-        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(30.0, 28.0)), ("l-dn", scene_idx, li), "", "↓", false, kit::Kind::Ghost).clicked() && li + 1 < count {
+        if btn(ui, at(30.0), ("l-dn", scene_idx, li), "\u{E74B}", "", Fill::Bare).on_hover_text("Down a layer").clicked() && li + 1 < count {
             move_op = Some((li, 1));
         }
-        rx -= 34.0;
-        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(30.0, 28.0)), ("l-up", scene_idx, li), "", "↑", false, kit::Kind::Ghost).clicked() && li > 0 {
+        if btn(ui, at(30.0), ("l-up", scene_idx, li), "\u{E74A}", "", Fill::Bare).on_hover_text("Up a layer").clicked() && li > 0 {
             move_op = Some((li, -1));
         }
-        let vw = kit::button_w(ui, "", if layer.visible { "Shown" } else { "Hidden" }, false);
-        rx -= vw + 4.0;
-        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(vw, 28.0)), ("l-vis", scene_idx, li), "", if layer.visible { "Shown" } else { "Hidden" }, layer.visible, kit::Kind::Plain).clicked() {
+        let shown_w = btn_w(ui, "", "Hidden", Fill::Raised);
+        if btn(ui, at(shown_w), ("l-vis", scene_idx, li), "", shown_words, if layer.visible { Fill::Raised } else { Fill::Bare }).clicked() {
             toggle_idx = Some(li);
         }
+        let label = kit::elide(ui, &format!("{}. {}, {kind_label}", li + 1, layer.name), kit::f(kit::BODY), (rx - row_r.left() - 16.0).max(60.0));
+        ui.painter().text(pos2(row_r.left() + 8.0, row_r.center().y - 1.0), Align2::LEFT_CENTER, label, kit::f(kit::BODY), if layer.visible { kit::TEXT } else { kit::FAINT });
     }
     if let Some(i) = toggle_idx {
         s.scenes[scene_idx].layers[i].visible = !s.scenes[scene_idx].layers[i].visible;
@@ -528,24 +607,16 @@ fn scenes_panel(ui: &mut Ui, s: &mut State) {
         s.changed = true;
     }
 
-    // Add layer controls: inline value box (for Text / Web URL) + 5 quick add buttons.
-    ui.add_space(4.0);
-    let (draft_line, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-    kit::card(ui, draft_line, kit::SUNK);
-    let d_inner = draft_line.shrink2(vec2(12.0, 0.0));
-    let mut ded = ui.new_child(UiBuilder::new().max_rect(d_inner).layout(Layout::left_to_right(Align::Center)));
-    ded.visuals_mut().selection.bg_fill = kit::RAISED;
-    ded.add(TextEdit::singleline(&mut s.layer_draft).hint_text("Text banner or browser URL / local .html path for new layer").frame(Frame::NONE).desired_width(d_inner.width()).font(kit::f(13.0)).text_color(kit::TEXT));
-
-    let (btn_line, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-    let mut bx = btn_line.left();
-    for (idx, label) in ["+ Capture", "+ Color", "+ Text", "+ Image", "+ Web source"].into_iter().enumerate() {
-        let bw = kit::button_w(ui, "", label, false);
+    let (draft_line, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+    kit::field(ui, draft_line.shrink2(vec2(8.0, 5.0)), "", &mut s.layer_draft, "Words for a text layer, or a web address or .html file for a web layer", false);
+    let (btn_line, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+    let mut bx = btn_line.left() + 8.0;
+    for (idx, label) in ["Capture", "Colour", "Text", "Image", "Web page"].into_iter().enumerate() {
+        let bw = btn_w(ui, kit::ico::ADD, label, Fill::Raised);
         if bx + bw > btn_line.right() {
             break;
         }
-        let br = Rect::from_min_size(pos2(bx, btn_line.top() + 3.0), vec2(bw, 28.0));
-        if kit::button(ui, br, ("l-add", idx), "", label, false, kit::Kind::Plain).clicked() {
+        if btn(ui, Rect::from_min_size(pos2(bx, btn_line.top() + 5.0), vec2(bw, 30.0)), ("l-add", idx), kit::ico::ADD, label, Fill::Raised).clicked() {
             let draft = s.layer_draft.trim().to_owned();
             match idx {
                 0 => {
@@ -575,40 +646,35 @@ fn scenes_panel(ui: &mut Ui, s: &mut State) {
     }
 }
 
-/// Save, load and delete named recording/capture profiles without disturbing library favorites or hotkeys.
 fn profiles_panel(ui: &mut Ui, s: &mut State) {
-    let w = ui.available_width();
-    let active = s.active_profile.as_deref().unwrap_or("None");
-    let (line, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
-    ui.painter().text(line.left_center(), Align2::LEFT_CENTER, format!("Active: {active}"), kit::f(13.5), kit::DIM);
-    let mut names = vec!["Pick a profile".to_owned()];
+    let mut names = vec!["None".to_owned()];
     names.extend(s.profiles.iter().cloned());
     let at = s.active_profile.as_deref().and_then(|cur| s.profiles.iter().position(|p| p == cur)).map_or(0, |i| i + 1);
-    let del_w = kit::button_w(ui, "", "Delete", false);
-    let drop_w = (w * 0.56 - del_w - kit::GAP).max(120.0);
-    let del_r = Rect::from_min_max(pos2(line.right() - del_w, line.top() + 3.0), pos2(line.right(), line.bottom() - 3.0));
-    let drop_r = Rect::from_min_max(pos2(del_r.left() - kit::GAP - drop_w, line.top() + 3.0), pos2(del_r.left() - kit::GAP, line.bottom() - 3.0));
+    let desc = "Loading one sets every setting it holds; favourites, tags and hotkeys stay";
+    let del_w = kit::btn_w(ui, "", "Delete", kit::Fill::Bare);
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    if let Some(i) = kit::dropdown(ui, drop_r, "profile-pick", &refs, at) {
+    let pick_w = refs.iter().map(|name| kit::select_w(ui, name)).fold(140.0, f32::max).min(260.0);
+    let r = labelled(ui, "Profile in use", desc, vec2(pick_w + 6.0 + del_w, 30.0));
+    if let Some(i) = kit::select(ui, Rect::from_min_size(r.min, vec2(pick_w, 30.0)), "profile-pick", &refs, at) {
         if i > 0 {
             s.actions.push(Action::LoadProfile(s.profiles[i - 1].clone()));
         }
     }
-    if kit::button(ui, del_r, "profile-del", "", "Delete", false, kit::Kind::Ghost).clicked() {
+    if kit::btn(ui, Rect::from_min_max(pos2(r.right() - del_w, r.top()), r.max), "profile-del", "", "Delete", kit::Fill::Bare).clicked() {
         if let Some(cur) = s.active_profile.clone() {
             s.actions.push(Action::DeleteProfile(cur));
         }
     }
-    let (save_line, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
-    let save_w = kit::button_w(ui, "", "Save profile", false);
-    let field_r = Rect::from_min_max(pos2(save_line.left(), save_line.top() + 3.0), pos2(save_line.right() - save_w - kit::GAP, save_line.bottom() - 3.0));
-    kit::card(ui, field_r, kit::SUNK);
-    let inner = field_r.shrink2(vec2(12.0, 0.0));
-    let mut ed = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
-    ed.visuals_mut().selection.bg_fill = kit::RAISED;
-    ed.add(TextEdit::singleline(&mut s.profile_draft).hint_text("Profile name (e.g. Competitive 120fps)").frame(Frame::NONE).desired_width(inner.width()).font(kit::f(13.5)).text_color(kit::TEXT));
-    let save_r = Rect::from_min_max(pos2(field_r.right() + kit::GAP, save_line.top() + 3.0), pos2(save_line.right(), save_line.bottom() - 3.0));
-    if kit::button(ui, save_r, "profile-save", "", "Save profile", false, kit::Kind::Plain).clicked() {
+    let line = labelled(ui, "Save these settings as a profile", "Its name, such as Competitive 120 fps", vec2(338.0, 32.0));
+    save_profile_row(ui, line, s, "profile-save");
+}
+
+fn save_profile_row(ui: &mut Ui, r: Rect, s: &mut State, salt: &str) {
+    let save_w = kit::btn_w(ui, "", "Save", kit::Fill::Raised);
+    let field = Rect::from_min_max(r.min, pos2(r.right() - save_w - 6.0, r.bottom()));
+    let typed = kit::field(ui, field, "", &mut s.profile_draft, "Profile name", false);
+    let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    if kit::btn(ui, Rect::from_min_max(pos2(field.right() + 6.0, r.top()), r.max), salt, "", "Save", kit::Fill::Raised).clicked() || entered {
         let name = s.profile_draft.trim().to_owned();
         if !name.is_empty() {
             s.actions.push(Action::SaveProfile(name));
@@ -617,25 +683,13 @@ fn profiles_panel(ui: &mut Ui, s: &mut State) {
     }
 }
 
-/// Device pickers for system audio output, primary microphone and an optional second input.
 fn webcam_picker(ui: &mut Ui, s: &mut State) {
-    let w = ui.available_width();
     let cameras = s.cameras.clone();
     let mut names = vec!["Off".to_owned()];
     names.extend(cameras.iter().map(|c| c.name.clone()));
     let at = s.pip_camera.as_deref().and_then(|wanted| cameras.iter().position(|c| c.link == wanted || c.name == wanted)).map_or(0, |i| i + 1);
-    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.56 - 46.0)).collect();
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let about = if cameras.is_empty() { "No camera or capture card detected. Connect a webcam to place it over your video or record it as a separate source" } else { "Draws this camera over the main video on the GPU (or add it as an extra source in Sources for a separate synced file)" };
-    let title = ui.painter().layout("Camera".to_owned(), kit::f(14.5), kit::TEXT, w * 0.40);
-    let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.40);
-    let h = (title.size().y + desc.size().y + 2.0).max(36.0);
-    let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
-    let title_h = title.size().y;
-    ui.painter().galley(r.left_top(), title, kit::TEXT);
-    ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
-    let pick = Rect::from_min_size(pos2(r.right() - w * 0.56, r.top()), vec2(w * 0.56, 36.0));
-    if let Some(i) = kit::dropdown(ui, pick, "pip-camera", &refs, at) {
+    let about = if cameras.is_empty() { "No camera or capture card found. Connect a webcam to place it over the video or record it as a source of its own" } else { "Drawn over the main video on the GPU. To keep it as a file of its own, add it as a source under Capture" };
+    if let Some(i) = pick(ui, "Camera", about, "pip-camera", &names, at) {
         s.pip_camera = (i > 0).then(|| {
             let cam = &cameras[i - 1];
             if cam.link.is_empty() { cam.name.clone() } else { cam.link.clone() }
@@ -645,130 +699,89 @@ fn webcam_picker(ui: &mut Ui, s: &mut State) {
 }
 
 fn vst3_picker(ui: &mut Ui, s: &mut State) {
-    let w = ui.available_width();
     let plugins = s.vst3_plugins.clone();
     let mut names = vec!["Off".to_owned()];
     names.extend(plugins.iter().map(|p| p.name.clone()));
     let at = s.vst3_plugin.as_ref().and_then(|wanted| plugins.iter().position(|p| &p.path == wanted)).map_or(0, |i| i + 1);
-    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.56 - 46.0)).collect();
-    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let about = if plugins.is_empty() {
-        "No VST3 plugins found in Common Files\\VST3. Install 64-bit .vst3 plugins to run them on your microphone chain"
-    } else {
-        "Optional 64-bit VST3 audio effect run on your microphone after built-in treatment"
-    };
-    let title = ui.painter().layout("VST3 plugin".to_owned(), kit::f(14.5), kit::TEXT, w * 0.40);
-    let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.40);
-    let h = (title.size().y + desc.size().y + 2.0).max(36.0);
-    let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
-    let title_h = title.size().y;
-    ui.painter().galley(r.left_top(), title, kit::TEXT);
-    ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
-    let pick = Rect::from_min_size(pos2(r.right() - w * 0.56, r.top()), vec2(w * 0.56, 36.0));
-    if let Some(i) = kit::dropdown(ui, pick, "vst3-plugin", &refs, at) {
+    let about = if plugins.is_empty() { "None found in Common Files\\VST3. Install a 64-bit .vst3 plugin to run it on the microphone" } else { "A 64-bit VST3 effect run on the microphone after Kaleido's own treatment" };
+    if let Some(i) = pick(ui, "VST3 plugin", about, "vst3-plugin", &names, at) {
         s.vst3_plugin = (i > 0).then(|| plugins[i - 1].path.clone());
         s.changed = true;
     }
 }
 
 fn audio_devices(ui: &mut Ui, s: &mut State) {
-    let pick_row = |ui: &mut Ui, salt: &'static str, title_s: &str, about: &str, default_label: &str, devices: &[kaleido_engine::SoundOutput], chosen: &mut Option<String>, changed: &mut bool| {
-        let w = ui.available_width();
-        let mut names = vec![default_label.to_owned()];
+    let device = |ui: &mut Ui, salt: &'static str, title: &str, about: &str, first: String, devices: &[kaleido_engine::SoundOutput], chosen: &mut Option<String>| {
+        let mut names = vec![first];
         names.extend(devices.iter().map(|d| d.name.clone()));
         let at = chosen.as_ref().and_then(|id| devices.iter().position(|d| &d.id == id)).map_or(0, |i| i + 1);
-        let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.56 - 46.0)).collect();
-        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        let title = ui.painter().layout(title_s.to_owned(), kit::f(14.5), kit::TEXT, w * 0.40);
-        let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.40);
-        let h = (title.size().y + desc.size().y + 2.0).max(36.0);
-        let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
-        let title_h = title.size().y;
-        ui.painter().galley(r.left_top(), title, kit::TEXT);
-        ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
-        let pick = Rect::from_min_size(pos2(r.right() - w * 0.56, r.top()), vec2(w * 0.56, 36.0));
-        if let Some(i) = kit::dropdown(ui, pick, salt, &refs, at) {
+        let picked = pick(ui, title, about, salt, &names, at);
+        if let Some(i) = picked {
             *chosen = (i > 0).then(|| devices[i - 1].id.clone());
-            *changed = true;
         }
+        picked.is_some()
     };
-    let outputs = s.outputs.clone();
-    let inputs = s.inputs.clone();
-    let def_out = outputs.iter().find(|d| d.default).map_or_else(|| "Windows default".to_owned(), |d| format!("Default: {}", d.name));
-    let def_in = inputs.iter().find(|d| d.default).map_or_else(|| "Windows default".to_owned(), |d| format!("Default: {}", d.name));
-    pick_row(ui, "audio-sys-dev", "System audio", "Follows Windows default changes automatically unless pinned", &def_out, &outputs, &mut s.system_device, &mut s.changed);
-    pick_row(ui, "audio-mic-dev", "Microphone", "Primary voice input. Follows Windows default unless pinned", &def_in, &inputs, &mut s.mic_device, &mut s.changed);
-    pick_row(ui, "audio-extra-in", "Second audio input", "Optional extra mic, line-in or capture card audio mixed with the microphone", "None", &inputs, &mut s.extra_input, &mut s.changed);
+    let (outputs, inputs) = (s.outputs.clone(), s.inputs.clone());
+    let default_of = |list: &[kaleido_engine::SoundOutput]| list.iter().find(|d| d.default).map_or_else(|| "Windows default".to_owned(), |d| format!("Default: {}", d.name));
+    let mut changed = device(ui, "audio-sys-dev", "System audio", "Follows Windows' default as it changes, unless one is picked", default_of(&outputs), &outputs, &mut s.system_device);
+    changed |= device(ui, "audio-mic-dev", "Microphone", "The voice. Follows Windows' default unless one is picked", default_of(&inputs), &inputs, &mut s.mic_device);
+    changed |= device(ui, "audio-extra-in", "Second input", "Another microphone, line-in or a capture card's sound, mixed with the microphone", "None".to_owned(), &inputs, &mut s.extra_input);
+    s.changed |= changed;
 }
 
-/// Per-application recording volume sliders for currently heard programs.
 fn app_volumes(ui: &mut Ui, s: &mut State) {
     let apps: Vec<String> = s.snap.audio_apps.iter().filter(|(_, heard)| *heard != Heard::LeftOut).map(|(name, _)| name.clone()).collect();
     if apps.is_empty() {
         return;
     }
-    Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Per-program recording volume", kit::f(13.5), kit::DIM);
-        ui.add_space(4.0);
-        for app in apps {
-            let key = app.to_lowercase();
-            let current = s.app_gains.get(&key).copied().unwrap_or(1.0);
-            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-            let name = kit::elide(ui, &app, kit::f(13.0), (line.width() * 0.4).max(80.0));
-            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, name, kit::f(13.0), kit::TEXT);
-            let bar = Rect::from_min_max(pos2(line.right() - 190.0, line.center().y - 8.0), pos2(line.right() - 52.0, line.center().y + 8.0));
-            let resp = ui.interact(bar.expand(3.0), ui.scope_id().with(("app-vol", &key)), Sense::click_and_drag());
-            let mut next = current;
-            if resp.double_clicked() {
-                next = 1.0;
-            } else if resp.dragged() || resp.clicked() {
-                if let Some(pos) = resp.interact_pointer_pos() {
-                    next = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 1.0) * 2.0;
-                }
+    heading(ui, "How loud each program is recorded");
+    for app in apps {
+        let key = app.to_lowercase();
+        let current = s.app_gains.get(&key).copied().unwrap_or(1.0);
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+        let name = kit::elide(ui, &app, kit::f(kit::BODY), (line.width() * 0.4).max(80.0));
+        ui.painter().text(pos2(line.left() + 8.0, line.center().y - 1.0), Align2::LEFT_CENTER, name, kit::f(kit::BODY), kit::TEXT);
+        let bar = Rect::from_min_max(pos2(line.right() - 8.0 - 60.0 - 220.0, line.center().y - 2.0), pos2(line.right() - 8.0 - 60.0, line.center().y + 2.0));
+        let resp = ui.interact(bar.expand2(vec2(8.0, 8.0)), ui.scope_id().with(("app-vol", &key)), Sense::click_and_drag());
+        let mut next = current;
+        if resp.double_clicked() {
+            next = 1.0;
+        } else if resp.dragged() || resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                next = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 1.0) * 2.0;
             }
-            if (next - current).abs() > 1e-3 {
-                if (next - 1.0).abs() < 0.03 {
-                    s.app_gains.remove(&key);
-                } else {
-                    s.app_gains.insert(key.clone(), next);
-                }
-                s.changed = true;
-            }
-            let p = ui.painter();
-            p.rect_filled(bar, 4.0, kit::SUNK);
-            let fill = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * (next / 2.0).clamp(0.0, 1.0), bar.bottom()));
-            p.rect_filled(fill, 4.0, if resp.hovered() || resp.dragged() { kit::LIT } else { kit::DIM });
-            let mid = bar.left() + bar.width() * 0.5;
-            p.vline(mid, bar.y_range(), Stroke::new(1.0, kit::BORDER_HOT));
-            p.text(line.right_center(), Align2::RIGHT_CENTER, format!("{:.0} %", next * 100.0), kit::mono(12.0), if (next - 1.0).abs() > 0.03 { kit::TEXT } else { kit::DIM });
         }
-    });
+        if (next - current).abs() > 1e-3 {
+            if (next - 1.0).abs() < 0.03 {
+                s.app_gains.remove(&key);
+            } else {
+                s.app_gains.insert(key.clone(), next);
+            }
+            s.changed = true;
+        }
+        let p = ui.painter();
+        let x = bar.left() + bar.width() * (next / 2.0).clamp(0.0, 1.0);
+        p.rect_filled(bar, 2.0, kit::NESTED);
+        p.rect_filled(Rect::from_min_max(bar.min, pos2(x, bar.bottom())), 2.0, kit::TEXT);
+        p.vline(bar.center().x, (bar.top() - 4.0)..=(bar.bottom() + 4.0), Stroke::new(1.0, kit::STROKE_HI));
+        p.circle_filled(pos2(x, bar.center().y), if resp.hovered() || resp.dragged() { 8.0 } else { 7.0 }, kit::TEXT);
+        kit::num(p, pos2(line.right() - 8.0, line.center().y), Align2::RIGHT_CENTER, &format!("{:.0} %", next * 100.0), kit::BODY, if (next - 1.0).abs() > 0.03 { kit::TEXT } else { kit::FAINT });
+        p.hline(line.x_range(), line.bottom() - 0.5, Stroke::new(1.0, kit::STROKE));
+    }
 }
 
 /// Where the sound for Discord is played: an output the user does not listen to.
 fn sound_output(ui: &mut Ui, s: &mut State) {
-    let w = ui.available_width();
     let quiet = kaleido_engine::quiet_output(&s.outputs).map(|output| output.id.clone());
     let mut names = vec![match quiet.as_ref().and_then(|id| s.outputs.iter().find(|output| &output.id == id)) {
         Some(output) => format!("Automatic: {}", output.name),
         None => "Automatic: none found".to_owned(),
     }];
-    let listed: Vec<&kaleido_engine::SoundOutput> = s.outputs.iter().filter(|output| !output.default).collect();
+    let listed: Vec<kaleido_engine::SoundOutput> = s.outputs.iter().filter(|output| !output.default).cloned().collect();
     names.extend(listed.iter().map(|output| output.name.clone()));
     let at = s.stage_output.as_ref().and_then(|id| listed.iter().position(|output| &output.id == id)).map_or(0, |at| at + 1);
-    let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.6 - 46.0)).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let about = if quiet.is_none() && s.stage_output.is_none() { "No output here is plainly not for listening. Install VB-Audio Virtual Cable (free), or pick an output you have turned down" } else { "Not the one you listen to: you would hear the sound twice. Your default output is not offered" };
-    let title = ui.painter().layout("Played on".to_owned(), kit::f(14.5), kit::TEXT, w * 0.38);
-    let desc = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w * 0.38);
-    let h = (title.size().y + desc.size().y + 2.0).max(36.0);
-    let (r, _) = ui.allocate_exact_size(vec2(w, h + 14.0), Sense::hover());
-    let title_h = title.size().y;
-    ui.painter().galley(r.left_top(), title, kit::TEXT);
-    ui.painter().galley(r.left_top() + vec2(0.0, title_h + 2.0), desc, kit::DIM);
-    let pick = Rect::from_min_size(pos2(r.right() - w * 0.6, r.top()), vec2(w * 0.6, 36.0));
-    if let Some(i) = kit::dropdown(ui, pick, "sound-output", &names, at) {
+    let about = if quiet.is_none() && s.stage_output.is_none() { "No output here is plainly not for listening. Install VB-Audio Virtual Cable (free), or pick an output you have turned down" } else { "Not the one you listen to, or you would hear it twice. Your default output is not offered" };
+    if let Some(i) = pick(ui, "Played on", about, "sound-output", &names, at) {
         s.stage_output = (i > 0).then(|| listed[i - 1].id.clone());
         s.changed = true;
     }
@@ -782,117 +795,175 @@ fn heard(ui: &mut Ui, s: &State, leaving: bool) {
         if names.is_empty() { none.to_owned() } else { names.join(", ") }
     };
     let mut rows: Vec<(String, String)> = match s.get("audio.tracks") {
-        1 => vec![("2 · Games and others".into(), on(Heard::Track(1), "-")), ("4 · Voice chat".into(), on(Heard::Track(3), "-")), ("5 · Music".into(), on(Heard::Track(4), "-"))],
-        // A program track's number in the file, counted from 1 as editors do, and who holds it.
-        2 => (2..2 + PROGRAM_TRACKS).map(|track| (format!("Track {}", track + 1), on(Heard::Track(track), "Free"))).chain([("Mix only".to_owned(), on(Heard::Mix, "-"))]).collect(),
+        1 => vec![("2, games and others".into(), on(Heard::Track(1), "None")), ("4, voice chat".into(), on(Heard::Track(3), "None")), ("5, music".into(), on(Heard::Track(4), "None"))],
+        2 => (2..2 + PROGRAM_TRACKS).map(|track| (format!("Track {}", track + 1), on(Heard::Track(track), "Free"))).chain([("Mix only".to_owned(), on(Heard::Mix, "None"))]).collect(),
         _ => Vec::new(),
     };
     if leaving {
-        rows.push(("Left out".into(), on(Heard::LeftOut, "-")));
+        rows.push(("Left out".into(), on(Heard::LeftOut, "None")));
     }
-    Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
-        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
-        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Where the sound goes", kit::f(13.5), kit::DIM);
-        ui.add_space(4.0);
-        for (track, programs) in rows {
-            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, track, kit::f(13.0), kit::DIM);
-            let programs = kit::elide(ui, &programs, kit::f(13.0), line.width() - 150.0);
-            ui.painter().text(line.right_center(), Align2::RIGHT_CENTER, programs, kit::f(13.0), kit::TEXT);
-        }
-    });
+    heading(ui, "Where the sound goes now");
+    for (track, programs) in rows {
+        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+        ui.painter().text(pos2(line.left() + 8.0, line.center().y - 1.0), Align2::LEFT_CENTER, track, kit::f(kit::BODY), kit::FAINT);
+        let programs = kit::elide(ui, &programs, kit::f(kit::BODY), line.width() - 180.0);
+        ui.painter().text(pos2(line.right() - 8.0, line.center().y - 1.0), Align2::RIGHT_CENTER, programs, kit::f(kit::BODY), kit::TEXT);
+    }
 }
 
 /// The sources recorded beside the main one: for each slot, what it records,
 /// at what size and rate, and how it is doing.
 fn extra_record(ui: &mut Ui, s: &mut State) {
-    // The same words as the main source's own choices.
-    let options = |key: &str| match items().find(|item| item.key == key).map(|item| &item.ctl) {
+    let options = |key: &str| match item_at(key).map(|item| &item.ctl) {
         Some(Ctl::Drop(options)) => *options,
         _ => &[],
     };
     let (sizes, rates) = (options("video.size"), options("video.rate"));
-    Frame::new().fill(kit::INSET).stroke(Stroke::new(1.0, kit::LINE)).corner_radius(kit::R).inner_margin(12.0).show(ui, |ui| {
-        let w = ui.available_width();
-        let (head, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-        ui.painter().text(head.left_center(), Align2::LEFT_CENTER, "Also record", kit::f(13.5), kit::DIM);
-        let about = "Up to four more displays, cameras or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
-        let about = ui.painter().layout(about.to_owned(), kit::f(12.5), kit::DIM, w);
-        let (text, _) = ui.allocate_exact_size(about.size() + vec2(0.0, 8.0), Sense::hover());
-        ui.painter().galley(text.min, about, kit::DIM);
-        for slot in 0..EXTRAS {
-            let choices = s.extra_choices(slot);
-            let mut names: Vec<String> = vec!["Nothing".to_owned()];
-            names.extend(choices.iter().map(|source| match source.target {
-                kaleido_engine::Target::Window(_) => format!("Window · {}", source.name),
-                kaleido_engine::Target::Camera(_) => format!("Camera · {}", source.name),
-                _ => source.name.clone(),
-            }));
-            // A window that has closed is still the choice, as for the main source.
-            let picked = s.extras[slot].map(|also| also.target);
-            let at = match picked {
-                None => 0,
-                Some(target) => match choices.iter().position(|source| source.target == target) {
-                    Some(at) => at + 1,
-                    None => {
-                        // Or one that has since become the main source, which waits in its slot.
-                        let display = s.sources.iter().find(|source| source.target == target && !matches!(target, kaleido_engine::Target::Window(_)));
-                        names.push(match (display, s.extra_state(slot)) {
-                            (Some(display), _) => format!("{} · the main source now", display.name),
-                            (None, Some(state)) if !state.name.is_empty() => format!("Window · {}", state.name),
-                            _ => "Window · not there".to_owned(),
-                        });
-                        names.len() - 1
-                    }
-                },
-            };
-            let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(13.5), w * 0.62 - 46.0)).collect();
-            let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            let (line, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-            ui.painter().text(line.left_center(), Align2::LEFT_CENTER, format!("Source {}", slot + 2), kit::f(14.5), kit::TEXT);
-            let pick = Rect::from_min_max(pos2(line.right() - w * 0.62, line.top() + 4.0), pos2(line.right(), line.bottom() - 4.0));
-            if let Some(choice) = kit::dropdown(ui, pick, ("also", slot), &names, at) {
-                match choice {
-                    0 => s.set_extra(slot, None),
-                    choice if choice <= choices.len() => s.set_extra(slot, Some(choices[choice - 1].target)),
-                    _ => {}
+    heading(ui, "Also record");
+    let w = ui.available_width();
+    let about = "Up to four more displays, cameras or windows, each to a file of its own beside the main one's, with the same sound. Each keeps its own instant replay: a clip saves the same moments of all of them. Each needs an encoder of its own, which a graphics card may not have to spare";
+    let about = ui.painter().layout(about.to_owned(), kit::f(kit::SMALL), kit::FAINT, w - 16.0);
+    let (text, _) = ui.allocate_exact_size(about.size() + vec2(0.0, 8.0), Sense::hover());
+    ui.painter().galley(text.min + vec2(8.0, 0.0), about, kit::FAINT);
+    for slot in 0..EXTRAS {
+        let choices = s.extra_choices(slot);
+        let mut names: Vec<String> = vec!["Nothing".to_owned()];
+        names.extend(choices.iter().map(|source| match source.target {
+            kaleido_engine::Target::Window(_) => format!("Window, {}", source.name),
+            kaleido_engine::Target::Camera(_) => format!("Camera, {}", source.name),
+            _ => source.name.clone(),
+        }));
+        let picked = s.extras[slot].map(|also| also.target);
+        let at = match picked {
+            None => 0,
+            Some(target) => match choices.iter().position(|source| source.target == target) {
+                Some(at) => at + 1,
+                None => {
+                    let display = s.sources.iter().find(|source| source.target == target && !matches!(target, kaleido_engine::Target::Window(_)));
+                    names.push(match (display, s.extra_state(slot)) {
+                        (Some(display), _) => format!("{}, the main source now", display.name),
+                        (None, Some(state)) if !state.name.is_empty() => format!("Window, {}", state.name),
+                        _ => "A window that is not there".to_owned(),
+                    });
+                    names.len() - 1
                 }
+            },
+        };
+        let (words, colour) = match s.extra_state(slot) {
+            Some(state) if state.problem.is_some() => (state.problem.clone().unwrap_or_default(), kit::RED),
+            Some(state) if !state.encoder.is_empty() => (format!("{:.0} fps on {}{}", state.encoded_fps, crate::studio::encoder(&state.encoder), state.replay.map_or(String::new(), |(kept, _)| format!(", replay {}", kit::mmss(kept.as_secs() as u32)))), kit::FAINT),
+            Some(state) if !state.name.is_empty() => ("Captured; encoded while replay or a recording runs".to_owned(), kit::FAINT),
+            Some(_) => ("Starting".to_owned(), kit::FAINT),
+            None if picked.is_some() => ("Not recorded again: the main source captures it".to_owned(), kit::FAINT),
+            None => (String::new(), kit::FAINT),
+        };
+        let title = format!("Source {}", slot + 2);
+        let names: Vec<String> = names.iter().map(|name| kit::elide(ui, name, kit::f(kit::BODY), 300.0)).collect();
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        let pick_w = refs.iter().map(|name| kit::select_w(ui, name)).fold(160.0, f32::max).min(338.0);
+        let also = s.extras[slot];
+        let size_w = 110.0;
+        let total = if also.is_some() { pick_w + 2.0 * (size_w + 6.0) } else { pick_w };
+        let r = labelled(ui, &title, if colour == kit::RED { "" } else { &words }, vec2(total.min(w * 0.55), 30.0));
+        let pick_r = Rect::from_min_size(pos2(r.right() - total.min(w * 0.55), r.top()), vec2(pick_w.min(r.width()), 30.0));
+        if let Some(choice) = kit::select(ui, pick_r, ("also", slot), &refs, at) {
+            match choice {
+                0 => s.set_extra(slot, None),
+                choice if choice <= choices.len() => s.set_extra(slot, Some(choices[choice - 1].target)),
+                _ => {}
             }
-            let Some(also) = s.extras[slot] else { continue };
-            // Its size and rate, from what it can do.
-            let (offered_sizes, offered_rates) = s.extra_offered(slot);
-            let (line, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-            let half = (w * 0.62 - kit::GAP) / 2.0;
-            let rate_at = Rect::from_min_max(pos2(line.right() - half, line.top() + 4.0), pos2(line.right(), line.bottom() - 4.0));
-            let size_at = rate_at.translate(vec2(-half - kit::GAP, 0.0));
-            let shown = |offered: &[usize], labels: &[&'static str]| offered.iter().map(|&i| labels[i]).collect::<Vec<&str>>();
-            let nearest = |offered: &[usize], value: usize| offered.iter().position(|&i| i == value).or_else(|| offered.iter().rposition(|&i| i < value)).unwrap_or(0);
-            if let Some(i) = kit::dropdown(ui, size_at, ("also-size", slot), &shown(&offered_sizes, sizes), nearest(&offered_sizes, also.size)) {
-                s.extras[slot] = Some(Extra { size: offered_sizes[i], ..also });
-                s.changed = true;
-            }
-            if let Some(i) = kit::dropdown(ui, rate_at, ("also-rate", slot), &shown(&offered_rates, rates), nearest(&offered_rates, also.rate)) {
-                s.extras[slot] = Some(Extra { rate: offered_rates[i], ..also });
-                s.changed = true;
-            }
-            // How it is doing, quietly: its rate and encoder, or why it is not recorded.
-            let (words, colour) = match s.extra_state(slot) {
-                Some(state) if state.problem.is_some() => (state.problem.clone().unwrap_or_default(), kit::ACCENT),
-                Some(state) if !state.encoder.is_empty() => (format!("{:.0} fps · {}{}", state.encoded_fps, crate::studio::encoder(&state.encoder), state.replay.map_or(String::new(), |(kept, _)| format!(" · replay {}", kit::mmss(kept.as_secs() as u32)))), kit::DIM),
-                Some(state) if !state.name.is_empty() => ("Captured; encoded while replay or a recording runs".to_owned(), kit::DIM),
-                Some(_) => ("Starting".to_owned(), kit::FAINT),
-                None => ("Not recorded again: the main source captures it".to_owned(), kit::FAINT),
-            };
-            let words = ui.painter().layout(words, kit::f(12.5), colour, w);
-            let (line, _) = ui.allocate_exact_size(words.size() + vec2(0.0, 6.0), Sense::hover());
-            ui.painter().galley(line.min, words, colour);
         }
-    });
+        if colour == kit::RED {
+            let note = ui.painter().layout(words, kit::f(kit::SMALL), kit::RED, w - 16.0);
+            let (line, _) = ui.allocate_exact_size(note.size() + vec2(0.0, 10.0), Sense::hover());
+            ui.painter().galley(line.min + vec2(8.0, 0.0), note, kit::RED);
+        }
+        let Some(also) = also else { continue };
+        let (offered_sizes, offered_rates) = s.extra_offered(slot);
+        let shown = |offered: &[usize], labels: &[&'static str]| offered.iter().map(|&i| labels[i]).collect::<Vec<&str>>();
+        let nearest = |offered: &[usize], value: usize| offered.iter().position(|&i| i == value).or_else(|| offered.iter().rposition(|&i| i < value)).unwrap_or(0);
+        let rate_at = Rect::from_min_size(pos2(r.right() - size_w, r.top()), vec2(size_w, 30.0));
+        let size_at = rate_at.translate(vec2(-size_w - 6.0, 0.0));
+        if let Some(i) = kit::select(ui, size_at, ("also-size", slot), &shown(&offered_sizes, sizes), nearest(&offered_sizes, also.size)) {
+            s.extras[slot] = Some(Extra { size: offered_sizes[i], ..also });
+            s.changed = true;
+        }
+        if let Some(i) = kit::select(ui, rate_at, ("also-rate", slot), &shown(&offered_rates, rates), nearest(&offered_rates, also.rate)) {
+            s.extras[slot] = Some(Extra { rate: offered_rates[i], ..also });
+            s.changed = true;
+        }
+    }
+}
+
+fn key_words(s: &State, it: &Item) -> String {
+    if s.binding == Some(it.key) {
+        if matches!(it.ctl, Ctl::Letter(_)) { "Press the new key" } else { "Press the new keys" }.to_owned()
+    } else {
+        s.keys.get(it.key).cloned().unwrap_or_default()
+    }
+}
+
+fn key_w(ui: &Ui, s: &State, it: &Item) -> f32 {
+    if s.binding == Some(it.key) { kit::text_w(ui, &key_words(s, it), kit::sb(kit::SMALL)) + 18.0 } else { kit::keycaps_w(ui, &key_words(s, it)).max(18.0) + 8.0 }
+}
+
+fn key_button(ui: &Ui, r: Rect, salt: impl kit::Salt, it: &Item, s: &mut State) {
+    let waiting = s.binding == Some(it.key);
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    let p = ui.painter();
+    if waiting {
+        p.rect_filled(r, kit::R_CHIP, kit::LIT);
+        p.text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, key_words(s, it), kit::sb(kit::SMALL), kit::INK);
+    } else {
+        if resp.hovered() {
+            p.rect_filled(r, kit::R_CHIP, kit::RAISED);
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let caps_w = kit::keycaps_w(ui, &key_words(s, it));
+        kit::keycaps(p, pos2(r.right() - 4.0 - caps_w, r.center().y), &key_words(s, it), false);
+    }
+    let hint = if matches!(it.ctl, Ctl::Letter(_)) { "Click, then press the new key. Esc keeps the old one" } else { "Click, then press the new keys. Esc keeps the old ones" };
+    if resp.on_hover_text(hint).clicked() {
+        s.binding = (!waiting).then_some(it.key);
+    }
+    bind(ui, it, s);
+}
+
+fn bind(ui: &Ui, it: &Item, s: &mut State) {
+    if s.binding != Some(it.key) {
+        return;
+    }
+    let pressed = ui.input(|input| input.events.iter().find_map(|event| if let Event::Key { key, pressed: true, modifiers, .. } = event { Some((*key, *modifiers)) } else { None }));
+    let Some((key, modifiers)) = pressed else { return };
+    if key == Key::Escape {
+        s.binding = None;
+        return;
+    }
+    if matches!(it.ctl, Ctl::Letter(_)) {
+        let other = if it.key == "key.switch.left" { "key.switch.right" } else { "key.switch.left" };
+        if crate::hotkey::single(key.name()).is_none() {
+            s.say("That needs a letter, a digit or a function key", true);
+        } else if s.keys.get(other).is_some_and(|taken| taken == key.name()) {
+            s.say(format!("{} already moves the other way", key.name()), true);
+        } else {
+            s.keys.insert(it.key, key.name().to_owned());
+            s.binding = None;
+            s.changed = true;
+        }
+        return;
+    }
+    match crate::hotkey::text(modifiers, key) {
+        Some(text) if s.keys.iter().any(|(other, taken)| *other != it.key && *taken == text) => s.say(format!("{text} already does something else"), true),
+        Some(text) => {
+            s.keys.insert(it.key, text);
+            s.binding = None;
+            s.changed = true;
+        }
+        None => s.say("That key needs Ctrl, Alt or Shift held with it", true),
+    }
 }
 
 fn row(ui: &mut Ui, it: &Item, s: &mut State) {
-    // Only the choices this PC can do are shown. `offered` leads from what is
-    // shown back to the setting's own numbering.
     let options: &[&str] = match it.ctl {
         Ctl::Seg(options) | Ctl::Drop(options) | Ctl::Steps(options) => options,
         _ => &[],
@@ -902,99 +973,31 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
     let v = s.chosen(it.key);
     let at = offered.iter().position(|&i| i == v).unwrap_or(0);
     let avail = ui.available_width();
-    let waiting = s.binding == Some(it.key);
-    let keys = if waiting { if matches!(it.ctl, Ctl::Letter(_)) { "Press the new key" } else { "Press the new keys" }.to_owned() } else { s.keys.get(it.key).cloned().unwrap_or_default() };
-    let (cw, ch) = match it.ctl {
-        Ctl::Toggle => (42.0, 24.0),
-        Ctl::Seg(_) => (kit::seg_w(ui, &shown), 34.0),
-        Ctl::Drop(_) => ((avail * 0.46).min(190.0), 36.0),
-        Ctl::Steps(_) => ((avail * 0.5).min(300.0), 30.0),
-        Ctl::Key(_) | Ctl::Letter(_) => (kit::chip_w(ui, &keys), 26.0),
-        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) | Ctl::Folder | Ctl::File(_) => (avail, 36.0),
+    let size = match it.ctl {
+        Ctl::Toggle => vec2(32.0, 18.0),
+        Ctl::Seg(_) => vec2(kit::segments_w(ui, &shown), 32.0),
+        Ctl::Drop(_) => vec2(shown.iter().map(|o| kit::select_w(ui, o)).fold(96.0, f32::max).min(280.0), 30.0),
+        Ctl::Steps(_) => vec2(300.0, 30.0),
+        Ctl::Key(_) | Ctl::Letter(_) => vec2(key_w(ui, s, it), 26.0),
+        Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) => vec2(300.0_f32.min(avail * 0.5), 32.0),
+        Ctl::Folder | Ctl::File(_) => vec2(360.0_f32.min(avail * 0.55), 32.0),
     };
-    // A control too wide to share the line goes under its title, as in the reference.
-    let stacked = cw > avail * 0.5;
-    let text_w = if stacked { avail } else { avail - cw - 18.0 };
-    let title = ui.painter().layout(it.title.to_owned(), kit::f(14.5), kit::TEXT, text_w);
-    let desc = ui.painter().layout(it.desc.to_owned(), kit::f(12.5), kit::DIM, text_w);
-    let text_h = title.size().y + if it.desc.is_empty() { 0.0 } else { desc.size().y + 2.0 };
-    let h = if stacked { text_h + 8.0 + ch } else { text_h.max(ch) };
-    let (r, _) = ui.allocate_exact_size(vec2(avail, h + 14.0), Sense::hover());
-
-    let text_y = if stacked { r.top() } else { r.top() + (h - text_h) / 2.0 };
-    let title_h = title.size().y;
-    ui.painter().galley(pos2(r.left(), text_y), title, kit::TEXT);
-    if !it.desc.is_empty() {
-        ui.painter().galley(pos2(r.left(), text_y + title_h + 2.0), desc, kit::DIM);
-    }
-    let c = if stacked {
-        Rect::from_min_size(pos2(r.left(), r.top() + text_h + 8.0), vec2(cw, ch))
-    } else {
-        Rect::from_center_size(pos2(r.right() - cw / 2.0, r.top() + h / 2.0), vec2(cw, ch))
-    };
+    let c = labelled(ui, it.title, it.desc, size);
     let picked = match it.ctl {
         Ctl::Toggle => kit::toggle(ui, c, it.key, v == 1).then_some(1 - v),
-        Ctl::Seg(_) => kit::segmented(ui, c, it.key, &shown, at).map(|i| offered[i]),
-        Ctl::Drop(_) => kit::dropdown(ui, c, it.key, &shown, at).map(|i| offered[i]),
+        Ctl::Seg(_) => kit::segments(ui, c, it.key, &shown, at).map(|i| offered[i]),
+        Ctl::Drop(_) => kit::select(ui, c, it.key, &shown, at).map(|i| offered[i]),
         Ctl::Steps(_) => kit::steps(ui, c, it.key, &shown, at).map(|i| offered[i]),
-        Ctl::Key(_) => {
-            let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LIFTED } else { kit::RAISED });
-            if resp.on_hover_text("Click, then press the new keys. Esc keeps the old ones").clicked() {
-                s.binding = (!waiting).then_some(it.key);
-            }
-            // The next key pressed, with whatever is held, becomes the hotkey.
-            let pressed = ui.input(|input| input.events.iter().find_map(|event| if let Event::Key { key, pressed: true, modifiers, .. } = event { Some((*key, *modifiers)) } else { None }));
-            match pressed.filter(|_| waiting) {
-                Some((Key::Escape, _)) => s.binding = None,
-                Some((key, modifiers)) => match crate::hotkey::text(modifiers, key) {
-                    Some(text) if s.keys.iter().any(|(other, taken)| *other != it.key && *taken == text) => s.say(format!("{text} already does something else"), true),
-                    Some(text) => {
-                        s.keys.insert(it.key, text);
-                        s.binding = None;
-                        s.changed = true;
-                    }
-                    None => s.say("That key needs Ctrl, Alt or Shift held with it", true),
-                },
-                None => {}
-            }
-            None
-        }
-        Ctl::Letter(_) => {
-            let resp = ui.interact(c, ui.scope_id().with(it.key), Sense::click());
-            kit::chip(ui, c, &keys, if waiting { kit::INK } else { kit::TEXT }, if waiting { kit::LIT } else if resp.hovered() { kit::LIFTED } else { kit::RAISED });
-            if resp.on_hover_text("Click, then press the new key. Esc keeps the old one").clicked() {
-                s.binding = (!waiting).then_some(it.key);
-            }
-            // The next key pressed on its own; whatever is held with it does not count.
-            let pressed = ui.input(|input| input.events.iter().find_map(|event| if let Event::Key { key, pressed: true, .. } = event { Some(*key) } else { None }));
-            let other = if it.key == "key.switch.left" { "key.switch.right" } else { "key.switch.left" };
-            match pressed.filter(|_| waiting) {
-                Some(Key::Escape) => s.binding = None,
-                Some(key) if crate::hotkey::single(key.name()).is_none() => s.say("That needs a letter, a digit or a function key", true),
-                Some(key) if s.keys.get(other).is_some_and(|taken| taken == key.name()) => s.say(format!("{} already moves the other way", key.name()), true),
-                Some(key) => {
-                    s.keys.insert(it.key, key.name().to_owned());
-                    s.binding = None;
-                    s.changed = true;
-                }
-                None => {}
-            }
+        Ctl::Key(_) | Ctl::Letter(_) => {
+            key_button(ui, c, it.key, it, s);
             None
         }
         Ctl::Words(_) | Ctl::Text(_) | Ctl::Secret(_) => {
-            // What an empty field says; it also names the field for screen readers.
             let hint = match it.ctl {
                 Ctl::Text(hint) | Ctl::Secret(hint) => hint.to_owned(),
                 _ => format!("{}: names with commas between", it.title),
             };
-            kit::card(ui, c, kit::SUNK);
-            let field = c.shrink2(vec2(12.0, 0.0));
-            let mut line = ui.new_child(UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
-            line.visuals_mut().selection.bg_fill = kit::RAISED;
-            let typed = line.add(TextEdit::singleline(s.words.entry(it.key).or_default()).password(matches!(it.ctl, Ctl::Secret(_))).hint_text(hint).frame(Frame::NONE).desired_width(field.width()).font(kit::f(13.5)).text_color(kit::TEXT));
-            // Taken over when the user leaves the field, not at every letter: a
-            // change of tracks starts capture again.
+            let typed = kit::field(ui, c, "", s.words.entry(it.key).or_default(), &hint, matches!(it.ctl, Ctl::Secret(_)));
             if typed.lost_focus() {
                 s.changed = true;
             }
@@ -1002,31 +1005,34 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         }
         Ctl::File(media) => {
             let (empty, now) = match media {
-                Media::Picture => ("Pick a picture or GIF", "Show now"),
-                Media::Sound => ("Pick a sound", "Play now"),
+                Media::Picture => ("No picture picked", "Show now"),
+                Media::Sound => ("No sound picked", "Play now"),
             };
-            let try_w = kit::button_w(ui, "", now, false);
+            let (pick_w, now_w) = (kit::btn_w(ui, "", "Pick", kit::Fill::Raised), kit::btn_w(ui, "", now, kit::Fill::Raised));
             let file = s.words.get(it.key).map(|path| path.trim().to_owned()).unwrap_or_default();
-            let name = if file.is_empty() { empty.to_owned() } else { kit::elide_front(ui, &file, kit::f(13.5), c.width() - try_w - 40.0) };
-            let pick = Rect::from_min_max(c.min, pos2(c.right() - try_w - kit::GAP, c.bottom()));
-            if kit::well_button(ui, pick, it.key, &name).clicked() {
+            let room = c.width() - pick_w - now_w - 24.0;
+            let name = if file.is_empty() { empty.to_owned() } else { kit::elide_front(ui, &file, kit::f(kit::BODY), room) };
+            let now_r = Rect::from_min_max(pos2(c.right() - now_w, c.top()), c.max);
+            let pick_r = Rect::from_min_max(pos2(now_r.left() - 6.0 - pick_w, c.top()), pos2(now_r.left() - 6.0, c.bottom()));
+            ui.painter().text(pos2(pick_r.left() - 12.0, c.center().y - 1.0), Align2::RIGHT_CENTER, name, kit::f(kit::BODY), if file.is_empty() { kit::FAINT } else { kit::MUTED });
+            if kit::btn(ui, pick_r, (it.key, "pick"), "", "Pick", kit::Fill::Raised).clicked() {
                 s.actions.push(Action::PickFile(it.key, media));
             }
-            let show = Rect::from_min_max(pos2(pick.right() + kit::GAP, c.top()), c.max);
-            if kit::button(ui, show, (it.key, "show"), "", now, false, kit::Kind::Plain).clicked() {
+            if kit::btn(ui, now_r, (it.key, "show"), "", now, kit::Fill::Raised).clicked() {
                 s.actions.push(if media == Media::Sound { Action::TrySound(it.key) } else { Action::TryAlert(it.key) });
             }
             None
         }
         Ctl::Folder => {
-            let open_w = kit::button_w(ui, "", "Open", false);
-            let path = kit::elide_front(ui, &s.folder.display().to_string(), kit::f(13.5), c.width() - open_w - 40.0);
-            let pick = Rect::from_min_max(c.min, pos2(c.right() - open_w - kit::GAP, c.bottom()));
-            if kit::well_button(ui, pick, "pick-folder", &path).clicked() {
+            let (change_w, open_w) = (kit::btn_w(ui, "", "Change", kit::Fill::Raised), kit::btn_w(ui, "", "Open", kit::Fill::Raised));
+            let open_r = Rect::from_min_max(pos2(c.right() - open_w, c.top()), c.max);
+            let change_r = Rect::from_min_max(pos2(open_r.left() - 6.0 - change_w, c.top()), pos2(open_r.left() - 6.0, c.bottom()));
+            let path = kit::elide_front(ui, &s.folder.display().to_string(), kit::f(kit::BODY), c.width() - change_w - open_w - 24.0);
+            ui.painter().text(pos2(change_r.left() - 12.0, c.center().y - 1.0), Align2::RIGHT_CENTER, path, kit::f(kit::BODY), kit::MUTED);
+            if kit::btn(ui, change_r, "pick-folder", "", "Change", kit::Fill::Raised).clicked() {
                 s.actions.push(Action::PickFolder);
             }
-            let open = Rect::from_min_max(pos2(pick.right() + kit::GAP, c.top()), c.max);
-            if kit::button(ui, open, "open-folder", "", "Open", false, kit::Kind::Plain).clicked() {
+            if kit::btn(ui, open_r, "open-folder", "", "Open", kit::Fill::Raised).clicked() {
                 s.actions.push(Action::Open(s.folder.clone()));
             }
             None
@@ -1037,51 +1043,332 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
     }
 }
 
-/// The Settings page, until it is built to variant F: the list of pages on the
-/// left, the page picked on the right.
-pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
-    use crate::wall as w;
-    let r = body.whole();
-    let p = ui.painter().clone();
-    let shown = shown_pages();
-    if !shown.contains(&s.tab) {
-        s.tab = shown[0];
+fn option(s: &State, key: &str) -> &'static str {
+    match item_at(key).map(|item| &item.ctl) {
+        Some(Ctl::Seg(options) | Ctl::Drop(options) | Ctl::Steps(options)) => options.get(s.chosen(key)).copied().unwrap_or_default(),
+        _ => "",
     }
-    let list = Rect::from_min_size(r.min, vec2(220.0, r.height()));
-    w::rrect(&p, list, w::R_TILE, w::TILE);
-    w::edge(&p, list, w::R_TILE, w::EDGE, 1.0);
-    w::caps(&p, list.left_top() + vec2(18.0, 22.0), Align2::LEFT_CENTER, "Settings", 11.0, w::FNT);
-    for (i, &page) in shown.iter().enumerate() {
-        let row = Rect::from_min_size(list.min + vec2(8.0, 42.0 + i as f32 * 40.0), vec2(list.width() - 16.0, 36.0));
-        let resp = w::hit(ui, row, ("page", page));
-        let picked = page == s.tab;
-        if picked || resp.hovered() {
-            w::rrect(&p, row, w::R_TILE - 8.0, if picked { w::CHIP } else { w::al(w::CHIP, 0.6) });
+}
+
+fn on_off(s: &State, key: &str) -> &'static str {
+    if s.get(key) == 1 { "on" } else { "off" }
+}
+
+fn typed(s: &State, key: &str) -> String {
+    s.words.get(key).map_or(String::new(), |words| words.trim().to_owned())
+}
+
+fn rate(s: &State, prefix: &str) -> (f64, &'static str) {
+    if prefix == "video" {
+        if let Some((kept, bytes)) = s.snap.replay.filter(|(kept, _)| kept.as_secs() >= 5) {
+            return (bytes as f64 / kept.as_secs_f64(), "at the rate instant replay is writing now");
         }
-        w::text(&p, row.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, PAGES[page].0, w::sb(14.0), if picked { w::TXT } else { w::DIM });
-        if resp.clicked() {
-            s.tab = page;
+        if s.snap.megabits > 0.0 {
+            return (s.snap.megabits as f64 * 125_000.0, "at the rate it is encoding now");
+        }
+    }
+    let set = s.get(&format!("{prefix}.bitrate"));
+    if set > 0 {
+        return ([6.0, 10.0, 16.0, 25.0, 40.0, 60.0, 100.0][(set - 1).min(6)] * 125_000.0, "at the bit rate set");
+    }
+    let height = match option(s, &format!("{prefix}.size")) {
+        "2160p" => 2160.0,
+        "1440p" => 1440.0,
+        "1080p" => 1080.0,
+        "720p" => 720.0,
+        _ => s.snap.output.1.max(s.snap.input.1).max(720) as f64,
+    };
+    let fps = option(s, &format!("{prefix}.rate")).trim_end_matches(" fps").parse::<f64>().unwrap_or(60.0);
+    let base = [9.0, 17.0, 35.0, 80.0][s.get(&format!("{prefix}.quality")).min(3)];
+    let motion = if fps <= 60.0 { fps / 60.0 } else { (fps / 60.0).sqrt() };
+    (base * (height / 1080.0).powi(2) * motion * 125_000.0, "at what this quality makes at this size")
+}
+
+fn megabytes(bytes: f64) -> String {
+    match bytes / f64::from(1 << 20) {
+        mb if mb >= 1024.0 => format!("{:.1} GB", mb / 1024.0),
+        mb => format!("{mb:.0} MB"),
+    }
+}
+
+/// The line under each section's name in the list: what it is set to now.
+pub fn note(s: &State, section: usize) -> String {
+    match SECTIONS[section].0 {
+        "Instant replay" if s.get("replay.on") == 0 => "Off".to_owned(),
+        "Instant replay" => format!("{} kept, sound {}", option(s, "replay.length"), if s.get("audio.system") == 1 || s.get("audio.mic") == 1 { "on" } else { "off" }),
+        "Recording" => format!("{}, {}", option(s, "rec.container"), match option(s, "rec.split") {
+            "Off" => "one file".to_owned(),
+            every => format!("split every {every}"),
+        }),
+        "Picture" => format!("{}, {}, {}", option(s, "video.size"), option(s, "video.rate"), option(s, "video.codec")),
+        "Capture" => {
+            let source = s.picked().map_or_else(|| s.snap.source.clone(), |source| source.name);
+            let source = source.split(" · ").next().unwrap_or_default().to_owned();
+            format!("{}cursor {}", if source.is_empty() { String::new() } else { format!("{source}, ") }, on_off(s, "video.cursor"))
+        }
+        "Sound" => format!("{}, microphone {}", option(s, "audio.tracks"), on_off(s, "audio.mic")),
+        "Hotkeys" => format!("{} set", items().filter(|item| matches!(item.ctl, Ctl::Key(_)) && !typed_key(s, item.key).is_empty()).count()),
+        "Scenes" => format!("{}, {} {}", if s.scenes.len() == 1 { "1 scene".to_owned() } else { format!("{} scenes", s.scenes.len()) }, option(s, "scene.transition"), option(s, "scene.duration")),
+        "Stream" => format!("{}, {}", option(s, "stream.to"), if s.stream_to().is_some() { "ready" } else { "no key yet" }),
+        "Alerts" => match ["alert.p1", "alert.p2", "alert.p3", "alert.p4", "sound.p1", "sound.p2", "sound.p3", "sound.p4"].iter().filter(|key| !typed(s, key).is_empty()).count() {
+            0 => "None set".to_owned(),
+            n => format!("{n} set"),
+        },
+        "Profiles" => match (&s.active_profile, s.profiles.len()) {
+            (_, 0) => "None saved".to_owned(),
+            (Some(name), _) => format!("{name} in use"),
+            (None, n) => format!("{n} saved, none in use"),
+        },
+        "Privacy" => format!("Shield {}, {} programs", on_off(s, "privacy.on"), s.programs("privacy.apps").len()),
+        "Output window" if s.get("stage.on") == 0 => "Off".to_owned(),
+        "Output window" => format!("Shows {}", option(s, "stage.show").to_lowercase()),
+        "Files" => {
+            let folder = s.folder.display().to_string();
+            s.free.map_or(folder.clone(), |free| format!("{folder}, {} free", megabytes(free as f64)))
+        }
+        "Control API" if s.get("api.on") == 0 => "Off".to_owned(),
+        "Control API" => format!("On, port {}", if typed(s, "api.port").is_empty() { "4455".to_owned() } else { typed(s, "api.port") }),
+        _ => String::new(),
+    }
+}
+
+fn typed_key(s: &State, key: &str) -> String {
+    s.keys.get(key).cloned().unwrap_or_default()
+}
+
+fn makes(s: &State, section: usize) -> Option<(String, String, String)> {
+    match SECTIONS[section].0 {
+        "Instant replay" if s.get("replay.on") == 1 => {
+            let length = s.hotkey_clip().min(s.replay_length());
+            let (bytes, from) = rate(s, "video");
+            let keys = typed_key(s, "key.clip");
+            let first = format!("saves a {} clip of about {}", kit::mmss(length.as_secs() as u32), megabytes(bytes * length.as_secs_f64()));
+            let second = format!("Instant replay keeps {}, {from}: {:.0} Mb/s", option(s, "replay.length"), bytes * 8.0 / 1e6);
+            Some((keys, first, second))
+        }
+        "Recording" => {
+            let (bytes, from) = rate(s, "rec");
+            let keys = typed_key(s, "key.record");
+            let first = format!("records about {} a minute", megabytes(bytes * 60.0));
+            let second = format!("An hour is about {}, {from}: {:.0} Mb/s", megabytes(bytes * 3600.0), bytes * 8.0 / 1e6);
+            Some((keys, first, second))
+        }
+        _ => None,
+    }
+}
+
+fn makes_note(ui: &mut Ui, s: &mut State, (keys, first, second): (String, String, String)) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::hover());
+    let well = Rect::from_min_max(r.min + vec2(8.0, 6.0), r.max - vec2(8.0, 6.0));
+    ui.painter().rect_filled(well, kit::R_LINE, kit::WELL);
+    let thumb = Rect::from_min_size(well.min + vec2(12.0, 8.0), vec2(96.0, 54.0));
+    let newest = s.items.iter().find(|item| item.kind == crate::state::FileKind::Clip).map(|item| item.path.clone());
+    let texture = newest.and_then(|path| s.thumbnail(&path));
+    let p = ui.painter();
+    p.rect_filled(thumb, 6.0, kit::RAISED);
+    if let Some(texture) = texture {
+        kit::picture(ui, thumb, &texture, 6.0);
+    } else {
+        p.text(thumb.center(), Align2::CENTER_CENTER, kit::ico::VIDEO, kit::icon(18.0), kit::FAINT);
+    }
+    let x = thumb.right() + 14.0;
+    let caps = kit::keycaps(p, pos2(x, well.center().y - 10.0), &keys, false);
+    p.text(pos2(caps.right() + 8.0, well.center().y - 11.0), Align2::LEFT_CENTER, first, kit::f(kit::BODY), kit::TEXT);
+    p.text(pos2(x, well.center().y + 11.0), Align2::LEFT_CENTER, kit::elide(ui, &second, kit::f(kit::SMALL), well.right() - x - 12.0), kit::f(kit::SMALL), kit::FAINT);
+}
+
+fn sheet(ui: &mut Ui, section: usize, s: &mut State) {
+    if let Some(made) = makes(s, section) {
+        makes_note(ui, s, made);
+    }
+    for part in SECTIONS[section].1 {
+        match part {
+            Group(page, name, title) => group(ui, page_at(page), name, title, s),
+            Items(keys) => keys.iter().filter_map(|key| item_at(key)).for_each(|it| row(ui, it, s)),
+            Also => extra_record(ui, s),
+        }
+    }
+}
+
+fn short(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "key.clip" => "Save clip",
+        "key.record" => "Record",
+        "key.pause" => "Pause",
+        "key.mark" => "Bookmark",
+        "key.shot" => "Screenshot",
+        "key.window" => "Window shot",
+        "key.snip" => "Region",
+        "key.ocr" => "Copy text",
+        "key.overlay" => "Overlay",
+        "key.stage0" => "Program in front",
+        "key.stage1" => "Program 1",
+        "key.stage2" => "Program 2",
+        "key.stage3" => "Program 3",
+        "key.stage4" => "Program 4",
+        "key.alert1" => "Picture 1",
+        "key.alert2" => "Picture 2",
+        "key.alert3" => "Picture 3",
+        "key.alert4" => "Picture 4",
+        "key.sound1" => "Sound 1",
+        "key.sound2" => "Sound 2",
+        "key.sound3" => "Sound 3",
+        "key.sound4" => "Sound 4",
+        _ => return None,
+    })
+}
+
+/// The Settings page: the sections on the left with what each is set to, the
+/// one picked as a sheet in the middle, and the profiles and the hotkeys on the right.
+pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
+    if s.tab >= SECTIONS.len() {
+        s.tab = 0;
+    }
+    let p = ui.painter().clone();
+    let inner = kit::tray(&p, body.left, kit::TEXT, "Settings", &format!("{} sections", SECTIONS.len()));
+    let row_h = (inner.height() / SECTIONS.len() as f32).min(46.0);
+    for (i, (name, _)) in SECTIONS.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(inner.left(), inner.top() + i as f32 * row_h), vec2(inner.width(), row_h));
+        if kit::list_row(ui, r, ("section", i), i == s.tab).clicked() {
+            s.tab = i;
+        }
+        p.text(pos2(r.left() + 8.0, r.center().y - 9.0), Align2::LEFT_CENTER, *name, kit::f(kit::BODY), kit::TEXT);
+        let note = kit::elide(ui, &note(s, i), kit::f(kit::SMALL), r.width() - 16.0);
+        p.text(pos2(r.left() + 8.0, r.center().y + 9.0), Align2::LEFT_CENTER, note, kit::f(kit::SMALL), kit::FAINT);
+    }
+
+    let tab = s.tab;
+    let sheet_r = body.centre;
+    p.rect_filled(sheet_r, 20.0, kit::SURFACE);
+    kit::outline(&p, sheet_r, 20.0, 1.0, kit::STROKE);
+    let head = Rect::from_min_size(sheet_r.min, vec2(sheet_r.width(), 88.0));
+    p.text(pos2(head.left() + 28.0, head.top() + 38.0), Align2::LEFT_CENTER, SECTIONS[tab].0, kit::sb(kit::HEADING), kit::TEXT);
+    let about = match &s.active_profile {
+        Some(profile) => format!("{}, in the {profile} profile", note(s, tab)),
+        None => note(s, tab),
+    };
+    let reset_w = kit::btn_w(ui, "", "Reset this page", kit::Fill::Bare);
+    let reset_r = Rect::from_min_size(pos2(head.right() - 28.0 - reset_w, head.top() + 50.0), vec2(reset_w, 30.0));
+    p.text(pos2(head.left() + 28.0, head.top() + 63.0), Align2::LEFT_CENTER, kit::elide(ui, &about, kit::f(kit::BODY), reset_r.left() - head.left() - 44.0), kit::f(kit::BODY), kit::FAINT);
+    if kit::btn(ui, reset_r, "reset", "", "Reset this page", kit::Fill::Bare).on_hover_text("Puts every setting on this page back as it came").clicked() {
+        reset_section(s, tab);
+    }
+    p.hline(sheet_r.x_range(), head.bottom(), Stroke::new(1.0, kit::STROKE));
+    let area = Rect::from_min_max(pos2(sheet_r.left() + 20.0, head.bottom() + 1.0), pos2(sheet_r.right() - 12.0, sheet_r.bottom() - 12.0));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("sheet", tab)));
+    let faded = ScrollArea::vertical().id_salt(("sheet-scroll", tab)).auto_shrink(false).show(&mut child, |ui| {
+        ui.set_width(area.width() - 8.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(8.0);
+        sheet(ui, tab, s);
+        ui.add_space(8.0);
+    });
+    kit::fade_scroll(child.painter(), &faded, kit::SURFACE);
+
+    let profiles_h = 42.0 + s.profiles.len().max(1) as f32 * 46.0 + 56.0;
+    let profiles_r = Rect::from_min_size(body.right.min, vec2(body.right.width(), profiles_h));
+    profiles_tray(ui, profiles_r, s);
+    hotkeys_tray(ui, Rect::from_min_max(pos2(body.right.left(), profiles_r.bottom() + 12.0), body.right.max), s);
+}
+
+fn profiles_tray(ui: &mut Ui, r: Rect, s: &mut State) {
+    let p = ui.painter().clone();
+    let inner = kit::tray(&p, r, kit::TEXT, "Profiles", "");
+    let rules = s.profile_rules();
+    let mut y = inner.top();
+    if s.profiles.is_empty() {
+        p.text(pos2(inner.left() + 8.0, y + 23.0), Align2::LEFT_CENTER, "None saved yet", kit::f(kit::BODY), kit::FAINT);
+    }
+    for (i, name) in s.profiles.clone().iter().enumerate() {
+        let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 46.0));
+        let active = s.active_profile.as_ref() == Some(name);
+        let resp = kit::list_row(ui, row, ("profile", i), active);
+        p.text(pos2(row.left() + 15.0, row.center().y), Align2::CENTER_CENTER, kit::ico::GAME, kit::icon(14.0), kit::FAINT);
+        let programs: Vec<String> = rules.iter().filter(|(_, profile)| profile.eq_ignore_ascii_case(name)).map(|(program, _)| format!("{program}.exe")).collect();
+        let when = if programs.is_empty() { "Picked by hand".to_owned() } else { format!("When {} runs", programs.join(" or ")) };
+        let right = if active { p.text(pos2(row.right() - 10.0, row.center().y - 1.0), Align2::RIGHT_CENTER, "In use", kit::f(kit::BODY), kit::TEXT).left() } else { row.right() };
+        let room = right - row.left() - 46.0;
+        p.text(pos2(row.left() + 32.0, row.center().y - 9.0), Align2::LEFT_CENTER, kit::elide(ui, name, kit::f(kit::BODY), room), kit::f(kit::BODY), kit::TEXT);
+        p.text(pos2(row.left() + 32.0, row.center().y + 9.0), Align2::LEFT_CENTER, kit::elide(ui, &when, kit::f(kit::SMALL), room), kit::f(kit::SMALL), kit::FAINT);
+        let items = [(if active { "Load it again" } else { "Use this profile" }, ""), ("Set the program that picks it", ""), ("-", ""), ("Delete", "")];
+        match kit::menu(ui, &resp, row, name, &items) {
+            Some(0) => s.actions.push(Action::LoadProfile(name.clone())),
+            Some(1) => s.tab = section_at("Profiles"),
+            Some(3) => s.actions.push(Action::DeleteProfile(name.clone())),
+            _ => {}
+        }
+        y += 46.0;
+    }
+    let line = Rect::from_min_max(pos2(inner.left() + 8.0, r.bottom() - 46.0), pos2(inner.right() - 8.0, r.bottom() - 14.0));
+    save_profile_row(ui, line, s, "tray-profile-save");
+}
+
+fn hotkeys_tray(ui: &mut Ui, r: Rect, s: &mut State) {
+    let hotkeys = page_at("Hotkeys");
+    let keyed: Vec<&'static Item> = PAGES[hotkeys].1.iter().flat_map(|(_, items)| items.iter()).chain(PAGES.iter().enumerate().filter(|(page, _)| *page != hotkeys).flat_map(|(_, (_, groups))| groups.iter().flat_map(|(_, items)| items.iter()))).filter(|item| matches!(item.ctl, Ctl::Key(_))).collect();
+    let p = ui.painter().clone();
+    let set = keyed.iter().filter(|item| !typed_key(s, item.key).is_empty()).count();
+    let inner = kit::tray(&p, r, kit::TEXT, "Hotkeys", &format!("{set} set"));
+    let foot = 26.0;
+    let list = Rect::from_min_max(inner.min, pos2(inner.right(), inner.bottom() - foot));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(list).id_salt("hotkeys-tray"));
+    let faded = ScrollArea::vertical().auto_shrink(false).show(&mut child, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for it in &keyed {
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            let w = key_w(ui, s, it);
+            let caps = Rect::from_min_size(pos2(row.right() - 4.0 - w, row.center().y - 12.0), vec2(w, 24.0));
+            let name = short(it.key).unwrap_or(it.title);
+            ui.painter().text(pos2(row.left() + 8.0, row.center().y - 1.0), Align2::LEFT_CENTER, kit::elide(ui, name, kit::f(kit::BODY), caps.left() - row.left() - 16.0), kit::f(kit::BODY), kit::TEXT);
+            key_button(ui, caps, ("tray-key", it.key), it, s);
+        }
+    });
+    kit::fade_scroll(child.painter(), &faded, kit::SURFACE);
+    p.text(pos2(inner.left() + 8.0, inner.bottom() - 9.0), Align2::LEFT_CENTER, "Click a key, then press the new one", kit::f(kit::SMALL), kit::FAINT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_group_is_in_one_section() {
+        for (page, groups) in PAGES {
+            for (group, _) in groups.iter() {
+                let found = SECTIONS.iter().flat_map(|(_, parts)| parts.iter()).filter(|part| matches!(part, Group(p, g, _) if p == page && g == group)).count();
+                assert_eq!(found, 1, "{page} / {group}");
+            }
+        }
+        for (_, parts) in SECTIONS {
+            for part in parts.iter() {
+                if let Items(keys) = part {
+                    assert!(keys.iter().all(|key| item_at(key).is_some()));
+                }
+            }
         }
     }
 
-    let panel = Rect::from_min_max(pos2(list.right() + w::GAP, r.top()), r.max);
-    w::rrect(&p, panel, w::R_TILE, w::TILE);
-    w::edge(&p, panel, w::R_TILE, w::EDGE, 1.0);
-    let tab = s.tab;
-    w::caps(&p, panel.left_top() + vec2(24.0, 24.0), Align2::LEFT_CENTER, PAGES[tab].0, 11.5, w::TXT);
-    let reset_at = Rect::from_min_size(pos2(panel.right() - 24.0 - 130.0, panel.top() + 11.0), vec2(130.0, 26.0));
-    let resp = w::hit(ui, reset_at, "reset");
-    w::rrect(&p, reset_at, 13.0, if resp.hovered() { w::CAP } else { w::CHIP });
-    w::text(&p, reset_at.center(), Align2::CENTER_CENTER, "Reset this page", w::sb(12.0), w::TXT);
-    if resp.clicked() {
-        reset(s, tab);
+    #[test]
+    fn a_section_resets_only_its_own_settings() {
+        let mut s = State::new(std::path::PathBuf::from("C:\\Clips"));
+        s.set("replay.length", 3);
+        s.set("rec.countdown", 2);
+        s.keys.insert("key.clip", "Alt + Q".into());
+        reset_section(&mut s, section_at("Instant replay"));
+        assert_eq!(s.get("replay.length"), 7);
+        assert_eq!(s.keys["key.clip"], "Alt + C");
+        assert_eq!(s.get("rec.countdown"), 2, "recording's settings are another section's");
     }
-    let width = (panel.width() - 48.0).min(760.0);
-    let area = Rect::from_min_size(pos2(panel.left() + 24.0, panel.top() + 50.0), vec2(width + 14.0, panel.height() - 60.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("every", tab)));
-    let faded = ScrollArea::vertical().id_salt(("every-scroll", tab)).auto_shrink(false).show(&mut child, |ui| {
-        ui.set_width(width);
-        page(ui, tab, s);
-    });
-    kit::fade_scroll(child.painter(), &faded, w::TILE);
+
+    #[test]
+    fn a_clips_size_follows_what_replay_writes() {
+        let mut s = State::new(std::path::PathBuf::from("C:\\Clips"));
+        s.snap.replay = Some((std::time::Duration::from_secs(100), 250 << 20));
+        s.set("replay.hotkey", 4);
+        let (_, first, _) = makes(&s, section_at("Instant replay")).unwrap();
+        assert_eq!(first, "saves a 2:00 clip of about 300 MB");
+        s.snap.replay = None;
+        s.set("video.bitrate", 2);
+        assert_eq!(rate(&s, "video").0, 1_250_000.0);
+    }
 }
