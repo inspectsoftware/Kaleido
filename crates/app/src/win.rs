@@ -8,7 +8,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{FILETIME, GlobalFree, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, SYSTEMTIME},
-        Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW},
+        Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDIBits, GetMonitorInfoW, GetObjectW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
@@ -26,7 +26,10 @@ use windows::{
                 DROPFILES, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, FOLDERID_Videos, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, IShellItemImageFactory, KF_FLAG_DEFAULT,
                 SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW,
             },
-            WindowsAndMessaging::{EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, WS_EX_TOOLWINDOW},
+            WindowsAndMessaging::{
+                EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowPos,
+                WDA_EXCLUDEFROMCAPTURE, WS_EX_TOOLWINDOW,
+            },
         },
     },
     core::{BOOL, HSTRING, PCWSTR, PWSTR, w},
@@ -38,7 +41,7 @@ pub fn window_occluded() -> bool {
     unsafe extern "system" fn find_main(window: HWND, out: LPARAM) -> BOOL {
         unsafe {
             let tool = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-            if !tool && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
+            if !tool && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && title(window) != crate::chrome::CONTROLS {
                 *(out.0 as *mut HWND) = window;
                 return false.into();
             }
@@ -66,6 +69,81 @@ pub fn window_occluded() -> bool {
         }
         rect_covered_by([our_rect.left, our_rect.top, our_rect.right, our_rect.bottom], [fg_rect.left, fg_rect.top, fg_rect.right, fg_rect.bottom])
     }
+}
+
+fn title(window: HWND) -> String {
+    let mut text = [0u16; 128];
+    let len = unsafe { GetWindowTextW(window, &mut text) };
+    String::from_utf16_lossy(&text[..len.max(0) as usize])
+}
+
+/// The window of this thread's with this title, shown or not.
+pub fn own_window(wanted: &str) -> Option<HWND> {
+    unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
+        let (wanted, out) = unsafe { &mut *(found.0 as *mut (&str, Option<HWND>)) };
+        if title(window) == *wanted {
+            *out = Some(window);
+            return false.into();
+        }
+        true.into()
+    }
+    let mut found = (wanted, None);
+    unsafe {
+        let _ = EnumThreadWindows(GetCurrentThreadId(), Some(look), LPARAM(&mut found as *mut _ as isize));
+    }
+    found.1
+}
+
+/// Keeps a window out of every capture, so it is in no recording, clip,
+/// screenshot or stream.
+pub fn keep_out_of_capture(window: HWND) {
+    unsafe {
+        let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
+    }
+}
+
+/// A window's top left corner on the screen and its size, unless it is hidden or minimised.
+pub fn window_at(window: HWND) -> Option<([i32; 2], [i32; 2])> {
+    let mut r = RECT::default();
+    unsafe { (IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && GetWindowRect(window, &mut r).is_ok()).then_some(([r.left, r.top], [r.right - r.left, r.bottom - r.top])) }
+}
+
+/// Moves a window to `at`, onto a display, or with no `at` to a corner of the
+/// display `home` is on; and says where it went.
+pub fn place(window: HWND, at: Option<[i32; 2]>, home: Option<HWND>) -> [i32; 2] {
+    unsafe extern "system" fn collect(display: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
+        unsafe { (*(list.0 as *mut Vec<[i32; 4]>)).push(work_area(display)) };
+        true.into()
+    }
+    fn work_area(display: HMONITOR) -> [i32; 4] {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = unsafe { GetMonitorInfoW(display, &mut info) };
+        let r = info.rcWork;
+        [r.left, r.top, r.right, r.bottom]
+    }
+    unsafe {
+        let mut displays: Vec<[i32; 4]> = Vec::new();
+        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut displays as *mut _ as isize));
+        let home = work_area(match home {
+            Some(home) => MonitorFromWindow(home, MONITOR_DEFAULTTONEAREST),
+            None => MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY),
+        });
+        let mut r = RECT::default();
+        let _ = GetWindowRect(window, &mut r);
+        let to = spot(at, [r.right - r.left, r.bottom - r.top], &displays, home);
+        let _ = SetWindowPos(window, None, to[0], to[1], 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        to
+    }
+}
+
+/// Where a window of `size` goes: at `at`, moved wholly onto the display most of
+/// it is on; or, on none or with no `at`, in the bottom right corner of `home`.
+/// Displays are work areas: left, top, right, bottom.
+fn spot(at: Option<[i32; 2]>, [w, h]: [i32; 2], displays: &[[i32; 4]], home: [i32; 4]) -> [i32; 2] {
+    let overlap = |[x, y]: [i32; 2], d: &[i32; 4]| (((x + w).min(d[2]) - x.max(d[0])).max(0)) * (((y + h).min(d[3]) - y.max(d[1])).max(0));
+    let onto = |[x, y]: [i32; 2], d: [i32; 4]| [x.min(d[2] - w).max(d[0]), y.min(d[3] - h).max(d[1])];
+    let on = at.and_then(|at| displays.iter().map(|d| (overlap(at, d), *d)).filter(|(shared, _)| *shared > 0).max_by_key(|(shared, _)| *shared).map(|(_, d)| onto(at, d)));
+    on.unwrap_or_else(|| onto([home[2] - w - 24, home[3] - h - 24], home))
 }
 
 fn rect_covered_by(ours: [i32; 4], fg: [i32; 4]) -> bool {
@@ -532,6 +610,20 @@ pub fn local(time: SystemTime) -> (u16, u16, u16, u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_popped_controls_stay_on_a_display() {
+        let left = [-1920, 0, 0, 1040];
+        let main = [0, 0, 2560, 1400];
+        let displays = [left, main];
+        let size = [624, 261];
+        assert_eq!(spot(Some([-1800, 300]), size, &displays, main), [-1800, 300], "wholly on a display: left where it was");
+        assert_eq!(spot(Some([-500, 600]), size, &displays, main), [-624, 600], "mostly on the left display: moved wholly onto it");
+        assert_eq!(spot(Some([-100, 900]), size, &displays, main), [0, 900], "mostly on the main display: moved onto that");
+        assert_eq!(spot(Some([5000, 300]), size, &displays, main), [1912, 1115], "on no display, as when one is unplugged: the home corner");
+        assert_eq!(spot(None, size, &displays, left), [-648, 755], "nowhere yet: the corner of the main window's display");
+        assert_eq!(spot(Some([10, 10]), [3000, 2000], &[main], main), [0, 0], "larger than the display: its top left on it");
+    }
 
     #[test]
     fn the_processor_load_is_a_share_of_its_time() {

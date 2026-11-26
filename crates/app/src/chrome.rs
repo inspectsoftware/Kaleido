@@ -235,11 +235,77 @@ pub fn bar(ui: &Ui, window: Rect, body: &Body, s: &mut State) {
     let row1 = Rect::from_min_size(inner.min, vec2(inner.width(), 34.0));
     let row2 = Rect::from_min_size(pos2(inner.left(), row1.bottom() + 8.0), vec2(inner.width(), 34.0));
 
+    let save_at = save_clip(ui, row1.min, s);
+    let pop_bits = [Bit::Icon(ico::POP_OUT), Bit::Words("Pop out")];
+    let pop = bar_button(&pop_bits, Look::Ghost);
+    let pop_at = Rect::from_min_max(pos2(row1.right() - pop.width(ui), row1.top()), row1.max);
+    if pop.show(ui, pop_at, "pop-out").on_hover_text("Pop the controls out into a small window that stays on top of your game").clicked() {
+        (s.popped, s.changed) = (true, true);
+    }
+    replay_strip(&p, Rect::from_min_max(pos2(save_at.right() + 6.0 + 6.0, row1.top()), pos2(pop_at.left() - 6.0 - 6.0, row1.bottom())), s, false);
+
+    controls(ui, &p, Rows::Docked(row2), s);
+}
+
+/// The title of the window the controls pop out into.
+pub const CONTROLS: &str = "Kaleido controls";
+/// That window's size, in points, while no menu needs it longer.
+pub const CONTROLS_SIZE: Vec2 = vec2(416.0, 174.0);
+
+/// The controls popped out, filling a window of their own: a title strip to move
+/// it by, with the pin that keeps it on top and Dock, over the docked bar's
+/// controls in three rows. Says how tall the window must be to show an open menu whole.
+pub fn window(ui: &Ui, s: &mut State) -> f32 {
+    let full = ui.ctx().content_rect();
+    let p = ui.painter().clone();
+    p.rect_filled(full, 0.0, SURFACE);
+    let strip = Rect::from_min_size(full.min, vec2(full.width(), 36.0));
+    p.hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, STROKE));
+    let y = strip.center().y;
+
+    let dock_bits = [Bit::Icon(ico::DOCK), Bit::Words("Dock")];
+    let dock = Button { bits: &dock_bits, look: Look::Top(false), pad: (8.0, 8.0), gap: 6.0 };
+    let dock_at = Rect::from_min_size(pos2(strip.right() - 5.0 - dock.width(ui), y - 13.0), vec2(dock.width(ui), 26.0));
+    if dock.show(ui, dock_at, "dock-window").on_hover_text("Put the controls back in the main window").clicked() {
+        (s.popped, s.changed) = (false, true);
+    }
+    let pin_bits = [Bit::Icon(if s.pinned { ico::PINNED } else { ico::PIN })];
+    let pin = Button { bits: &pin_bits, look: Look::Top(s.pinned), pad: (6.0, 6.0), gap: 0.0 };
+    let pin_at = Rect::from_min_size(pos2(dock_at.left() - 2.0 - 26.0, y - 13.0), vec2(26.0, 26.0));
+    let pin_tip = if s.pinned { "Stays on top of the game. Click to let other windows cover it" } else { "Other windows can cover it. Click to keep it on top" };
+    if pin.show(ui, pin_at, "pin").on_hover_text(pin_tip).clicked() {
+        (s.pinned, s.changed) = (!s.pinned, true);
+    }
+
+    let grip = Rect::from_min_max(strip.min, pos2(pin_at.left() - 2.0, strip.bottom() - 1.0));
+    let held = ui.interact(grip, id("grip"), Sense::click_and_drag());
+    if held.hovered() {
+        ui.ctx().set_cursor_icon(if held.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
+    }
+    if held.drag_started_by(PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    crate::wall::logo(ui, pos2(grip.left() + 20.0, y), 16.0);
+    p.text(pos2(grip.left() + 36.0, y - 1.0), Align2::LEFT_CENTER, CONTROLS, f(SMALL), if held.hovered() { TEXT } else { MUTED });
+
+    let row = |i: f32| Rect::from_min_size(pos2(full.left() + 10.0, strip.bottom() + 10.0 + i * 42.0), vec2(full.width() - 20.0, 34.0));
+    let save_at = save_clip(ui, row(0.0).min, s);
+    replay_strip(&p, Rect::from_min_max(pos2(save_at.right() + 6.0 + 6.0, row(0.0).top()), row(0.0).max), s, true);
+    controls(ui, &p, Rows::Popped(row(1.0), row(2.0)), s);
+    outline(&p, full, 0.0, 1.0, STROKE_HI);
+
+    let open = |salt: &str| ui.data(|data| data.get_temp::<bool>(id(salt).with("menu"))).unwrap_or(false);
+    let menu_bottom = |salt: &str| ui.ctx().memory(|memory| memory.area_rect(id(salt).with("menu").with("list"))).map_or(0.0, |list| list.bottom() + 6.0);
+    ["screenshot", "scene"].into_iter().filter(|salt| open(salt)).map(menu_bottom).fold(CONTROLS_SIZE.y, f32::max) - full.top()
+}
+
+/// Save clip at `at`, a raised button while instant replay is off; says where it went.
+fn save_clip(ui: &Ui, at: Pos2, s: &mut State) -> Rect {
     let replay = s.snap.replay;
     let clip_keys = keys_of(s, "key.clip");
     let save_bits = [Bit::Icon(ico::SAVE), Bit::Strong("Save clip"), Bit::Keys(&clip_keys)];
     let save = bar_button(&save_bits, if replay.is_some() && s.page != Page::Library { Look::Primary } else { Look::Plain(false) });
-    let save_at = Rect::from_min_size(row1.min, vec2(save.width(ui), 34.0));
+    let save_at = Rect::from_min_size(at, vec2(save.width(ui), 34.0));
     let tip = with_keys(&format!("Save the last {} as a clip", kit::mmss(s.clip().as_secs() as u32)), &clip_keys);
     if save.show(ui, save_at, "save-clip").on_hover_text(tip).clicked() {
         if replay.is_some() {
@@ -248,24 +314,17 @@ pub fn bar(ui: &Ui, window: Rect, body: &Body, s: &mut State) {
             s.say("Instant replay is off: turn it on to keep the last minutes", true);
         }
     }
-
-    let pop_bits = [Bit::Icon(ico::POP_OUT), Bit::Words("Pop out")];
-    let pop = bar_button(&pop_bits, Look::Ghost);
-    let pop_at = Rect::from_min_max(pos2(row1.right() - pop.width(ui), row1.top()), row1.max);
-    if pop.show(ui, pop_at, "pop-out").on_hover_text("Pop the controls out into a small window that stays on top of your game").clicked() {
-        s.popped = true;
-    }
-    replay_strip(&p, Rect::from_min_max(pos2(save_at.right() + 6.0 + 6.0, row1.top()), pos2(pop_at.left() - 6.0 - 6.0, row1.bottom())), s);
-
-    controls(ui, &p, row2, s);
+    save_at
 }
 
-/// Instant replay at a glance: a tick for each part of what it keeps, filled as far as it is kept.
-fn replay_strip(p: &Painter, r: Rect, s: &State) {
+/// Instant replay at a glance: a tick for each part of what it keeps, filled as
+/// far as it is kept. `short` leaves out its name and the memory it takes.
+fn replay_strip(p: &Painter, r: Rect, s: &State, short: bool) {
     let y = r.center().y;
     dot(p, pos2(r.left() + 3.5, y), CLIP);
-    let label = p.text(pos2(r.left() + 17.0, y - 1.0), Align2::LEFT_CENTER, "Instant replay", f(SMALL), MUTED);
+    let label = if short { Rect::from_min_size(pos2(r.left(), y), vec2(7.0, 0.0)) } else { p.text(pos2(r.left() + 17.0, y - 1.0), Align2::LEFT_CENTER, "Instant replay", f(SMALL), MUTED) };
     let (time, words) = match s.snap.replay {
+        Some(_) if short => (kit::mmss(s.kept() as u32), "kept".to_owned()),
         Some((_, bytes)) => (kit::mmss(s.kept() as u32), format!("kept, {} MB {}", bytes >> 20, if s.snap.replay_on_disk { "on disk" } else { "in memory" })),
         None if s.get("replay.on") == 1 => (String::new(), "Starting".into()),
         None => (String::new(), "Off".into()),
@@ -285,9 +344,28 @@ fn replay_strip(p: &Painter, r: Rect, s: &State) {
     }
 }
 
-/// The bar's second row: recording, pause, screenshot and bookmark; going live and
-/// the scene; the overlay. The three groups spread across the row with a rule between.
-fn controls(ui: &Ui, p: &Painter, row: Rect, s: &mut State) {
+/// Where the controls under Save clip go.
+enum Rows {
+    /// Along the bar's second row, in three groups spread across it with a rule between.
+    Docked(Rect),
+    /// Recording, pause, screenshot and bookmark in the first; going live, the scene
+    /// and the overlay in the second; each but pause wider to fill its row.
+    Popped(Rect, Rect),
+}
+
+/// Lays `widths` along `row`, 6 apart, those that `grow` sharing what is left over.
+fn fill<const N: usize>(row: Rect, widths: [f32; N], grow: [bool; N]) -> [Rect; N] {
+    let over = (row.width() - widths.iter().sum::<f32>() - 6.0 * (N - 1) as f32).max(0.0) / grow.iter().filter(|g| **g).count().max(1) as f32;
+    let mut x = row.left();
+    std::array::from_fn(|i| {
+        let r = Rect::from_min_size(pos2(x, row.top()), vec2(widths[i] + if grow[i] { over } else { 0.0 }, row.height()));
+        x = r.right() + 6.0;
+        r
+    })
+}
+
+/// Recording, pause, screenshot and bookmark; going live and the scene; the overlay.
+fn controls(ui: &Ui, p: &Painter, rows: Rows, s: &mut State) {
     let recording = s.snap.recording;
     let rec_time = recording.map(|t| kit::mmss(t.as_secs() as u32)).unwrap_or_default();
     let countdown = s.countdown.map(|at| format!("in {}", (at - s.t).ceil().max(1.0) as u32)).unwrap_or_default();
@@ -323,34 +401,21 @@ fn controls(ui: &Ui, p: &Painter, row: Rect, s: &mut State) {
     let overlay = bar_button(&overlay_bits, Look::Plain(false));
 
     let first = [rec.width(ui), 34.0, shot.width(ui), mark.width(ui)];
-    let second = [live.width(ui), scene.width(ui)];
-    let third = overlay.width(ui);
-    let group_w = |ws: &[f32]| ws.iter().sum::<f32>() + 6.0 * (ws.len() - 1) as f32;
-    let used = group_w(&first) + group_w(&second) + third + 2.0;
-    let space = ((row.width() - used) / 4.0).max(6.0);
-    let mut x = row.left();
-    let mut place = |w: f32| {
-        let r = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
-        x = r.right() + 6.0;
-        r
+    let second = [live.width(ui), scene.width(ui), overlay.width(ui)];
+    let ([rec_at, pause_at, shot_at, mark_at], [live_at, scene_at, overlay_at]) = match rows {
+        Rows::Docked(row) => {
+            let group_w = |ws: &[f32]| ws.iter().sum::<f32>() + 6.0 * (ws.len() - 1) as f32;
+            let space = ((row.width() - group_w(&first) - group_w(&second[..2]) - second[2] - 2.0) / 4.0).max(6.0);
+            let left = fill(row, first, [false; 4]);
+            let rule = left[3].right() + space;
+            let [live_at, scene_at] = fill(Rect::from_min_max(pos2(rule + 1.0 + space, row.top()), row.max), [second[0], second[1]], [false; 2]);
+            for x in [rule, scene_at.right() + space] {
+                p.vline(x, Rangef::new(row.center().y - 10.0, row.center().y + 10.0), Stroke::new(1.0, STROKE_HI));
+            }
+            (left, [live_at, scene_at, Rect::from_min_max(pos2(row.right() - second[2], row.top()), row.max)])
+        }
+        Rows::Popped(top, bottom) => (fill(top, first, [true, false, true, true]), fill(bottom, second, [true; 3])),
     };
-    let rec_at = place(first[0]);
-    let pause_at = place(first[1]);
-    let shot_at = place(first[2]);
-    let mark_at = place(first[3]);
-    x = mark_at.right() + space;
-    p.vline(x, Rangef::new(row.center().y - 10.0, row.center().y + 10.0), Stroke::new(1.0, STROKE_HI));
-    x += 1.0 + space;
-    let mut place = |w: f32| {
-        let r = Rect::from_min_size(pos2(x, row.top()), vec2(w, row.height()));
-        x = r.right() + 6.0;
-        r
-    };
-    let live_at = place(second[0]);
-    let scene_at = place(second[1]);
-    let rule = scene_at.right() + space;
-    p.vline(rule, Rangef::new(row.center().y - 10.0, row.center().y + 10.0), Stroke::new(1.0, STROKE_HI));
-    let overlay_at = Rect::from_min_max(pos2(row.right() - third, row.top()), row.max);
 
     let rec_tip = with_keys(if recording.is_some() { "Stop recording" } else { "Start recording" }, &keys_of(s, "key.record"));
     if rec.show(ui, rec_at, "record").on_hover_text(rec_tip).clicked() {
@@ -411,7 +476,7 @@ fn popped(ui: &Ui, window: Rect, s: &mut State) {
     p.text(pos2(r.left() + 21.0, y), Align2::CENTER_CENTER, ico::POP_OUT, icon(14.0), FAINT);
     p.text(pos2(r.left() + 37.0, y - 1.0), Align2::LEFT_CENTER, words, f(SMALL), MUTED);
     if kit::link(ui, pos2(r.right() - 6.0, y), "dock", "Dock").on_hover_text("Put the controls back in the main window").clicked() {
-        s.popped = false;
+        (s.popped, s.changed) = (false, true);
     }
 }
 

@@ -105,14 +105,16 @@ wait until the engine is competitive.
 
 ### Recording controls
 
-- [~] The window opens on **Home**, and its pages (Home, Studio, Live, Library, Settings)
+- [x] The window opens on **Home**, and its pages (Home, Studio, Live, Library, Settings)
       are along its top. Settings is a page of its own; the gear is gone. Under every page
       the control bar saves a clip, records, pauses, takes a screenshot of the display, the
-      window or a region, bookmarks, goes live, puts a scene on air and opens the overlay,
-      and it can be popped out of the way. Home shows what is running with its controls,
-      storage, what is new and the newest captures round a blueprint of the pipeline
-      whose parts open the pages. Studio and Live are built to the redesign; the
-      popped-out controls window is not there yet
+      window or a region, bookmarks, goes live, puts a scene on air and opens the overlay.
+      It pops out into a small window of its own that stays on top of a game (or not,
+      unpinned), works while the main window is minimised or in the tray, is never
+      recorded or streamed, and comes back where it was after a restart. Home shows what
+      is running with its controls, storage, what is new and the newest captures round a
+      blueprint of the pipeline whose parts open the pages. Studio and Live are built to
+      the redesign
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay

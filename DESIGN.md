@@ -211,8 +211,31 @@ The control bar does from every page what the old wall's header did: save a clip
 instant replay's state, record (with its countdown), pause, a screenshot of the
 display, the window in front or a region (or text off the screen), a bookmark, going
 live (or the Stream page when no key is set), the scene on air, and the overlay. Its
-keys are the hotkey settings'. Pop out sets `State::popped`, which hides it behind a
-chip that docks it again; the small window it pops out into is not built yet. In the
+keys are the hotkey settings'. Pop out sets `State::popped`: the bar's place shows a
+chip that docks it again, and the controls move into a window of their own, so they
+can be used while a game is in front. `chrome::window` draws it (416 by 174 points):
+a title strip with the mark, "Kaleido controls", the pin (`State::pinned`, always on
+top, on by default) and Dock, then the bar's controls in three rows, from the same
+code as the docked bar (`chrome::controls` lays them out by `Rows`). The strip moves
+the window (`ViewportCommand::StartDrag`); Dock or closing it docks the bar. A menu
+that does not fit opens over the controls and the window grows to show it whole.
+`main::pop_out` shows it as an egui immediate viewport, borderless, at the main
+window's zoom. It is made hidden, found by its title among this thread's windows
+(`win::own_window`), kept out of capture (`WDA_EXCLUDEFROMCAPTURE`, like the overlay
+and the switcher), put where it was (`State::popped_at`, screen pixels; `win::place`
+moves it wholly onto the display most of it is on, or with nowhere stored or no such
+display to the bottom right corner of the main window's display; again whenever its
+size changes), and then shown. It is made once the main window's zoom has settled.
+Where it is moved, whether it is popped and pinned are saved with the settings
+(`controls.*`), so it pops out again after a restart. Being an immediate viewport, it
+is drawn inside the main window's pass, after the page and before the actions are
+carried out, so its clicks become actions like the bar's in the same `frame`. eframe
+runs that pass whenever the popped window is visible: while the main window is
+minimised (it runs the UI of a hidden viewport with a visible child) and while it is
+in the tray (Windows reports no occlusion, so the hidden window still counts as
+shown, and eframe paints invisible windows directly); each input to the popped window
+asks the main one to repaint. `win::window_occluded` leaves the popped window out
+when it looks for the main one. In the
 top cluster, the shield turns the privacy shield (`privacy.on`) on and off, "Discord
 sees" names what the output window shows and opens the switcher (`Shared::choose_asked`),
 and the profile menu loads a profile or opens the Files page where they are kept.
@@ -465,7 +488,8 @@ favourites and tags are lines in the settings file.
   state, off screen and at the zoom the window would have at that size, to
   `target/shots/`: a picture of each page (`home.png`, `studio.png`, `live.png`,
   `library.png`, `settings.png`), the control bar popped out (`popped.png`,
-  `home-popped.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and
+  `home-popped.png`) and the window it pops out into, drawn on its own
+  (`popped-window.png`; with the screenshot menu open, `popped-window-menu.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and
   profile menus open (`bar-menu.png`, `top-menu.png`), Studio with other steps of its mic
   chain open and at other sizes (`studio-*.png`), and the overlay, painted
   on the CPU, to `overlay.png`, which must match egui's own render of it, and the

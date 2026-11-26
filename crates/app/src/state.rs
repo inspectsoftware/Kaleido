@@ -294,6 +294,10 @@ pub struct State {
     pub page: Page,
     /// The control bar is popped out of the main window into a small window of its own.
     pub popped: bool,
+    /// That window stays on top of other windows, a game's included.
+    pub pinned: bool,
+    /// Where that window's top left corner was last, in screen pixels.
+    pub popped_at: Option<[i32; 2]>,
     /// What the output window was last told to show, by the switcher, a hotkey or the overlay.
     pub on_show: Option<String>,
     /// The average colour of the preview, for the glow behind it.
@@ -409,6 +413,8 @@ impl State {
             tab: 0,
             page: Page::Home,
             popped: false,
+            pinned: true,
+            popped_at: None,
             on_show: None,
             preview_tint: None,
             load: (None, None),
@@ -1177,6 +1183,11 @@ impl State {
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
+        lines.push(format!("controls.popped={}", u8::from(self.popped)));
+        lines.push(format!("controls.pinned={}", u8::from(self.pinned)));
+        if let Some([x, y]) = self.popped_at {
+            lines.push(format!("controls.at={x},{y}"));
+        }
         // After the numbers, so that these are the lines that count for their keys.
         lines.extend(self.words.iter().chain(&self.keys).map(|(key, text)| format!("{key}={text}")));
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
@@ -1254,6 +1265,15 @@ impl State {
                     let old = [15, 30, 60, 120, 300, 600, 1200, 1800, 3600];
                     if let Some(at) = value.parse::<usize>().ok().and_then(|i| old.get(i)).and_then(|secs| REPLAY_STOPS.iter().position(|stop| stop == secs)) {
                         self.values.insert("replay.length", at);
+                    }
+                }
+                "controls.popped" => self.popped = value == "1",
+                "controls.pinned" => self.pinned = value != "0",
+                "controls.at" => {
+                    if let Some((x, y)) = value.split_once(',') {
+                        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                            self.popped_at = Some([x, y]);
+                        }
                     }
                 }
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
@@ -1726,6 +1746,18 @@ mod tests {
     }
 
     #[test]
+    fn the_popped_controls_come_back_where_they_were() {
+        let file = std::env::temp_dir().join(format!("kaleido-popped-test-{}.txt", std::process::id()));
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        (state.popped, state.pinned, state.popped_at) = (true, false, Some([-1910, 640]));
+        state.save(&file);
+        let mut loaded = State::new(PathBuf::from("C:\\Clips"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at), (true, false, Some([-1910, 640])));
+    }
+
+    #[test]
     fn settings_survive_a_save_and_a_load() {
         let file = std::env::temp_dir().join(format!("kaleido-settings-test-{}.txt", std::process::id()));
         let mut state = State::new(PathBuf::from("C:\\Clips"));
@@ -1750,6 +1782,7 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(loaded.settings(), state.settings());
         assert_eq!(loaded.pairs, state.pairs, "the pairs in their order, the one used last first");
+        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at), (false, true, None), "docked and pinned until changed");
         assert_eq!(loaded.switch_keys(), Some(crate::hook::Keys { hold: 1, left: 0x76, right: 0x50 }));
         assert_eq!(loaded.settings().fps, 30);
         assert_eq!(loaded.settings().replay, None);

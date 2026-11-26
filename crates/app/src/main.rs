@@ -37,6 +37,8 @@ mod win;
 
 use state::{Action, Page, State};
 
+const TITLE: &str = concat!("Kaleido v", env!("CARGO_PKG_VERSION"));
+
 /// The whole window for one frame. Free of the engine, so a test can draw it.
 fn draw(root: &mut Ui, state: &mut State) {
     let full = root.ctx().content_rect();
@@ -91,6 +93,66 @@ fn update_texture(slot: &mut Option<TextureHandle>, ctx: &Context, name: &str, i
     }
 }
 
+/// The window the controls are popped out into, once it is made.
+#[derive(Default)]
+struct Controls {
+    window: Option<windows::Win32::Foundation::HWND>,
+    /// The zoom its size was last set for.
+    zoom: f32,
+    /// How tall it must be, as it said last.
+    height: f32,
+    /// Its size on the screen when it was last put wholly on a display.
+    size: [i32; 2],
+}
+
+/// The controls' own window while they are popped out: always on top while
+/// pinned, kept out of capture, and where it was last. It is drawn in the main
+/// window's pass, so what is clicked in it is carried out with the main window's
+/// actions, whether that window is on screen, minimised or in the tray. It is
+/// made once the main window's zoom has settled, so it is made at its size.
+fn pop_out(ctx: &Context, state: &mut State, controls: &mut Controls, icon: &Arc<IconData>) {
+    if !state.popped {
+        *controls = Controls::default();
+        return;
+    }
+    let id = ViewportId::from_hash_of(chrome::CONTROLS);
+    let size = vec2(chrome::CONTROLS_SIZE.x, controls.height.max(chrome::CONTROLS_SIZE.y));
+    let level = if state.pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
+    let builder = ViewportBuilder::default().with_title(chrome::CONTROLS).with_icon(icon.clone()).with_inner_size(size).with_resizable(false).with_decorations(false).with_window_level(level).with_visible(controls.window.is_some());
+    let (height, closed) = ctx.show_viewport_immediate(id, builder, |ui, _| (chrome::window(ui, state), ui.input(|i| i.viewport().close_requested())));
+    controls.height = height;
+    if closed {
+        (state.popped, state.changed) = (false, true);
+        return;
+    }
+    let zoom = ctx.zoom_factor();
+    match controls.window {
+        None => {
+            if let Some(window) = win::own_window(chrome::CONTROLS) {
+                win::keep_out_of_capture(window);
+                state.popped_at = Some(win::place(window, state.popped_at, win::own_window(TITLE)));
+                *controls = Controls { window: Some(window), zoom, height, size: [0, 0] };
+                ctx.request_repaint();
+            }
+        }
+        Some(window) => {
+            if zoom != controls.zoom {
+                controls.zoom = zoom;
+                ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(size));
+            }
+            if let Some((mut at, now)) = win::window_at(window) {
+                if now != controls.size {
+                    controls.size = now;
+                    at = win::place(window, Some(at), win::own_window(TITLE));
+                }
+                if state.popped_at != Some(at) {
+                    (state.popped_at, state.changed) = (Some(at), true);
+                }
+            }
+        }
+    }
+}
+
 struct App {
     state: State,
     engine: Arc<Engine>,
@@ -127,10 +189,12 @@ struct App {
     /// window again. eframe shows it after its first paint whatever it was told,
     /// so the hiding that sticks is the one sent from the second.
     hide: u8,
+    controls: Controls,
+    icon: Arc<IconData>,
 }
 
 impl App {
-    fn new(ctx: &Context, hidden: bool) -> Self {
+    fn new(ctx: &Context, hidden: bool, icon: Arc<IconData>) -> Self {
         kit::install(ctx);
         win::move_glassview_settings();
         let settings_file = win::settings_file();
@@ -176,7 +240,7 @@ impl App {
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 } };
+        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, on_air: None, on_air_asked: 0.0, quitting: false, hide: if hidden { 2 } else { 0 }, controls: Controls::default(), icon };
         app.sync_api();
         app
     }
@@ -559,11 +623,15 @@ impl App {
         let ctx = ui.ctx().clone();
         let zoom = ctx.zoom_factor();
         let wanted = zoom_for(ctx.content_rect().size() * zoom);
-        if (wanted - zoom).abs() > 0.005 {
+        let zooming = (wanted - zoom).abs() > 0.005;
+        if zooming {
             ctx.set_zoom_factor(wanted);
         }
 
         draw(ui, state);
+        if !(zooming && self.controls.window.is_none()) {
+            pop_out(ui.ctx(), state, &mut self.controls, &self.icon);
+        }
 
         for action in std::mem::take(&mut state.actions) {
             match action {
@@ -887,9 +955,9 @@ fn main() -> eframe::Result {
     }
     // "--hidden" is how Windows starts us at sign-in: straight to the tray.
     let hidden = std::env::args().any(|arg| arg == "--hidden");
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG");
-    let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
-    eframe::run_native(concat!("Kaleido v", env!("CARGO_PKG_VERSION")), eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
+    let icon = Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG"));
+    let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon.clone()).with_visible(!hidden);
+    eframe::run_native(TITLE, eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden, icon)))))
 }
 
 /// The window's content scales with the window, as a picture does, by one
@@ -1192,6 +1260,31 @@ mod shots {
         page(Page::Studio);
         state.borrow_mut().popped = true;
         shot(design, "popped.png");
+        let window_shot = |name: &str, menu: Option<&str>| {
+            let height = std::cell::Cell::new(chrome::CONTROLS_SIZE.y);
+            for last in [false, true] {
+                let mut step = 0;
+                let mut harness = egui_kittest::Harness::builder().with_size(vec2(chrome::CONTROLS_SIZE.x, height.get())).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+                    let state = &mut *state.borrow_mut();
+                    step += 1;
+                    if step == 1 {
+                        return kit::install(ui.ctx());
+                    }
+                    if let Some(menu) = menu.filter(|_| step == 2) {
+                        ui.ctx().data_mut(|data| data.insert_temp(chrome::id(menu).with("menu"), true));
+                    }
+                    height.set(chrome::window(ui, state));
+                    state.actions.clear();
+                });
+                harness.run_steps(4);
+                if last {
+                    harness.render().unwrap().save(out.join(name)).unwrap();
+                }
+            }
+        };
+        window_shot("popped-window.png", None);
+        window_shot("popped-window-menu.png", Some("screenshot"));
+        assert!(state.borrow().popped, "drawing the window leaves it popped out");
         page(Page::Home);
         shot(design, "home-popped.png");
         state.borrow_mut().popped = false;

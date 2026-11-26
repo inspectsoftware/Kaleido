@@ -103,6 +103,9 @@ pub mod ico {
     pub const TAG: &str = "\u{E8EC}";
     pub const EDIT: &str = "\u{E70F}";
     pub const ADD: &str = "\u{E710}";
+    pub const PIN: &str = "\u{E718}";
+    pub const PINNED: &str = "\u{E840}";
+    pub const DOCK: &str = "\u{E90E}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }
@@ -788,7 +791,7 @@ pub fn menu(ui: &Ui, resp: &Response, r: Rect, title: &str, items: &[(&str, &str
         let window = ui.ctx().content_rect();
         let below = r.bottom() + 6.0 + height <= window.bottom();
         let x = if r.left() + width + 14.0 > window.right() - 8.0 { r.right() - width - 14.0 } else { r.left() };
-        let at = if below { pos2(x, r.bottom() + 6.0) } else { pos2(x, r.top() - 6.0 - height) };
+        let at = if below { pos2(x, r.bottom() + 6.0) } else { pos2(x, (r.top() - 6.0 - height).max(window.top() + 6.0)) };
         let list = Area::new(id.with("list")).order(Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             Frame::new()
                 .fill(MENU)
