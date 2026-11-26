@@ -168,11 +168,11 @@ wait until the engine is competitive.
 | Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 2160p, 1440p, 1080p, 720p; only sizes below the display's are offered |
 | Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, on any display (the owner asked for 240 to be there). Above the display's own rate the extra frames are repeats, which the setting says. Measured: 240 fps holds at 720p on the NVIDIA GPU and runs at 215 to 240 at 1080p; the AMD integrated GPU's encoder reaches about 200 at 720p |
 | Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Kaleido's own thumbnails and trimming work without |
-| Container | MP4, MKV, MOV | `[~]` MP4 |
+| Container | MP4, MKV, MOV | `[x]` MP4 (fragmented ISO BMFF), MKV (pure-Rust crash-safe EBML/Matroska with H.264/HEVC/AV1, HDR10 colour metadata, named AAC/PCM audio tracks and chapter bookmarks), and QuickTime MOV (`qt  ` brand) for both recordings and clips, all probed and listed in Library |
 | Bitrate | Custom and automatic | `[x]` VBR, CQP (constant quality) and CBR rate control; automatic bitrate or custom ceiling from 6 to 100 Mb/s |
 | Color | SDR, HDR10 where supported | `[x]` SDR with automatic GPU tone-mapping on HDR displays, plus optional 10-bit HDR10 (BT.2020 PQ + `colr` box) for HEVC/AV1 with automatic SDR fallback |
-| Scaling | Bilinear, bicubic, Lanczos | `[~]` the GPU's default |
-| Quality | Performance, balanced, quality, lossless | `[~]` Low, Medium, High |
+| Scaling | Bilinear, bicubic, Lanczos | `[x]` GPU Bilinear (`ID3D11VideoProcessor`), Catmull-Rom Bicubic (4-tap HLSL), and Lanczos-3 (6-tap HLSL) separable downscalers on the Capture page |
+| Quality | Performance, balanced, quality, lossless | `[x]` Low, Medium, High, and Lossless (near-lossless high-bitrate / CQP 96) for both instant replay and recordings |
 
 - [x] Variable and constant frame rate as separate choices: Constant (CFR) repeats missed slots for editor A/V sync; Variable (VFR) skips stalled frames
 
@@ -193,14 +193,14 @@ wait until the engine is competitive.
       the others go on. Checked with a display and a window, not on
       three 2K displays
 - [x] Replay bookmarks: a clip carries every bookmark it reaches back to
-- [ ] Automatic replay segmentation
+- [x] Automatic recording segmentation: optional keyframe-aligned file splitting (Off, 5, 15, 30, 60 min) on the Recording page, seamlessly rotating files with zero dropped frames
 - [x] Automatic game-specific replay folders
 - [~] Replay storage limits: automatic. 1 GB in memory; on disk it always leaves 4 GB
       free. Not yet a setting
 - [x] Storage usage indicator
 - [~] Buffer health monitoring: encoded frame rate and dropped frames
 - [x] Automatic buffer recovery
-- [ ] Replay preview
+- [x] Replay preview: click or drag across the live instant-replay buffer bar (or click Peek) to decode and preview that point in the replay buffer directly inside the Studio preview tile, with one click back to live
 - [x] Replay trimming: the library's trim view
 - [~] Save replay as GIF: from the trim view, the part between the two ends, up to
       30 s, 15 pictures a second, 480 pixels at most. For videos Windows can decode:

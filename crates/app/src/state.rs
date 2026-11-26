@@ -15,6 +15,8 @@ pub enum Action {
     /// Hold the recording, or go on with it.
     Pause,
     Clip,
+    /// Peek a decoded frame `back` seconds ago inside the live instant-replay buffer.
+    PreviewReplay(Duration),
     /// Of the whole display, or of just the window in front.
     Screenshot { window: bool },
     /// Drag a one-off rectangle on screen to save a region screenshot.
@@ -269,6 +271,9 @@ pub struct State {
     pub rec_still: Option<eframe::egui::TextureHandle>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
     pub scrub: f32,
+    /// Decoded live replay-buffer preview frame `(texture, seconds_back, received_at)` and last request time.
+    pub replay_preview: Option<(TextureHandle, Duration, f64)>,
+    pub replay_preview_asked: f64,
     /// When the countdown ends and the recording starts, if one is running.
     pub countdown: Option<f64>,
     /// The newest message, when it appeared, and whether it is bad news.
@@ -352,6 +357,8 @@ impl State {
             pip_camera: None,
             app_gains: HashMap::new(),
             scrub: 0.0,
+            replay_preview: None,
+            replay_preview_asked: -10.0,
             countdown: None,
             toast: None,
             t: 0.0,
@@ -675,7 +682,7 @@ impl State {
             height: SIZES[self.chosen("video.size")],
             fps: RATES[self.chosen("video.rate")],
             codec: CODECS[self.chosen("video.codec")],
-            quality: [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")],
+            quality: [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("video.quality")],
             cursor: self.get("video.cursor") == 1,
             clicks: self.get("video.clicks") == 1,
             replay: (self.get("replay.on") == 1).then(|| self.replay_length()),
@@ -710,9 +717,12 @@ impl State {
             ducking_db: [None, Some(-6.0), Some(-12.0)][self.get("mic.duck")],
             vst3_plugin: self.vst3_plugin.clone(),
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
-            rate_control: rate_control(self.get("video.rc"), [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")]),
+            rate_control: rate_control(self.get("video.rc"), [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("video.quality")]),
             cfr: self.get("video.cfr") == 0,
             hdr: self.get("video.hdr") == 1,
+            container: [kaleido_engine::Container::Mp4, kaleido_engine::Container::Mkv, kaleido_engine::Container::Mov][self.get("video.container")],
+            scale_filter: [kaleido_engine::ScaleFilter::Bilinear, kaleido_engine::ScaleFilter::Bicubic, kaleido_engine::ScaleFilter::Lanczos][self.get("video.scale")],
+            segment_duration: [None, Some(300), Some(900), Some(1800), Some(3600)][self.get("rec.split")].map(Duration::from_secs),
             resize: [kaleido_engine::Resize::Fit, kaleido_engine::Resize::Stretch, kaleido_engine::Resize::NewFile][self.get("video.resize")],
             extra_sources: self.engine_extras(),
             main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
@@ -783,11 +793,12 @@ impl State {
             height: SIZES[self.chosen("rec.size")],
             fps: RATES[self.chosen("rec.rate")],
             codec: CODECS[self.chosen("rec.codec")],
-            quality: [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")],
+            quality: [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("rec.quality")],
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("rec.bitrate")].map(|megabits: u32| megabits * 1_000_000),
-            rate_control: rate_control(self.get("rec.rc"), [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")]),
+            rate_control: rate_control(self.get("rec.rc"), [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("rec.quality")]),
             cfr: self.get("rec.cfr") == 0,
             hdr: self.get("rec.hdr") == 1,
+            container: [kaleido_engine::Container::Mp4, kaleido_engine::Container::Mkv, kaleido_engine::Container::Mov][self.get("rec.container")],
             system_audio: self.get("rec.system") == 1,
             microphone: self.get("rec.mic") == 1,
             separate_audio: self.get("rec.tracks") != 0,
@@ -796,7 +807,7 @@ impl State {
             pcm_audio: self.get("rec.arate") == 3,
         };
         // The same as instant replay's: one encoder serves both, and the card keeps one free.
-        let same = ["size", "rate", "codec", "quality", "rc", "bitrate", "cfr", "hdr"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
+        let same = ["size", "rate", "codec", "container", "quality", "rc", "bitrate", "cfr", "hdr"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
             && [("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")].iter().all(|(a, b)| self.get(a) == self.get(b));
         (!same || own_part).then_some(profile)
     }
@@ -1138,7 +1149,7 @@ impl State {
             }
         }
         if !text.contains("rec.size=") {
-            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.rc", "video.rc"), ("rec.bitrate", "video.bitrate"), ("rec.cfr", "video.cfr"), ("rec.hdr", "video.hdr"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
+            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.container", "video.container"), ("rec.quality", "video.quality"), ("rec.rc", "video.rc"), ("rec.bitrate", "video.bitrate"), ("rec.cfr", "video.cfr"), ("rec.hdr", "video.hdr"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
                 self.values.insert(own, self.values[shared]);
             }
         }
@@ -1307,6 +1318,7 @@ fn rate_control(mode: usize, quality: Quality) -> kaleido_engine::RateControl {
             Quality::Low => 55,
             Quality::Medium => 72,
             Quality::High => 85,
+            Quality::Lossless => 96,
         }),
         2 => kaleido_engine::RateControl::Cbr,
         _ => kaleido_engine::RateControl::Vbr,
@@ -1339,14 +1351,15 @@ pub fn scan_folder(folder: &Path) -> Vec<Item> {
         .chain(below)
         .filter_map(|path| {
             let meta = path.metadata().ok()?;
-            let ending = path.extension()?.to_str()?.to_owned();
-            let known = matches!(ending.as_str(), "mp4" | "png" | "jpg" | "gif");
+            let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+            let video = matches!(ending.as_str(), "mp4" | "mkv" | "mov" | "webm");
+            let known = video || matches!(ending.as_str(), "png" | "jpg" | "gif");
             let stem = path.file_stem()?.to_str()?;
             // Files made before 0.25, when Kaleido was called Glassview, carry the old name.
             let name = stem.strip_prefix("Kaleido ").or(stem.strip_prefix("Glassview ")).unwrap_or(stem).to_owned();
             let app = path.parent().filter(|dir| *dir != folder).and_then(|dir| dir.file_name()).map_or(String::new(), |dir| dir.to_string_lossy().into_owned());
             let kind = match stamp(&name) {
-                _ if ending != "mp4" => FileKind::Screenshot,
+                _ if !video => FileKind::Screenshot,
                 Some(at) if name[..at].trim_end().ends_with("Clip") => FileKind::Clip,
                 _ => FileKind::Recording,
             };
@@ -1883,5 +1896,43 @@ mod tests {
         assert_eq!(pip.place, kaleido_engine::Place::TopLeft);
         assert_eq!(pip.shape, kaleido_engine::PipShape::Circle);
         assert!(pip.chroma_key);
+    }
+
+    #[test]
+    fn containers_lossless_scaling_split_and_library_formats_work() {
+        let file = std::env::temp_dir().join(format!("kaleido-m42-settings-{}.txt", std::process::id()));
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("video.container", 1); // MKV
+        s.set("rec.container", 2); // MOV
+        s.set("video.quality", 3); // Lossless
+        s.set("video.rc", 1); // CQP
+        s.set("video.scale", 2); // Lanczos
+        s.set("rec.split", 2); // 15 min
+        s.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let cfg = loaded.settings();
+        assert_eq!(cfg.container, kaleido_engine::Container::Mkv);
+        assert_eq!(cfg.quality, Quality::Lossless);
+        assert_eq!(cfg.rate_control, kaleido_engine::RateControl::Quality(96));
+        assert_eq!(cfg.scale_filter, kaleido_engine::ScaleFilter::Lanczos);
+        assert_eq!(cfg.segment_duration, Some(Duration::from_secs(900)));
+        assert_eq!(cfg.record.as_ref().map(|r| r.container), Some(kaleido_engine::Container::Mov));
+
+        let dir = std::env::temp_dir().join(format!("kaleido-m42-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Game Clip 2026-11-20 10-00-00.mkv", "Game 2026-11-20 11-00-00.mov", "Clip 2026-11-20 12-00-00.webm", "Shot 2026-11-20 12-00-01.png"] {
+            std::fs::write(dir.join(name), b"test").unwrap();
+        }
+        let items = scan_folder(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(items.len(), 4);
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("mkv") && i.kind == FileKind::Clip));
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("mov") && i.kind == FileKind::Recording));
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("webm") && i.kind == FileKind::Clip));
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("png") && i.kind == FileKind::Screenshot));
     }
 }

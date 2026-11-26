@@ -32,6 +32,7 @@ mod extra;
 mod fmp4;
 mod gif;
 mod hdr;
+mod mkv;
 mod mux;
 mod ocr;
 mod offline;
@@ -43,6 +44,7 @@ mod probe;
 mod reader;
 pub mod replay;
 mod rtmp;
+mod scaler;
 mod shrink;
 mod sound;
 mod stage;
@@ -161,11 +163,40 @@ pub enum WindowBackdrop {
     ChromaGreen,
 }
 
+/// Output file container format for recordings and clips.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Container {
+    #[default]
+    Mp4,
+    Mkv,
+    Mov,
+}
+
+impl Container {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Mkv => "mkv",
+            Self::Mov => "mov",
+        }
+    }
+}
+
+/// GPU downscaling filter when output resolution is smaller than source resolution.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ScaleFilter {
+    #[default]
+    Bilinear,
+    Bicubic,
+    Lanczos,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
     Low,
     Medium,
     High,
+    Lossless,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -181,6 +212,12 @@ pub struct Settings {
     /// the engine says so in an event and uses H.264.
     pub codec: Codec,
     pub quality: Quality,
+    /// Output container format for clips and recordings (MP4, MKV, or MOV).
+    pub container: Container,
+    /// GPU downscaling filter (Bilinear, Bicubic, or Lanczos-3) when output is smaller than source.
+    pub scale_filter: ScaleFilter,
+    /// Optional automatic recording split duration (e.g. 5, 15, 30, 60 min); `None` records one file.
+    pub segment_duration: Option<Duration>,
     /// Draw the mouse pointer into the video.
     pub cursor: bool,
     /// Draw a ring round the pointer at each mouse click. Displays only: in a
@@ -304,6 +341,9 @@ impl Default for Settings {
             fps: 60,
             codec: Codec::H264,
             quality: Quality::Medium,
+            container: Container::Mp4,
+            scale_filter: ScaleFilter::Bilinear,
+            segment_duration: None,
             cursor: true,
             clicks: false,
             replay: None,
@@ -379,6 +419,7 @@ pub struct RecordProfile {
     pub fps: u32,
     pub codec: Codec,
     pub quality: Quality,
+    pub container: Container,
     pub bitrate: Option<u32>,
     pub rate_control: RateControl,
     pub cfr: bool,
@@ -401,6 +442,7 @@ impl Settings {
             fps: record.fps,
             codec: record.codec,
             quality: record.quality,
+            container: record.container,
             bitrate: record.bitrate,
             rate_control: record.rate_control,
             cfr: record.cfr,
@@ -438,6 +480,8 @@ pub enum Command {
     Pause(bool),
     /// Save the newest `last` of the replay buffer as a clip.
     SaveClip { last: Duration },
+    /// Decode one preview frame from the live replay buffer at `back` before the newest moment.
+    PreviewReplay { back: Duration },
     /// Of the whole source, or of just the window in front.
     Screenshot { window: bool },
     /// One-off cropped screenshot of `part` (`[left, top, width, height]`) on `display`
@@ -512,6 +556,8 @@ pub enum Event {
     ScreenshotSaved(PathBuf),
     /// Recognized text extracted from an OCR region snip.
     OcrText(String),
+    /// Decoded preview picture from the live replay buffer at `back` before the newest moment.
+    ReplayPreview { width: usize, height: usize, rgba: Vec<u8>, back: Duration },
     Bookmarked,
     /// A command, or the engine itself, hit a problem. The text is for the user.
     Failed(String),

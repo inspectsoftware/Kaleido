@@ -1707,7 +1707,7 @@ fn replay_and_recording_have_their_own_picture() {
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
         main_roles: Default::default(),
-        record: Some(kaleido_engine::RecordProfile { part: None, whole_or_part: false, height: Some(720), fps: 30, codec: codec(), quality: Quality::Low, bitrate: None, rate_control: kaleido_engine::RateControl::Vbr, cfr: true, hdr: false, system_audio: true, microphone: false, separate_audio: true, program_tracks: 0, audio_kilobits: 128, pcm_audio: false }),
+        record: Some(kaleido_engine::RecordProfile { part: None, whole_or_part: false, height: Some(720), fps: 30, codec: codec(), quality: Quality::Low, bitrate: None, rate_control: kaleido_engine::RateControl::Vbr, cfr: true, hdr: false, container: kaleido_engine::Container::Mp4, system_audio: true, microphone: false, separate_audio: true, program_tracks: 0, audio_kilobits: 128, pcm_audio: false }),
         stage_sound: None,
         ..Default::default()
     };

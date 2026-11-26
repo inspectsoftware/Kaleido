@@ -205,7 +205,7 @@ fn run(inbox: Receiver<ToExtra>, shared: Arc<Shared>, state: Arc<Mutex<SourceSta
             match Feed::open(&settings, source, epoch) {
                 Ok(mut opened) => {
                     if std::mem::take(&mut resume) {
-                        match pipeline::files(&settings, "", "mp4", &[opened.name.clone()]) {
+                        match pipeline::files(&settings, "", settings.for_recording().container.extension(), &[opened.name.clone()]) {
                             Ok(mut paths) => opened.record(paths.remove(1), &settings, &shared, &mut writers),
                             Err(e) => shared.fail(format!("{}: cannot record to {}: {e}", opened.name, settings.folder.display())),
                         }

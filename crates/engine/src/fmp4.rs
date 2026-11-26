@@ -74,24 +74,28 @@ impl Fmp4 {
         Self::start_with_pcm(File::create(path)?, video, audio, false)
     }
 
-    /// Creates the file with either AAC (`pcm == false`) or uncompressed 16-bit
-    /// 48 kHz stereo PCM (`sowt`, `pcm == true`) audio tracks.
-    pub fn create_with_pcm(path: &Path, video: &VideoFormat, audio: &[String], pcm: bool) -> io::Result<Self> {
-        Self::start_with_pcm(File::create(path)?, video, audio, pcm)
+    /// Creates an MP4 (`mov == false`) or QuickTime MOV (`mov == true`) file.
+    pub fn create_with_options(path: &Path, video: &VideoFormat, audio: &[String], pcm: bool, mov: bool) -> io::Result<Self> {
+        Self::start_with_options(File::create(path)?, video, audio, pcm, mov)
     }
 
     /// Writes the header into `file`, which must be open for writing and empty,
     /// and goes on writing pieces into it.
     pub fn start(file: File, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
-        Self::start_with_pcm(file, video, audio, false)
+        Self::start_with_options(file, video, audio, false, false)
     }
 
-    pub fn start_with_pcm(mut file: File, video: &VideoFormat, audio: &[String], pcm: bool) -> io::Result<Self> {
+    pub fn start_with_pcm(file: File, video: &VideoFormat, audio: &[String], pcm: bool) -> io::Result<Self> {
+        Self::start_with_options(file, video, audio, pcm, false)
+    }
+
+    pub fn start_with_options(mut file: File, video: &VideoFormat, audio: &[String], pcm: bool, mov: bool) -> io::Result<Self> {
         let audio_tracks = audio.len();
         let mut head = Vec::new();
         let mut length_at = 0;
         let mut chpl_at = 0;
-        boxed(&mut head, b"ftyp", |b| b.extend_from_slice(b"iso5\0\0\0\x01iso5iso6mp41"));
+        let brand: &[u8] = if mov { b"qt  \0\0\0\0qt  iso5" } else { b"iso5\0\0\0\x01iso5iso6mp41" };
+        boxed(&mut head, b"ftyp", |b| b.extend_from_slice(brand));
         boxed(&mut head, b"moov", |b| {
             full(b, b"mvhd", 0, 0, |b| {
                 put(b, &[0u32, 0, 1000, 0, 0x0001_0000]);
@@ -395,36 +399,10 @@ fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
         b.extend_from_slice(&[0, 1]);
         b.extend_from_slice(&[0; 32]);
         b.extend_from_slice(&[0, 0x18, 0xFF, 0xFF]);
-        let sets = |kind: u8| units(&video.header).filter(move |unit| unit_kind(unit, video.codec) == kind).collect::<Vec<_>>();
         match video.codec {
             Codec::H264 => boxed(b, b"avcC", |b| b.extend_from_slice(&avc_config(&video.header))),
-            Codec::Av1 => boxed(b, b"av1C", |b| {
-                let mut summary = av1_summary(&video.header);
-                if video.hdr {
-                    summary[2] |= 0x40;
-                }
-                b.extend_from_slice(&summary);
-                b.extend_from_slice(&video.header);
-            }),
-            Codec::Hevc => boxed(b, b"hvcC", |b| {
-                // Profile, tier and level: twelve bytes that sit right after the
-                // SPS's two-byte unit header and its first byte.
-                let level = sets(33).first().map(|sps| unescaped(&sps[2..])).filter(|sps| sps.len() >= 13).map_or(vec![1; 12], |sps| sps[1..13].to_vec());
-                b.push(1);
-                b.extend_from_slice(&level);
-                // 4:2:0, 8-bit (`0xF8`) or 10-bit (`0xFA`), one layer, lengths are 4 bytes.
-                let depth = if video.hdr { 0xFA } else { 0xF8 };
-                b.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, depth, depth, 0, 0, 0x0F, 3]);
-                for kind in [32, 33, 34] {
-                    let units = sets(kind);
-                    b.push(0x80 | kind);
-                    b.extend_from_slice(&(units.len() as u16).to_be_bytes());
-                    for unit in units {
-                        b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
-                        b.extend_from_slice(unit);
-                    }
-                }
-            }),
+            Codec::Av1 => boxed(b, b"av1C", |b| b.extend_from_slice(&av1_config(&video.header, video.hdr))),
+            Codec::Hevc => boxed(b, b"hvcC", |b| b.extend_from_slice(&hevc_config(&video.header, video.hdr))),
         }
         if video.hdr {
             // ISO/IEC 14496-12 `colr` (nclx): BT.2020 primaries (9), ST.2084 PQ (16), BT.2020 NCL matrix (9), studio range.
@@ -488,6 +466,39 @@ pub(crate) fn avc_config(header: &[u8]) -> Vec<u8> {
     b
 }
 
+/// Builds the ISO/IEC 14496-15 `hvcC` configuration payload from Annex B VPS/SPS/PPS units.
+pub(crate) fn hevc_config(header: &[u8], hdr: bool) -> Vec<u8> {
+    let sets = |kind: u8| units(header).filter(move |unit| unit_kind(unit, Codec::Hevc) == kind).collect::<Vec<_>>();
+    let level = sets(33).first().map(|sps| unescaped(&sps[2..])).filter(|sps| sps.len() >= 13).map_or(vec![1; 12], |sps| sps[1..13].to_vec());
+    let mut b = Vec::with_capacity(64 + header.len());
+    b.push(1);
+    b.extend_from_slice(&level);
+    let depth = if hdr { 0xFA } else { 0xF8 };
+    b.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, depth, depth, 0, 0, 0x0F, 3]);
+    for kind in [32, 33, 34] {
+        let found = sets(kind);
+        b.push(0x80 | kind);
+        b.extend_from_slice(&(found.len() as u16).to_be_bytes());
+        for unit in found {
+            b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
+            b.extend_from_slice(unit);
+        }
+    }
+    b
+}
+
+/// Builds the AV1 `av1C` configuration record from the sequence header OBU.
+pub(crate) fn av1_config(header: &[u8], hdr: bool) -> Vec<u8> {
+    let mut summary = av1_summary(header);
+    if hdr {
+        summary[2] |= 0x40;
+    }
+    let mut b = Vec::with_capacity(4 + header.len());
+    b.extend_from_slice(&summary);
+    b.extend_from_slice(header);
+    b
+}
+
 /// The four bytes that open an `av1C` box, read from the sequence header: a
 /// marker and version, the profile and level, then tier, bit depth and chroma
 /// layout. What Kaleido encodes is always 8 bits and 4:2:0.
@@ -538,7 +549,7 @@ fn av1_summary(sequence_header: &[u8]) -> [u8; 4] {
     [0x81, (profile << 5 | level) as u8, (tier << 7) as u8 | 0x0C, 0]
 }
 
-fn annex_b_to_avcc(stream: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn annex_b_to_avcc(stream: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut unit_start: Option<usize> = None;
@@ -721,7 +732,7 @@ mod tests {
     fn pcm_lossless_audio_writes_sowt_and_compact_trun() {
         let path = std::env::temp_dir().join(format!("kaleido-pcm-test-{}.mp4", std::process::id()));
         let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
-        let mut file = Fmp4::create_with_pcm(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()], true).unwrap();
+        let mut file = Fmp4::create_with_options(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()], true, false).unwrap();
         file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: vec![0, 0, 0, 1, 0x65, 1].into() }).unwrap();
         // 480 stereo 16-bit frames = 1920 bytes (10 ms at 48 kHz).
         file.write(&Packet { track: Track::Audio(0), pts: 0, duration: SECOND / 100, key: true, data: vec![0x12u8; 1920].into() }).unwrap();

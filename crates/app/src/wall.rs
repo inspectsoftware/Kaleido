@@ -1123,7 +1123,8 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
     // The picture covers the tile; while a part of it is being marked, all of it shows.
     let mut shown = None;
     let m = mode();
-    let picture = picture(s, m);
+    let replay_peek = (m == 0 && !marking).then(|| s.replay_preview.as_ref().filter(|(_, _, at)| s.t - *at < 6.0).map(|(tex, back, _)| (tex.clone(), *back))).flatten();
+    let picture = replay_peek.as_ref().map(|(tex, _)| tex.clone()).or_else(|| picture(s, m));
     let marking = marking && m == 0;
     match (&s.snap.problem, picture.as_ref()) {
         (Some(problem), _) => {
@@ -1172,6 +1173,13 @@ fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
     if let Some(time) = s.snap.streaming {
         let words = if s.snap.stream_live { format!("LIVE {}", kit::mmss(time.as_secs() as u32)) } else { "CONNECTING TO THE STREAM".to_owned() };
         kit::badge(ui, pos2(r.left() + 14.0, y), if s.snap.stream_live { RED } else { DIM }, &words);
+        y += 30.0;
+    }
+    if let Some((_, back)) = replay_peek {
+        let label = format!("REPLAY -{} · Back to live", kit::mmss(back.as_secs() as u32));
+        if chip(ui, pos2(r.left() + 14.0, y), Align2::LEFT_TOP, "", &label, Ch::On, "replay-peek-live").clicked() {
+            s.replay_preview = None;
+        }
         y += 30.0;
     }
     if s.snap.frozen {
@@ -1267,8 +1275,25 @@ fn t_replay(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         s.set("replay.length", i);
     }
 
-    // The buffer's level: how full of its length it is.
+    // The buffer's level: how full of its length it is. Click or drag to preview that point in the buffer.
     let bar = Rect::from_min_size(pos2(b.left(), b.top() + 56.0), vec2(b.width() - save_w - 18.0, 12.0));
+    let bar_resp = ui.interact(bar.expand2(vec2(0.0, 5.0)), Id::NULL.with("replay-bar-peek"), Sense::click_and_drag());
+    if live && (bar_resp.hovered() || bar_resp.dragged()) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if live && kept >= 2 && (bar_resp.clicked() || bar_resp.dragged()) {
+        if let Some(pos) = bar_resp.interact_pointer_pos() {
+            let frac = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+            let back_secs = ((1.0 - frac) * kept as f32).round().clamp(1.0, kept as f32) as u64;
+            if bar_resp.clicked() || s.t - s.replay_preview_asked > 0.25 {
+                s.replay_preview_asked = s.t;
+                s.actions.push(Action::PreviewReplay(std::time::Duration::from_secs(back_secs)));
+            }
+        }
+    }
+    if live {
+        bar_resp.on_hover_text("Click or drag to preview a moment in the instant-replay buffer");
+    }
     let cells = ((bar.width() / 8.0) as usize).max(8);
     let fill = (kept as f32 / len as f32).min(1.0);
     for i in 0..cells {
@@ -1304,11 +1329,27 @@ fn t_replay(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     }
 
     let saves = val(s, "replay.hotkey").replace("The last ", "Last ").replace("Everything kept", "All kept");
-    let (_, clicked) = chips(ui, pos2(b.left(), b.bottom() - 24.0), b.right(), &[("Key saves", saves, Ch::Val), ("", "Sound".into(), if on(s, "replay.sound") { Ch::On } else { Ch::Off }), ("Then", val(s, "replay.after"), Ch::Val)], "replay");
+    let peeking = s.replay_preview.as_ref().is_some_and(|(_, _, at)| s.t - *at < 6.0);
+    let (_, clicked) = chips(ui, pos2(b.left(), b.bottom() - 24.0), b.right(), &[
+        ("Key saves", saves, Ch::Val),
+        ("", if peeking { "Live".into() } else { "Peek".into() }, if peeking { Ch::On } else { Ch::Val }),
+        ("", "Sound".into(), if on(s, "replay.sound") { Ch::On } else { Ch::Off }),
+        ("Then", val(s, "replay.after"), Ch::Val),
+    ], "replay");
     match clicked {
         Some(0) => s.open = Some(T::Replay),
-        Some(1) => s.set("replay.sound", 1 - s.get("replay.sound")),
-        Some(2) => cycle(s, "replay.after"),
+        Some(1) => {
+            if peeking {
+                s.replay_preview = None;
+            } else if live && kept >= 2 {
+                s.replay_preview_asked = s.t;
+                s.actions.push(Action::PreviewReplay(std::time::Duration::from_secs((kept / 2).clamp(2, 15))));
+            } else {
+                s.say("Instant replay needs at least 2 seconds buffered to preview", true);
+            }
+        }
+        Some(2) => s.set("replay.sound", 1 - s.get("replay.sound")),
+        Some(3) => cycle(s, "replay.after"),
         _ => {}
     }
 }
@@ -1589,6 +1630,7 @@ fn t_video(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     }
     let on_off = |yes: bool| if yes { Ch::On } else { Ch::Off };
     let (_, clicked) = chips(ui, pos2(b.left(), b.top() + 76.0), b.right(), &[
+        ("", val(s, k("video.container", "rec.container")), Ch::Val),
         ("", val(s, k("video.rc", "rec.rc")), Ch::Val),
         ("Bit rate", val(s, k("video.bitrate", "rec.bitrate")), Ch::Val),
         ("Size changes", val(s, "video.resize"), Ch::Val),
@@ -1596,11 +1638,12 @@ fn t_video(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         ("", "Clicks".into(), on_off(on(s, "video.clicks"))),
     ], "video");
     match clicked {
-        Some(0) => cycle(s, k("video.rc", "rec.rc")),
-        Some(1) => s.open = Some(T::Video),
-        Some(2) => cycle(s, "video.resize"),
-        Some(3) => s.set("video.cursor", 1 - s.get("video.cursor")),
-        Some(4) => s.set("video.clicks", 1 - s.get("video.clicks")),
+        Some(0) => cycle(s, k("video.container", "rec.container")),
+        Some(1) => cycle(s, k("video.rc", "rec.rc")),
+        Some(2) => s.open = Some(T::Video),
+        Some(3) => cycle(s, "video.resize"),
+        Some(4) => s.set("video.cursor", 1 - s.get("video.cursor")),
+        Some(5) => s.set("video.clicks", 1 - s.get("video.clicks")),
         _ => {}
     }
 }

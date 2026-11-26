@@ -489,6 +489,9 @@ pub fn marks(folder: &Path, of: &Path) -> Vec<Duration> {
     if !sidecar.is_empty() {
         return sidecar;
     }
+    if of.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mkv") || e.eq_ignore_ascii_case("webm")) {
+        return crate::probe::read_mkv_chapters(of);
+    }
     crate::probe::read_mp4_chapters(of)
 }
 

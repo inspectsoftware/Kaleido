@@ -74,7 +74,8 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.size", "Output resolution", "Scaled on the GPU before encoding. Sizes above the display's are not offered", Ctl::Drop(&["Source", "2160p", "1440p", "1080p", "720p"]), 0),
             item("video.rate", "Frame rate", "A rate above the display's own records repeated pictures: Windows shows no more than the display does. What is really encoded is under the preview", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
             item("video.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
-            item("video.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate: 240 fps takes about two and a half times as much, not four", Ctl::Seg(&["Low", "Medium", "High"]), 2),
+            item("video.container", "File container", "MP4 plays everywhere. MKV is crash-safe and open-standard. MOV uses QuickTime packaging for NLEs like Premiere and DaVinci Resolve", Ctl::Seg(&["MP4", "MKV", "MOV"]), 0),
+            item("video.quality", "Quality", "About 9, 17, 35 and 80 Mb/s (near-lossless) at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate", Ctl::Seg(&["Low", "Medium", "High", "Lossless"]), 2),
             item("video.rc", "Rate control", "VBR saves disk on calm scenes and spends bits on fast motion. CQP targets constant visual quality. CBR holds a steady bit rate", Ctl::Seg(&["VBR", "CQP", "CBR"]), 0),
             item("video.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
             item("video.cfr", "Frame timing", "Constant (CFR) repeats missed slots so editors like Premiere Pro never drift audio. Variable (VFR) skips stalled frames", Ctl::Seg(&["Constant (CFR)", "Variable (VFR)"]), 0),
@@ -94,12 +95,14 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ("Recording", &[
         ("", &[
             item("rec.countdown", "Countdown before recording", "For the Record button. The hotkey always starts at once", Ctl::Seg(&["Off", "3 s", "5 s"]), 0),
+            item("rec.split", "Automatic file splitting", "Seamlessly rolls long recordings into numbered files on a keyframe with zero dropped frames", Ctl::Seg(&["Off", "5 min", "15 min", "30 min", "60 min"]), 0),
         ]),
         ("Picture", &[
             item("rec.size", "Output resolution", "Of recordings. Scaled on the GPU before encoding. Sizes above the source's are not offered", Ctl::Drop(&["Source", "2160p", "1440p", "1080p", "720p"]), 0),
             item("rec.rate", "Frame rate", "A rate above the display's own records repeated pictures: Windows shows no more than the display does. What is really encoded is under the preview", Ctl::Drop(&["24 fps", "30 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"]), 2),
             item("rec.codec", "Codec", "H.264 plays everywhere. HEVC makes smaller files at the same quality, AV1 smaller still; Windows needs an extra codec to play either. Only what this PC's graphics cards can encode is offered", Ctl::Seg(&["H.264", "HEVC", "AV1"]), 0),
-            item("rec.quality", "Quality", "About 9, 17 and 35 Mb/s at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate: 240 fps takes about two and a half times as much, not four", Ctl::Seg(&["Low", "Medium", "High"]), 2),
+            item("rec.container", "File container", "MP4 plays everywhere. MKV is crash-safe and open-standard. MOV uses QuickTime packaging for NLEs like Premiere and DaVinci Resolve", Ctl::Seg(&["MP4", "MKV", "MOV"]), 0),
+            item("rec.quality", "Quality", "About 9, 17, 35 and 80 Mb/s (near-lossless) at 1080p60. Above 60 fps the bit rate grows more slowly than the frame rate", Ctl::Seg(&["Low", "Medium", "High", "Lossless"]), 2),
             item("rec.rc", "Rate control", "VBR saves disk on calm scenes and spends bits on fast motion. CQP targets constant visual quality. CBR holds a steady bit rate", Ctl::Seg(&["VBR", "CQP", "CBR"]), 0),
             item("rec.bitrate", "Bit rate", "Automatic follows Quality, the picture size and the frame rate. A set rate is the most the video may use; a still screen uses less", Ctl::Drop(&["Automatic", "6 Mb/s", "10 Mb/s", "16 Mb/s", "25 Mb/s", "40 Mb/s", "60 Mb/s", "100 Mb/s"]), 0),
             item("rec.cfr", "Frame timing", "Constant (CFR) repeats missed slots so editors like Premiere Pro never drift audio. Variable (VFR) skips stalled frames", Ctl::Seg(&["Constant (CFR)", "Variable (VFR)"]), 0),
@@ -153,6 +156,7 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("video.keys", "Keystroke overlay", "Draws pressed keys and mouse buttons in the bottom-left corner of the video (automatically hidden when Privacy shield is active)", Ctl::Toggle, 0),
             item("video.telemetry", "Cursor telemetry (.cursor.json)", "Saves normalized cursor positions and clicks beside each recording and clip for automated zoom editors", Ctl::Toggle, 0),
             item("video.backdrop", "Transparent windows", "How transparent areas of a captured window are composited", Ctl::Seg(&["Original", "Solid black", "Chroma green"]), 0),
+            item("video.scale", "Downscale filter", "GPU filter used when scaling capture to a lower output resolution. Bicubic and Lanczos preserve sharp UI text and HUD edges", Ctl::Seg(&["Bilinear", "Bicubic", "Lanczos"]), 0),
             item("video.resize", "When the picture changes size", "A game switching resolution, say 2560×1440 to a stretched 1280×960, or a window being resized. Fit and Stretch keep one file at its first size; Stretch fills it, as stretched games look to the player", Ctl::Seg(&["Fit", "Stretch", "New file"]), 0),
         ]),
         ("Privacy shield", &[

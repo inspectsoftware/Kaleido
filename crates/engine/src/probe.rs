@@ -31,6 +31,7 @@ pub fn probe(file: &Path) -> Option<Info> {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         match file.extension()?.to_str()?.to_lowercase().as_str() {
             "png" | "jpg" | "jpeg" | "gif" => picture(file),
+            "mkv" | "webm" => read_mkv_meta(file).or_else(|| video(file)),
             _ => video(file),
         }
     }
@@ -219,6 +220,198 @@ fn find_box<'a>(data: &'a [u8], want: &[u8; 4]) -> Option<&'a [u8]> {
     None
 }
 
+fn read_mkv_meta(file: &Path) -> Option<Info> {
+    let mut f = std::fs::File::open(file).ok()?;
+    let mut head = vec![0u8; 256 * 1024];
+    let n = f.read(&mut head).ok()?;
+    head.truncate(n);
+    parse_mkv_meta(&head)
+}
+
+/// Reads an EBML element ID and its byte length (1..=4 bytes).
+fn read_ebml_id(data: &[u8], at: usize) -> Option<(u32, usize)> {
+    let first = *data.get(at)?;
+    if first == 0 {
+        return None;
+    }
+    let width = first.leading_zeros() as usize + 1;
+    if width > 4 || at + width > data.len() {
+        return None;
+    }
+    let mut id = 0u32;
+    for i in 0..width {
+        id = (id << 8) | data[at + i] as u32;
+    }
+    Some((id, width))
+}
+
+/// Reads an EBML VINT data size (`None` payload length = unknown/streaming size).
+fn read_ebml_size(data: &[u8], at: usize) -> Option<(Option<usize>, usize)> {
+    let first = *data.get(at)?;
+    if first == 0 {
+        return None;
+    }
+    let width = first.leading_zeros() as usize + 1;
+    if width > 8 || at + width > data.len() {
+        return None;
+    }
+    let mask = if width == 8 { 0 } else { 0xFFu8 >> width };
+    let mut val = (first & mask) as u64;
+    let all_ones = (1u64 << (7 * width)) - 1;
+    for i in 1..width {
+        val = (val << 8) | data[at + i] as u64;
+    }
+    if val == all_ones {
+        Some((None, width))
+    } else {
+        Some((Some(val as usize), width))
+    }
+}
+
+fn ebml_uint(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0u64, |acc, &b| (acc << 8) | b as u64)
+}
+
+fn ebml_float(bytes: &[u8]) -> f64 {
+    match bytes.len() {
+        4 => f32::from_be_bytes(bytes.try_into().unwrap()) as f64,
+        8 => f64::from_be_bytes(bytes.try_into().unwrap()),
+        _ => 0.0,
+    }
+}
+
+/// Iterates immediate EBML children inside `data`, stopping at unknown-size elements or end.
+fn ebml_children(data: &[u8]) -> Vec<(u32, &[u8])> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < data.len() {
+        let Some((id, id_len)) = read_ebml_id(data, at) else { break };
+        let Some((size, sz_len)) = read_ebml_size(data, at + id_len) else { break };
+        let body_start = at + id_len + sz_len;
+        match size {
+            Some(len) if body_start + len <= data.len() => {
+                out.push((id, &data[body_start..body_start + len]));
+                at = body_start + len;
+            }
+            None => {
+                out.push((id, &data[body_start..]));
+                break;
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Extracts metadata (duration, dimensions, codec, audio track count & names) from MKV/WebM bytes.
+pub(crate) fn parse_mkv_meta(data: &[u8]) -> Option<Info> {
+    if data.len() < 12 || &data[..4] != &[0x1A, 0x45, 0xDF, 0xA3] {
+        return None;
+    }
+    let mut info = Info::default();
+    let mut ts_scale = 1_000_000u64;
+    let mut raw_dur = 0.0f64;
+    for (top_id, top_body) in ebml_children(data) {
+        if top_id != 0x1853_8067 {
+            continue;
+        }
+        for (seg_id, seg_body) in ebml_children(top_body) {
+            if seg_id == 0x1549_A966 {
+                for (id, body) in ebml_children(seg_body) {
+                    match id {
+                        0x2AD7_B1 => ts_scale = ebml_uint(body).max(1),
+                        0x4489 => raw_dur = ebml_float(body),
+                        _ => {}
+                    }
+                }
+            } else if seg_id == 0x1654_AE6B {
+                for (tid, tbody) in ebml_children(seg_body) {
+                    if tid != 0xAE {
+                        continue;
+                    }
+                    let (mut ttype, mut codec_id, mut name, mut w, mut h) = (0u64, String::new(), String::new(), 0u32, 0u32);
+                    for (id, body) in ebml_children(tbody) {
+                        match id {
+                            0x83 => ttype = ebml_uint(body),
+                            0x86 => codec_id = String::from_utf8_lossy(body).into_owned(),
+                            0x536E => name = String::from_utf8_lossy(body).trim().to_owned(),
+                            0xE0 => {
+                                for (vid, vbody) in ebml_children(body) {
+                                    match vid {
+                                        0xB0 => w = ebml_uint(vbody) as u32,
+                                        0xBA => h = ebml_uint(vbody) as u32,
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if ttype == 1 {
+                        info.size = (w, h);
+                        info.codec = match codec_id.as_str() {
+                            "V_MPEG4/ISO/AVC" => "H.264",
+                            "V_MPEGH/ISO/HEVC" => "HEVC",
+                            "V_AV1" => "AV1",
+                            "V_VP9" => "VP9",
+                            "V_VP8" => "VP8",
+                            _ => "",
+                        }
+                        .to_owned();
+                    } else if ttype == 2 {
+                        info.audio_tracks += 1;
+                        info.audio_track_names.push(if name.is_empty() { format!("Track {}", info.audio_tracks) } else { name });
+                    }
+                }
+            }
+        }
+    }
+    if raw_dur > 0.0 {
+        let nanos = (raw_dur * ts_scale as f64) as u64;
+        info.length = Duration::from_nanos(nanos);
+    }
+    (info.size.0 > 0 || !info.codec.is_empty()).then_some(info)
+}
+
+/// Reads Matroska `Chapters` (`0x1043A770`) timestamps from the tail of an `.mkv` file.
+pub fn read_mkv_chapters(file: &Path) -> Vec<Duration> {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(file) else { return Vec::new() };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return Vec::new() };
+    let tail_len = len.min(256 * 1024);
+    let _ = f.seek(SeekFrom::Start(len - tail_len));
+    let mut buf = vec![0u8; tail_len as usize];
+    let n = f.read(&mut buf).unwrap_or(0);
+    buf.truncate(n);
+    parse_mkv_chapters(&buf)
+}
+
+pub(crate) fn parse_mkv_chapters(data: &[u8]) -> Vec<Duration> {
+    let Some(pos) = data.windows(4).position(|w| w == [0x10, 0x43, 0xA7, 0x70]) else { return Vec::new() };
+    let mut out = Vec::new();
+    for (id, body) in ebml_children(&data[pos..]) {
+        if id != 0x1043_A770 {
+            continue;
+        }
+        for (eid, ebody) in ebml_children(body) {
+            if eid != 0x45B9 {
+                continue;
+            }
+            for (aid, abody) in ebml_children(ebody) {
+                if aid != 0xB6 {
+                    continue;
+                }
+                for (fid, fbody) in ebml_children(abody) {
+                    if fid == 0x91 {
+                        out.push(Duration::from_nanos(ebml_uint(fbody)));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +433,25 @@ mod tests {
         let (names, frag) = parse_mp4_meta(&bytes);
         assert!(frag);
         assert_eq!(names, ["Everything", "Microphone", "Discord"]);
+    }
+
+    #[test]
+    fn mkv_meta_and_chapters_roundtrip_cleanly() {
+        let path = std::env::temp_dir().join(format!("kaleido-probe-mkv-{}.mkv", std::process::id()));
+        let video = VideoFormat { codec: Codec::Av1, size: (2560, 1440), header: vec![0x0A, 0x04, 0, 0, 0, 0], hdr: false };
+        let mut mkv = crate::mkv::Mkv::create(&path, &video, &["Everything".into(), "Voice chat".into()], false).unwrap();
+        mkv.write(&Packet { track: Track::Video, pts: 0, duration: SECOND, key: true, data: vec![0x32, 1, 2].into() }).unwrap();
+        mkv.write(&Packet { track: Track::Video, pts: SECOND, duration: SECOND, key: false, data: vec![0x32, 3, 4].into() }).unwrap();
+        mkv.set_marks(&[5_000_000, 15_000_000]);
+        mkv.finish().unwrap();
+        let info = probe(&path).expect("MKV probed");
+        let chaps = read_mkv_chapters(&path);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(info.size, (2560, 1440));
+        assert_eq!(info.codec, "AV1");
+        assert_eq!(info.audio_tracks, 2);
+        assert_eq!(info.audio_track_names, ["Everything", "Voice chat"]);
+        assert_eq!(info.length, Duration::from_secs(2));
+        assert_eq!(chaps, [Duration::from_millis(500), Duration::from_millis(1500)]);
     }
 }

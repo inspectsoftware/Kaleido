@@ -447,6 +447,22 @@ impl App {
                     }
                 }
                 Event::Bookmarked => state.say("Bookmark set", false),
+                Event::ReplayPreview { width, height, rgba, back } => {
+                    let image = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
+                    let tex = match state.replay_preview.take() {
+                        Some((mut old, _, _)) if old.size() == image.size => {
+                            old.set_partial([0, 0], image, TextureOptions::LINEAR);
+                            old
+                        }
+                        Some((mut old, _, _)) => {
+                            old.set(image, TextureOptions::LINEAR);
+                            old
+                        }
+                        None => ui.ctx().load_texture("replay-preview", image, TextureOptions::LINEAR),
+                    };
+                    state.replay_preview = Some((tex, back, state.t));
+                    continue;
+                }
                 Event::Failed(why) => state.say(why, true),
             }
             // A new file may have taken the folder over its limit.
@@ -551,6 +567,7 @@ impl App {
                 },
                 Action::Pause => self.engine.send(Command::Pause(!state.snap.paused)),
                 Action::Clip => self.engine.send(Command::SaveClip { last: state.clip() }),
+                Action::PreviewReplay(back) => self.engine.send(Command::PreviewReplay { back }),
                 Action::Screenshot { window } => self.engine.send(Command::Screenshot { window }),
                 Action::SnipRegion => {
                     if self.marking.is_none() {
