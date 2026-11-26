@@ -235,7 +235,7 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
     p.rect_filled(full, 0.0, Color32::from_black_alpha(190));
     let modal = full.shrink2(vec2((full.width() * 0.07).clamp(24.0, 90.0), (full.height() * 0.07).clamp(24.0, 64.0)));
     card(ui, modal, MODAL);
-    kit::outline(p, modal, R, 1.0, BORDER_HI);
+    kit::outline(p, modal, 1.0, BORDER_HI);
     let inner = modal.shrink(14.0);
 
     // Header
@@ -264,9 +264,9 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
         let sr = trow.left(26.0);
         let swatch = Rect::from_center_size(sr.center(), vec2(20.0, 20.0));
         let hit = ui.interact(swatch.expand(3.0), ui.scope_id().with(("ann-col", i)), Sense::click());
-        ui.painter().circle_filled(swatch.center(), 8.5, Color32::from_rgb(c[0], c[1], c[2]));
+        ui.painter().rect_filled(Rect::from_center_size(swatch.center(), Vec2::splat(17.0)), 0.0, Color32::from_rgb(c[0], c[1], c[2]));
         if ed.color_idx == i {
-            ui.painter().circle_stroke(swatch.center(), 10.5, Stroke::new(1.5, TEXT));
+            ui.painter().rect_stroke(Rect::from_center_size(swatch.center(), Vec2::splat(21.0)), 0.0, Stroke::new(1.5, TEXT), StrokeKind::Middle);
         }
         if hit.clicked() {
             ed.color_idx = i;
@@ -293,9 +293,9 @@ pub fn show_modal(ui: &mut Ui, full: Rect, s: &mut State) {
 
     // Canvas
     let canvas_box = Rect::from_min_max(pos2(inner.left(), tools_r.bottom() + 10.0), pos2(inner.right(), inner.bottom() - 22.0));
-    ui.painter().rect_filled(canvas_box, R - 2.0, Color32::BLACK);
+    ui.painter().rect_filled(canvas_box, 0.0, Color32::BLACK);
     if let Some(tex) = &ed.texture {
-        let shown = picture(ui, canvas_box.shrink(2.0), tex, 2.0);
+        let shown = picture(ui, canvas_box.shrink(2.0), tex);
         let resp = ui.interact(shown, ui.scope_id().with("ann-canvas"), Sense::click_and_drag());
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);

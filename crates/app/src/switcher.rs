@@ -465,8 +465,8 @@ pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dy
     let p = ui.painter().clone();
     let mut click = None;
     // The panel: dark glass.
-    rrect(&p, full, 18.0, Color32::from_rgba_unmultiplied(13, 13, 14, 248));
-    edge(&p, full, 18.0, al(Color32::WHITE, 0.12), 1.0);
+    rrect(&p, full, Color32::from_rgba_unmultiplied(13, 13, 14, 248));
+    edge(&p, full, al(Color32::WHITE, 0.12), 1.0);
     p.line_segment([full.left_top() + vec2(18.0, 1.0), full.right_top() + vec2(-18.0, 1.0)], Stroke::new(1.0, al(Color32::WHITE, 0.08)));
 
     // What the pick is for, and what it is now.
@@ -487,15 +487,15 @@ pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dy
     let widths: Vec<f32> = names.iter().map(|name| wid(&p, name, sb(13.0)) + 32.0).collect();
     let mut x = full.center().x - (widths.iter().sum::<f32>() + 8.0) / 2.0;
     let well = Rect::from_min_size(pos2(x - 4.0, 23.0), vec2(widths.iter().sum::<f32>() + 8.0, 36.0));
-    rrect(&p, well, 18.0, Color32::from_rgb(9, 9, 10));
-    edge(&p, well, 18.0, al(Color32::WHITE, 0.08), 1.0);
+    rrect(&p, well, Color32::from_rgb(9, 9, 10));
+    edge(&p, well, al(Color32::WHITE, 0.08), 1.0);
     for (i, (name, w)) in names.iter().zip(&widths).enumerate() {
         let cell = Rect::from_min_size(pos2(x, 27.0), vec2(*w, 28.0));
         let resp = ui.interact(cell, Id::NULL.with(("switcher-mode", i)), Sense::click());
         if i == model.mode {
-            rrect(&p, cell, 14.0, LIT);
+            rrect(&p, cell, LIT);
         } else if resp.hovered() {
-            rrect(&p, cell, 14.0, CHIP);
+            rrect(&p, cell, CHIP);
         }
         text(&p, cell.center(), Align2::CENTER_CENTER, name, sb(13.0), if i == model.mode { INK } else { TXT });
         if resp.clicked() && i != model.mode {
@@ -511,7 +511,7 @@ pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dy
         let earlier = later.translate(vec2(-40.0, 0.0));
         for (r, g, by, can) in [(earlier, "\u{E76B}", -1, model.first > 0), (later, "\u{E76C}", 1, model.first + visible < count)] {
             let resp = ui.interact(r, Id::NULL.with(("switcher-page", by)), Sense::click());
-            rrect(&p, r, 16.0, if resp.hovered() && can { CHIP } else { al(CHIP, 0.5) });
+            rrect(&p, r, if resp.hovered() && can { CHIP } else { al(CHIP, 0.5) });
             glyph(&p, r.center(), Align2::CENTER_CENTER, g, 11.0, if can { TXT } else { FNT });
             if resp.clicked() && can {
                 click = Some(Click::Scroll(by));
@@ -542,7 +542,7 @@ pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dy
         let words = format!("Follow these {}", model.chosen.len());
         let b = Rect::from_min_size(pos2(full.right() - PAD - wid(&p, &words, sb(13.0)) - 36.0, full.bottom() - FOOT + 14.0), vec2(wid(&p, &words, sb(13.0)) + 36.0, 34.0));
         let resp = ui.interact(b, Id::NULL.with("switcher-follow"), Sense::click());
-        rrect(&p, b, 17.0, if resp.hovered() { Color32::WHITE } else { LIT });
+        rrect(&p, b, if resp.hovered() { Color32::WHITE } else { LIT });
         text(&p, b.center(), Align2::CENTER_CENTER, &words, sb(13.0), INK);
         if resp.clicked() {
             click = Some(Click::Follow);
@@ -553,10 +553,15 @@ pub fn draw(root: &mut Ui, model: &Model, visible: usize, hint: &str, icons: &dy
     if model.current.is_some() && model.mode == 0 && model.chosen.is_empty() {
         let name = text(&p, pos2(foot.right(), foot.center().y + 2.0), Align2::RIGHT_CENTER, now, sb(13.0), TXT);
         let air = Rect::from_center_size(pos2(name.left() - 12.0 - (caps_w(&p, "On air", 9.0) + 20.0) / 2.0, foot.center().y + 2.0), vec2(caps_w(&p, "On air", 9.0) + 20.0, 20.0));
-        rrect(&p, air, 10.0, LIT);
+        rrect(&p, air, LIT);
         caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 9.0, INK);
     }
     click
+}
+
+/// Where the + of the card at `r` is, at its picture's top right.
+pub fn plus_at(r: Rect) -> Rect {
+    Rect::from_center_size(r.min + vec2(r.width() - 8.0 - 20.0, 8.0 + 20.0), vec2(28.0, 28.0))
 }
 
 /// One card: its picture (a still of the window or display, two for a pair),
@@ -569,10 +574,10 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     let hot = resp.hovered();
     let p = ui.painter().clone();
     if selected {
-        glow(&p, r, 14.0, al(LIT, 0.18), 18);
+        glow(&p, r, al(LIT, 0.18), 18);
     }
-    rrect(&p, r, 14.0, if hot || selected { Color32::from_rgb(34, 34, 37) } else { Color32::from_rgb(24, 24, 26) });
-    edge(&p, r, 14.0, if selected { LIT } else if hot { al(LIT, 0.4) } else { al(Color32::WHITE, 0.08) }, if selected { 2.0 } else { 1.0 });
+    rrect(&p, r, if hot || selected { Color32::from_rgb(34, 34, 37) } else { Color32::from_rgb(24, 24, 26) });
+    edge(&p, r, if selected { LIT } else if hot { al(LIT, 0.4) } else { al(Color32::WHITE, 0.08) }, if selected { 2.0 } else { 1.0 });
     let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(r.width() - 16.0, PICTURE));
     let source = |n: usize| match &entry.choice {
         Choice::Show(StagePick::One(source)) => (n == 0).then_some(source),
@@ -585,9 +590,9 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         let part = Rect::from_min_size(pic.min + vec2(n as f32 * (part_w + 4.0), 0.0), vec2(part_w, pic.height()));
         let still = source(n).and_then(|source| still_key(model, source)).and_then(|key| icons(&key));
         match still {
-            Some(texture) => crate::wall::image(&p, part, 6.0, texture, crate::wall::cover_uv(part, 16.0 / 9.0)),
+            Some(texture) => crate::wall::image(&p, part, texture, crate::wall::cover_uv(part, 16.0 / 9.0)),
             None => {
-                rrect(&p, part, 6.0, Color32::from_rgb(10, 10, 11));
+                rrect(&p, part, Color32::from_rgb(10, 10, 11));
                 let big = match entry.looks.get(n) {
                     Some(Look::Front) => Some(w_ico::GAME),
                     Some(Look::Recorded) => Some(w_ico::VIDEO),
@@ -596,21 +601,22 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
                 };
                 match big {
                     Some(g) => {
-                        p.circle_filled(part.center(), 30.0, al(Color32::WHITE, 0.05));
-                        p.circle_stroke(part.center(), 30.0, Stroke::new(1.0, al(Color32::WHITE, 0.14)));
+                        p.rect_filled(Rect::from_center_size(part.center(), Vec2::splat(60.0)), 0.0, al(Color32::WHITE, 0.05));
+                        p.rect_stroke(Rect::from_center_size(part.center(), Vec2::splat(60.0)), 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.14)), StrokeKind::Middle);
                         glyph(&p, part.center(), Align2::CENTER_CENTER, g, 24.0, SOFT);
                     }
                     None => drop(glyph(&p, part.center(), Align2::CENTER_CENTER, w_ico::WINDOW, 26.0, FNT)),
                 }
             }
         }
-        edge(&p, part, 6.0, al(Color32::WHITE, 0.06), 1.0);
+        edge(&p, part, al(Color32::WHITE, 0.06), 1.0);
     }
     if parts == 2 {
         let link = pos2(pic.center().x, pic.center().y);
-        p.circle_filled(link, 12.0, Color32::from_rgb(22, 22, 24));
-        p.circle_stroke(link, 12.0, Stroke::new(1.0, al(Color32::WHITE, 0.2)));
-        text(&p, link, Align2::CENTER_CENTER, "+", sb(14.0), TXT);
+        let link = Rect::from_center_size(link, Vec2::splat(24.0));
+        p.rect_filled(link, 0.0, Color32::from_rgb(22, 22, 24));
+        p.rect_stroke(link, 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.2)), StrokeKind::Middle);
+        kit::sign(&p, link, true, TXT);
     }
     // The icons, overlapping the picture's bottom left.
     for (n, look) in entry.looks.iter().enumerate() {
@@ -618,7 +624,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         match look {
             Look::Icon(path) => match path.as_deref().and_then(icons) {
                 Some(texture) => {
-                    rrect(&p, badge.expand(2.0), 9.0, Color32::from_rgb(20, 20, 22));
+                    rrect(&p, badge.expand(2.0), Color32::from_rgb(20, 20, 22));
                     p.image(texture, badge.shrink(2.0), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
                 }
                 None => crate::wall::avatar(&p, badge, &entry.name),
@@ -628,8 +634,8 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
                     Some(StageSource::Display(at)) => (at + 1).to_string(),
                     _ => String::new(),
                 };
-                rrect(&p, badge.expand(2.0), 9.0, Color32::from_rgb(20, 20, 22));
-                rrect(&p, badge, 8.0, Color32::from_rgb(236, 236, 238));
+                rrect(&p, badge.expand(2.0), Color32::from_rgb(20, 20, 22));
+                rrect(&p, badge, Color32::from_rgb(236, 236, 238));
                 text(&p, badge.center(), Align2::CENTER_CENTER, &number, bold(17.0), INK);
             }
             Look::Front | Look::Recorded => {}
@@ -637,7 +643,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     }
     if current {
         let air = Rect::from_min_size(pic.min + vec2(8.0, 8.0), vec2(caps_w(&p, "On air", 9.0) + 20.0, 20.0));
-        rrect(&p, air, 10.0, LIT);
+        rrect(&p, air, LIT);
         caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 9.0, INK);
     }
     let text_x = r.left() + 14.0;
@@ -660,8 +666,8 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
             }
             let chip = Rect::from_min_size(pos2(x, y - 12.0), vec2(w, 24.0));
             let button = ui.interact(chip, Id::NULL.with(("switcher-mute-on", at, k)), Sense::click());
-            rrect(&p, chip, 12.0, if button.hovered() { Color32::from_rgba_unmultiplied(40, 40, 44, 240) } else { al(Color32::BLACK, 0.75) });
-            edge(&p, chip, 12.0, if muted { al(kit::ACCENT, 0.7) } else { al(Color32::WHITE, 0.16) }, 1.0);
+            rrect(&p, chip, if button.hovered() { Color32::from_rgba_unmultiplied(40, 40, 44, 240) } else { al(Color32::BLACK, 0.75) });
+            edge(&p, chip, if muted { al(kit::ACCENT, 0.7) } else { al(Color32::WHITE, 0.16) }, 1.0);
             glyph(&p, pos2(chip.left() + 13.0, y), Align2::CENTER_CENTER, if muted { "\u{E74F}" } else { "\u{E767}" }, 11.0, if muted { kit::ACCENT } else { TXT });
             text(&p, pos2(chip.left() + 25.0, y), Align2::LEFT_CENTER, &shown, sb(11.5), if muted { W_DIM } else { TXT });
             if button.on_hover_text(if muted { "Muted for the stream: click to hear it" } else { "Mute for the stream" }).clicked() {
@@ -682,7 +688,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         let dots = Rect::from_center_size(pos2(r.right() - 24.0, pic.bottom() + 34.0), vec2(30.0, 30.0));
         let button = ui.interact(dots, Id::NULL.with(("switcher-mute", at)), Sense::click());
         if button.hovered() || muted {
-            p.circle_filled(dots.center(), 15.0, if button.hovered() { CHIP } else { al(CHIP, 0.6) });
+            p.rect_filled(Rect::from_center_size(dots.center(), Vec2::splat(30.0)), 0.0, if button.hovered() { CHIP } else { al(CHIP, 0.6) });
         }
         // A speaker: heard, or crossed out in red, muted for the stream.
         glyph(&p, dots.center(), Align2::CENTER_CENTER, if muted { "\u{E74F}" } else { "\u{E767}" }, 14.0, if muted { kit::ACCENT } else if button.hovered() { TXT } else { W_DIM });
@@ -692,29 +698,29 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         }
     }
     if chosen {
-        edge(&p, r, 14.0, LIT, 2.5);
+        edge(&p, r, LIT, 2.5);
         let tick = Rect::from_center_size(pos2(pic.left() + 20.0, pic.top() + 20.0), vec2(26.0, 26.0));
-        p.circle_filled(tick.center(), 13.0, LIT);
+        p.rect_filled(tick, 0.0, LIT);
         glyph(&p, tick.center(), Align2::CENTER_CENTER, "\u{E73E}", 13.0, INK);
     }
     // In the output's mode, a window's + puts it in the set to follow.
     if can_follow && (hot || chosen || ui.rect_contains_pointer(r)) {
-        let plus = Rect::from_center_size(pos2(pic.right() - 20.0, pic.top() + 20.0), vec2(28.0, 28.0));
+        let plus = plus_at(r);
         let button = ui.interact(plus, Id::NULL.with(("switcher-choose", at)), Sense::click());
-        p.circle_filled(plus.center(), 14.0, if chosen { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
-        p.circle_stroke(plus.center(), 14.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)));
-        text(&p, plus.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, if chosen { "−" } else { "+" }, sb(17.0), if chosen { INK } else { TXT });
+        p.rect_filled(plus, 0.0, if chosen { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
+        p.rect_stroke(plus, 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)), StrokeKind::Middle);
+        kit::sign(&p, plus, !chosen, if chosen { INK } else { TXT });
         if button.on_hover_text("Follow this with others: Discord sees the one you are in, a window or the screen it is on").clicked() {
             asked = Some(Click::Choose(at));
         }
     }
     // The + for a pair, where the pointer is, or on the card marked.
     if PAIRS_OFFERED && entry.half.is_some() && (hot || marked || ui.rect_contains_pointer(r)) {
-        let plus = Rect::from_center_size(pos2(pic.right() - 20.0, pic.top() + 20.0), vec2(28.0, 28.0));
+        let plus = plus_at(r);
         let button = ui.interact(plus, Id::NULL.with(("switcher-pair", at)), Sense::click());
-        p.circle_filled(plus.center(), 14.0, if marked { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
-        p.circle_stroke(plus.center(), 14.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)));
-        text(&p, plus.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, "+", sb(17.0), if marked { INK } else { TXT });
+        p.rect_filled(plus, 0.0, if marked { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
+        p.rect_stroke(plus, 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)), StrokeKind::Middle);
+        kit::sign(&p, plus, true, if marked { INK } else { TXT });
         if button.on_hover_text("Show beside another: click this, then the other").clicked() {
             asked = Some(Click::Mark(at));
         }
@@ -727,11 +733,11 @@ pub fn draw_toast(root: &mut Ui, text_: &str) {
     let full = root.ctx().content_rect();
     let ui = &mut root.new_child(UiBuilder::new().max_rect(full));
     let p = ui.painter().clone();
-    rrect(&p, full, full.height() / 2.0, Color32::from_rgba_unmultiplied(18, 18, 20, 245));
-    edge(&p, full, full.height() / 2.0, al(Color32::WHITE, 0.14), 1.0);
+    rrect(&p, full, Color32::from_rgba_unmultiplied(18, 18, 20, 245));
+    edge(&p, full, al(Color32::WHITE, 0.14), 1.0);
     let air_w = caps_w(&p, "On air", 9.0) + 20.0;
     let air = Rect::from_min_size(pos2(full.left() + 14.0, full.center().y - 10.0), vec2(air_w, 20.0));
-    rrect(&p, air, 10.0, LIT);
+    rrect(&p, air, LIT);
     caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 9.0, INK);
     let words = crate::wall::elide(&p, text_, sb(13.5), full.width() - air_w - 44.0);
     text(&p, pos2(air.right() + 12.0, full.center().y), Align2::LEFT_CENTER, &words, sb(13.5), TXT);

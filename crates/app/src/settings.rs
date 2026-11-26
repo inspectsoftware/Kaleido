@@ -746,10 +746,10 @@ fn app_volumes(ui: &mut Ui, s: &mut State) {
         }
         let p = ui.painter();
         let x = bar.left() + bar.width() * (next / 2.0).clamp(0.0, 1.0);
-        p.rect_filled(bar, 2.0, kit::NESTED);
-        p.rect_filled(Rect::from_min_max(bar.min, pos2(x, bar.bottom())), 2.0, kit::TEXT);
+        p.rect_filled(bar, 0.0, kit::NESTED);
+        p.rect_filled(Rect::from_min_max(bar.min, pos2(x, bar.bottom())), 0.0, kit::TEXT);
         p.vline(bar.center().x, (bar.top() - 4.0)..=(bar.bottom() + 4.0), Stroke::new(1.0, kit::STROKE_HI));
-        p.circle_filled(pos2(x, bar.center().y), if resp.hovered() || resp.dragged() { 8.0 } else { 7.0 }, kit::TEXT);
+        p.rect_filled(Rect::from_center_size(pos2(x, bar.center().y), Vec2::splat(2.0 * (if resp.hovered() || resp.dragged() { 8.0 } else { 7.0 }))), 0.0, kit::TEXT);
         kit::num(p, pos2(line.right() - 8.0, line.center().y), Align2::RIGHT_CENTER, &format!("{:.0} %", next * 100.0), kit::BODY, if (next - 1.0).abs() > 0.03 { kit::TEXT } else { kit::FAINT });
         p.hline(line.x_range(), line.bottom() - 0.5, Stroke::new(1.0, kit::STROKE));
     }
@@ -897,11 +897,11 @@ fn key_button(ui: &Ui, r: Rect, salt: impl kit::Salt, it: &Item, s: &mut State) 
     let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
     let p = ui.painter();
     if waiting {
-        p.rect_filled(r, kit::R_CHIP, kit::LIT);
+        p.rect_filled(r, 0.0, kit::LIT);
         p.text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, key_words(s, it), kit::sb(kit::SMALL), kit::INK);
     } else {
         if resp.hovered() {
-            p.rect_filled(r, kit::R_CHIP, kit::RAISED);
+            p.rect_filled(r, 0.0, kit::RAISED);
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let caps_w = kit::keycaps_w(ui, &key_words(s, it));
@@ -1145,14 +1145,14 @@ fn makes(s: &State, section: usize) -> Option<(String, String, String)> {
 fn makes_note(ui: &mut Ui, s: &mut State, (keys, first, second): (String, String, String)) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 82.0), Sense::hover());
     let well = Rect::from_min_max(r.min + vec2(8.0, 6.0), r.max - vec2(8.0, 6.0));
-    ui.painter().rect_filled(well, kit::R_LINE, kit::WELL);
+    ui.painter().rect_filled(well, 0.0, kit::WELL);
     let thumb = Rect::from_min_size(well.min + vec2(12.0, 8.0), vec2(96.0, 54.0));
     let newest = s.items.iter().find(|item| item.kind == crate::state::FileKind::Clip).map(|item| item.path.clone());
     let texture = newest.and_then(|path| s.thumbnail(&path));
     let p = ui.painter();
-    p.rect_filled(thumb, 6.0, kit::RAISED);
+    p.rect_filled(thumb, 0.0, kit::RAISED);
     if let Some(texture) = texture {
-        kit::picture(ui, thumb, &texture, 6.0);
+        kit::picture(ui, thumb, &texture);
     } else {
         p.text(thumb.center(), Align2::CENTER_CENTER, kit::ico::VIDEO, kit::icon(18.0), kit::FAINT);
     }
@@ -1224,8 +1224,8 @@ pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
 
     let tab = s.tab;
     let sheet_r = body.centre;
-    p.rect_filled(sheet_r, 20.0, kit::SURFACE);
-    kit::outline(&p, sheet_r, 20.0, 1.0, kit::STROKE);
+    p.rect_filled(sheet_r, 0.0, kit::SURFACE);
+    kit::outline(&p, sheet_r, 1.0, kit::STROKE);
     let head = Rect::from_min_size(sheet_r.min, vec2(sheet_r.width(), 88.0));
     p.text(pos2(head.left() + 28.0, head.top() + 38.0), Align2::LEFT_CENTER, SECTIONS[tab].0, kit::sb(kit::HEADING), kit::TEXT);
     let about = match &s.active_profile {

@@ -66,7 +66,7 @@ fn hit(ui: &Ui, r: Rect, salt: impl Salt) -> Response {
 fn hover_row(ui: &Ui, r: Rect, salt: impl Salt) -> Response {
     let resp = hit(ui, r, salt);
     if resp.hovered() {
-        ui.painter().rect_filled(r, R_ROW, RAISED);
+        ui.painter().rect_filled(r, 0.0, RAISED);
     }
     resp
 }
@@ -156,8 +156,8 @@ fn now(s: &State) -> String {
 
 fn running(ui: &Ui, r: Rect, s: &mut State) {
     let p = ui.painter().clone();
-    p.rect_filled(r, R_TRAY, SURFACE);
-    outline(&p, r, R_TRAY, 1.0, STROKE);
+    p.rect_filled(r, 0.0, SURFACE);
+    outline(&p, r, 1.0, STROKE);
     let inner = r.shrink(PAD);
     p.text(pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, "Home", sb(HEADING), TEXT);
     let said = wrapped(&p, &now(s), f(BODY), MUTED, inner.width(), 19.0, 4);
@@ -289,7 +289,7 @@ fn profile_menu(ui: &Ui, resp: &Response, s: &mut State) {
 /// The quiet numbers of how capture is doing, from the same sources as the corner stats.
 fn perf(ui: &Ui, r: Rect, s: &State) {
     let p = ui.painter();
-    p.rect_filled(r, 11.0, WELL);
+    p.rect_filled(r, 0.0, WELL);
     let percent = |load: Option<f32>| load.map_or_else(|| "–".to_owned(), |load| format!("{}%", load.round() as u32));
     let cells = [
         (format!("{:.1}", s.snap.encoded_fps), "fps"),
@@ -406,9 +406,9 @@ fn recent_captures(ui: &Ui, r: Rect, s: &mut State) {
             s.pick(&item.path, false);
         }
         let thumb = Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 18.0), vec2(64.0, 36.0));
-        p.rect_filled(thumb, 6.0, Color32::BLACK);
+        p.rect_filled(thumb, 0.0, Color32::BLACK);
         match s.thumbnail(&item.path) {
-            Some(texture) => drop(picture(ui, thumb, &texture, 6.0)),
+            Some(texture) => drop(picture(ui, thumb, &texture)),
             None => drop(p.text(thumb.center(), Align2::CENTER_CENTER, if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO }, icon(16.0), FAINT)),
         }
         let x = thumb.right() + 10.0;
@@ -762,8 +762,7 @@ fn blueprint(ui: &Ui, r: Rect, s: &mut State) {
         let circle = sheet.view(call.circle.x, call.circle.y);
         let leader_end = if call.circle.y == call.from.y { pos2(call.circle.x - 12.0, call.circle.y) } else { pos2(call.circle.x, call.circle.y - 10.0) };
         sheet.lead([sheet.view(call.from.x, call.from.y), sheet.view(leader_end.x, leader_end.y)], lit);
-        let radius = 10.0 * k;
-        p.circle(circle, radius, if lit { Color32::WHITE } else { GROUND }, sheet.stroke(1.0, 1.0, lit));
+        p.rect(Rect::from_center_size(circle, Vec2::splat(20.0 * k)), 0.0, if lit { Color32::WHITE } else { GROUND }, sheet.stroke(1.0, 1.0, lit), StrokeKind::Middle);
         p.text(circle, Align2::CENTER_CENTER, call.letter, letter_font.clone(), if lit { Color32::BLACK } else { TEXT });
         p.text(sheet.view(call.circle.x + 16.0, call.circle.y), Align2::LEFT_CENTER, call.label, font.clone(), if lit { Color32::WHITE } else { TEXT });
     }

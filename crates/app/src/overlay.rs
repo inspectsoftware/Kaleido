@@ -24,7 +24,7 @@ use crate::{
 };
 use eframe::egui::{self, *};
 use kaleido_engine::{Snapshot, StagePick, StageSource};
-use std::{cell::RefCell, f32::consts::TAU, sync::atomic::Ordering::Relaxed, time::Instant};
+use std::{cell::RefCell, sync::atomic::Ordering::Relaxed, time::Instant};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE as Extent, WPARAM},
@@ -72,7 +72,7 @@ pub struct View {
     /// What is captured, and how it is encoded, for the line at the top.
     pub source: String,
     pub encoding: String,
-    /// How long instant replay keeps, in seconds: the ring round its face fills to it.
+    /// How long instant replay keeps, in seconds: the square round its face is drawn as far.
     pub length: u64,
 }
 
@@ -246,27 +246,40 @@ pub fn menu_kinds(view: &View, tile: usize) -> Vec<bool> {
 
 /// A dark glass pane over the game: a grey step lighter at the top, a hairline
 /// edge, white when it is the one open or pointed at.
-fn glass(p: &egui::Painter, r: Rect, rad: f32, hot: bool) {
-    glow(p, r, rad, al(Color32::BLACK, 0.55), 30);
-    rrect(p, r, rad, if hot { Color32::from_rgba_unmultiplied(32, 32, 35, 246) } else { Color32::from_rgba_unmultiplied(22, 22, 24, 235) });
-    p.line_segment([r.left_top() + vec2(rad, 1.0), r.right_top() + vec2(-rad, 1.0)], Stroke::new(1.0, al(Color32::WHITE, if hot { 0.16 } else { 0.08 })));
-    edge(p, r, rad, if hot { al(LIT, 0.9) } else { al(Color32::WHITE, 0.1) }, if hot { 1.5 } else { 1.0 });
+fn glass(p: &egui::Painter, r: Rect, hot: bool) {
+    glow(p, r, al(Color32::BLACK, 0.55), 30);
+    rrect(p, r, if hot { Color32::from_rgba_unmultiplied(32, 32, 35, 246) } else { Color32::from_rgba_unmultiplied(22, 22, 24, 235) });
+    p.line_segment([r.left_top() + vec2(0.0, 1.0), r.right_top() + vec2(0.0, 1.0)], Stroke::new(1.0, al(Color32::WHITE, if hot { 0.16 } else { 0.08 })));
+    edge(p, r, if hot { al(LIT, 0.9) } else { al(Color32::WHITE, 0.1) }, if hot { 1.5 } else { 1.0 });
 }
 
-/// A round well with an icon in it: the face of a big tile.
-fn medallion(p: &egui::Painter, c: Pos2, rad: f32, g: &str, lit: bool) {
-    p.circle_filled(c, rad, if lit { al(Color32::WHITE, 0.1) } else { al(Color32::WHITE, 0.05) });
-    p.circle_stroke(c, rad, Stroke::new(1.0, al(Color32::WHITE, if lit { 0.32 } else { 0.14 })));
-    glyph(p, c, Align2::CENTER_CENTER, g, rad * 0.78, if lit { LIT } else { SOFT });
+/// A square well with an icon in it, `half` points from its centre to each side: the face of a big tile.
+fn medallion(p: &egui::Painter, c: Pos2, half: f32, g: &str, lit: bool) {
+    let well = Rect::from_center_size(c, Vec2::splat(2.0 * half));
+    p.rect_filled(well, 0.0, if lit { al(Color32::WHITE, 0.1) } else { al(Color32::WHITE, 0.05) });
+    p.rect_stroke(well, 0.0, Stroke::new(1.0, al(Color32::WHITE, if lit { 0.32 } else { 0.14 })), StrokeKind::Middle);
+    glyph(p, c, Align2::CENTER_CENTER, g, half * 0.78, if lit { LIT } else { SOFT });
 }
 
-/// A ring round a face, filled `frac` of the way round from the top.
-fn ring(p: &egui::Painter, c: Pos2, rad: f32, frac: f32, colour: Color32, width: f32) {
+/// A square round a face, `half` points from its centre to each side, drawn
+/// `frac` of the way round clockwise from the middle of its top.
+fn ring(p: &egui::Painter, c: Pos2, half: f32, frac: f32, colour: Color32, width: f32) {
     if frac <= 0.0 {
         return;
     }
-    let arc: Vec<Pos2> = (0..=64).map(|k| c + Vec2::angled(-TAU / 4.0 + TAU * frac.min(1.0) * k as f32 / 64.0) * rad).collect();
-    p.add(Shape::line(arc, Stroke::new(width, colour)));
+    let corners = [vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(-1.0, -1.0), vec2(0.0, -1.0)].map(|corner| c + corner * half);
+    let mut left = frac.min(1.0) * 8.0 * half;
+    let mut path = vec![c - vec2(0.0, half)];
+    for corner in corners {
+        let from = *path.last().expect("started");
+        let side = from.distance(corner);
+        path.push(from + (corner - from) * (left / side).min(1.0));
+        left -= side;
+        if left <= 0.0 {
+            break;
+        }
+    }
+    p.add(Shape::line(path, Stroke::new(width, colour)));
 }
 
 /// A state word in small capitals at a tile's top left, with a dot: white for on,
@@ -318,8 +331,8 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     if x + total < l.smalls[0].left() - 24.0 {
         for ((colour, word, time), w) in running.iter().zip(widths) {
             let pill = Rect::from_min_size(pos2(x, ty - 15.0), vec2(w, 30.0));
-            rrect(&p, pill, 15.0, al(Color32::BLACK, 0.6));
-            edge(&p, pill, 15.0, al(Color32::WHITE, 0.14), 1.0);
+            rrect(&p, pill, al(Color32::BLACK, 0.6));
+            edge(&p, pill, al(Color32::WHITE, 0.14), 1.0);
             dot(&p, pos2(pill.left() + 17.0, ty), 4.5, *colour);
             let k = caps(&p, pos2(pill.left() + 30.0, ty), Align2::LEFT_CENTER, word, 11.0, W_DIM);
             num_mid(&p, pos2(k.right() + 8.0, ty), Align2::LEFT_CENTER, time, 17.0, TXT, 600.0);
@@ -336,7 +349,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     for (r, (g, name, lit, does)) in l.smalls.iter().zip(smalls) {
         let resp = ui.interact(*r, Id::NULL.with(("overlay-small", name)), Sense::click());
         let hot = resp.hovered() && does.is_some();
-        glass(&p, *r, 10.0, hot);
+        glass(&p, *r, hot);
         let colour = if does.is_none() { FNT } else if lit { LIT } else { SOFT };
         glyph(&p, pos2(r.center().x, r.top() + 23.0), Align2::CENTER_CENTER, g, 16.0, colour);
         text(&p, pos2(r.center().x, r.bottom() - 13.0), Align2::CENTER_CENTER, name, sb(10.5), if does.is_none() { FNT } else if lit || hot { TXT } else { W_DIM });
@@ -359,7 +372,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
         if resp.clicked() {
             menu = if menu == Some(i) { None } else { Some(i) };
         }
-        glass(&p, *r, 16.0, menu == Some(i) || resp.hovered());
+        glass(&p, *r, menu == Some(i) || resp.hovered());
         let corner = pos2(r.left() + 20.0, r.top() + 24.0);
         let key_at = pos2(r.right() - 18.0, r.top() + 24.0);
         match i {
@@ -383,12 +396,12 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
                 }
                 keys(&p, key_at, Align2::RIGHT_CENTER, key(2), 10.0, false);
                 let c = face(*r);
-                p.circle_filled(c, 46.0, al(Color32::WHITE, 0.06));
-                p.circle_stroke(c, 54.0, Stroke::new(2.0, al(Color32::WHITE, 0.1)));
+                p.rect_filled(Rect::from_center_size(c, Vec2::splat(92.0)), 0.0, al(Color32::WHITE, 0.06));
+                p.rect_stroke(Rect::from_center_size(c, Vec2::splat(108.0)), 0.0, Stroke::new(2.0, al(Color32::WHITE, 0.1)), StrokeKind::Middle);
                 match view.recording {
                     Some(time) => {
                         ring(&p, c, 54.0, (time % 60) as f32 / 60.0, RED, 2.5);
-                        rrect(&p, Rect::from_center_size(c, vec2(26.0, 26.0)), 5.0, if view.paused { W_DIM } else { RED });
+                        rrect(&p, Rect::from_center_size(c, vec2(26.0, 26.0)), if view.paused { W_DIM } else { RED });
                     }
                     None => dot(&p, c, 16.0, SOFT),
                 }
@@ -418,7 +431,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
                 medallion(&p, face(*r), 46.0, w_ico::SHARE, view.stage);
                 if view.stage {
                     let air = Rect::from_center_size(face(*r) + vec2(0.0, 60.0), vec2(52.0, 18.0));
-                    rrect(&p, air, 9.0, LIT);
+                    rrect(&p, air, LIT);
                     caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 8.5, INK);
                 }
                 let shows = match &view.current {
@@ -444,9 +457,9 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
         in_menu = ui.rect_contains_pointer(m);
         // The menu takes the clicks between its rows, so they do not reach the dim.
         ui.interact(m, Id::NULL.with("overlay-menu-back"), Sense::click());
-        glow(&p, m, 14.0, al(Color32::BLACK, 0.85), 40);
-        rrect(&p, m, 14.0, Color32::from_rgba_unmultiplied(30, 30, 32, 250));
-        edge(&p, m, 14.0, al(Color32::WHITE, 0.14), 1.0);
+        glow(&p, m, al(Color32::BLACK, 0.85), 40);
+        rrect(&p, m, Color32::from_rgba_unmultiplied(30, 30, 32, 250));
+        edge(&p, m, al(Color32::WHITE, 0.14), 1.0);
         let nx = r.center().x;
         p.add(Shape::convex_polygon(vec![pos2(nx - 9.0, m.top() + 0.5), pos2(nx, m.top() - 8.0), pos2(nx + 9.0, m.top() + 0.5)], Color32::from_rgb(30, 30, 32), Stroke::NONE));
         p.add(Shape::line(vec![pos2(nx - 9.0, m.top()), pos2(nx, m.top() - 8.5), pos2(nx + 9.0, m.top())], Stroke::new(1.0, al(Color32::WHITE, 0.14))));
@@ -462,7 +475,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
             let resp = ui.interact(at, Id::NULL.with(("overlay-row", i, k)), Sense::click());
             let hot = resp.hovered() && enabled;
             if hot || marked {
-                rrect(&p, at, 6.0, al(Color32::WHITE, if hot { 0.09 } else { 0.05 }));
+                rrect(&p, at, al(Color32::WHITE, if hot { 0.09 } else { 0.05 }));
             }
             let colour = if enabled { TXT } else { FNT };
             glyph(&p, pos2(at.left() + 22.0, at.center().y), Align2::CENTER_CENTER, g, 14.0, if !enabled { FNT } else if hot { LIT } else { SOFT });
@@ -470,7 +483,7 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
             match switch {
                 Some(on) => {
                     let t = Rect::from_center_size(pos2(at.right() - 32.0, at.center().y), vec2(38.0, 20.0));
-                    rrect(&p, t, 10.0, if on { LIT } else { CHIP });
+                    rrect(&p, t, if on { LIT } else { CHIP });
                     dot(&p, pos2(if on { t.right() - 10.0 } else { t.left() + 10.0 }, t.center().y), if on { 7.0 } else { 6.0 }, if on { INK } else { FNT });
                 }
                 None if !keys_text.is_empty() => drop(keys(&p, pos2(at.right() - 12.0, at.center().y), Align2::RIGHT_CENTER, keys_text, 10.5, false)),

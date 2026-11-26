@@ -1668,19 +1668,21 @@ mod shots {
         let visible = fits(wide, count);
         let shot = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&shot, "switcher.png");
-        assert_eq!(shot.pixels[0].a(), 0, "the corners are rounded off");
+        assert!(shot.pixels[0].a() > 200, "the corners are square");
         // Discord marked with +, the pointer on Screen 1.
         model.marked = Some(3);
         let screen = cell(columns(wide), 6).center();
         painter.paint_with(size(wide, visible), vec![eframe::egui::Event::PointerMoved(screen)], 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         let pair = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&pair, "switcher-pair.png");
+        sign_centred(&pair, plus_at(cell(columns(wide), 6)), 1.5, "the + of the card pointed at");
         // Two windows chosen to follow.
         model.marked = None;
         model.chosen = vec![2, 4];
         model.muted = vec!["discord".into(), "chrome".into()];
         let follow = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&follow, "switcher-follow.png");
+        sign_centred(&follow, plus_at(cell(columns(wide), 2)), 1.5, "the − of a card chosen to follow");
         model.chosen.clear();
         // A display too small for every card: pages.
         model.marked = None;
@@ -1696,6 +1698,27 @@ mod shots {
             None::<Click>
         });
         save(&toast, "switcher-toast.png");
+    }
+
+    /// The ink of a + or − on `button` sits in its middle, to half a pixel either way.
+    fn sign_centred<P>(painted: &overlay::Painted<P>, button: Rect, pixels_per_point: f32, what: &str) {
+        let shown = (button * pixels_per_point).round();
+        let luma = |x: usize, y: usize| painted.pixels[y * painted.width + x].to_array()[..3].iter().map(|c| *c as i32).sum::<i32>();
+        let ground = luma(shown.left() as usize + 3, shown.top() as usize + 3);
+        let inside = shown.shrink(2.0);
+        let mut ink = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for y in inside.top() as usize..inside.bottom() as usize {
+            for x in inside.left() as usize..inside.right() as usize {
+                if (luma(x, y) - ground).abs() > 300 {
+                    ink = [ink[0].min(x as f32), ink[1].min(y as f32), ink[2].max(x as f32 + 1.0), ink[3].max(y as f32 + 1.0)];
+                }
+            }
+        }
+        assert!(ink[0] < ink[2], "{what}: no ink in {shown:?}");
+        for axis in 0..2 {
+            let off = (ink[axis] + ink[axis + 2] - shown.min[axis] - shown.max[axis]) / 2.0;
+            assert!(off.abs() <= 0.5, "{what}: {off} pixels off the middle along {axis}: ink {ink:?} in {shown:?}");
+        }
     }
 
     /// The Hotkeys page with the switcher's keys, to `target/shots/hotkeys.png`.

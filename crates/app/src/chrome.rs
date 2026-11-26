@@ -62,7 +62,7 @@ enum Look {
     /// In the control bar, raised; `NESTED` while what it stands for is held.
     Plain(bool),
     Ghost,
-    /// The white pill of the one thing every page does: save a clip.
+    /// The white button of the one thing every page does: save a clip.
     Primary,
 }
 
@@ -89,12 +89,7 @@ impl Button<'_> {
             Look::Ghost => (if held { NESTED } else if hot { RAISED } else { Color32::TRANSPARENT }, if hot { TEXT } else { MUTED }),
             Look::Primary => (if held { Color32::from_rgb(217, 217, 219) } else if hot { Color32::WHITE } else { TEXT }, Color32::from_rgb(10, 10, 11)),
         };
-        let rad = match self.look {
-            Look::Top(_) => R_BUTTON,
-            Look::Primary => r.height() / 2.0,
-            _ => 11.0,
-        };
-        p.rect_filled(r, rad, fill);
+        p.rect_filled(r, 0.0, fill);
         let primary = self.look == Look::Primary;
         let width = self.width(ui);
         let mut x = if width > r.width() - 0.5 { r.left() + self.pad.0 } else { r.center().x - (width - self.pad.0 - self.pad.1) / 2.0 };
@@ -142,8 +137,8 @@ fn bar_button<'a>(bits: &[Bit<'a>], look: Look) -> Button<'a> {
 }
 
 fn line(p: &Painter, r: Rect) {
-    p.rect_filled(r, R_LINE, SURFACE);
-    outline(p, r, R_LINE, 1.0, STROKE);
+    p.rect_filled(r, 0.0, SURFACE);
+    outline(p, r, 1.0, STROKE);
 }
 
 /// The top cluster: on the left the logo and the name, in the middle the five
@@ -228,8 +223,8 @@ pub fn bar(ui: &Ui, window: Rect, body: &Body, s: &mut State) {
     }
     let p = ui.painter().clone();
     let dock = Rect::from_min_max(pos2(body.centre.left(), window.bottom() - 14.0 - 98.0), pos2(body.centre.right(), window.bottom() - 14.0));
-    p.rect_filled(dock, 18.0, SURFACE);
-    outline(&p, dock, 18.0, 1.0, STROKE);
+    p.rect_filled(dock, 0.0, SURFACE);
+    outline(&p, dock, 1.0, STROKE);
     let inner = dock.shrink(11.0);
     let row1 = Rect::from_min_size(inner.min, vec2(inner.width(), 34.0));
     let row2 = Rect::from_min_size(pos2(inner.left(), row1.bottom() + 8.0), vec2(inner.width(), 34.0));
@@ -325,7 +320,7 @@ pub fn window(ui: &Ui, s: &mut State, spare: [f32; 2]) -> Popped {
         Lie::Stacked => stacked(ui, &p, band, bars.iter().find(|bar| stacked_need(ui, bar) <= band.width()).unwrap_or(barest), s),
         Lie::Line => in_line(ui, &p, band, &bars, s),
     }
-    outline(&p, full, 0.0, 1.0, STROKE_HI);
+    outline(&p, full, 1.0, STROKE_HI);
 
     for (i, follow) in EDGES.into_iter().enumerate() {
         let resp = ui.interact(edge(full, follow), id(("edge", i)), Sense::drag());

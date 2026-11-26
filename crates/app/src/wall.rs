@@ -165,20 +165,20 @@ pub(crate) fn vquad(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
     quad(p, r, [top, top, bottom, bottom]);
 }
 
-pub(crate) fn glow(p: &Painter, r: Rect, rad: f32, c: Color32, blur: u8) {
-    p.add(Shadow { offset: [0, 0], blur, spread: 0, color: c }.as_shape(r, rad));
+pub(crate) fn glow(p: &Painter, r: Rect, c: Color32, blur: u8) {
+    p.add(Shadow { offset: [0, 0], blur, spread: 0, color: c }.as_shape(r, 0.0));
 }
 
-pub(crate) fn edge(p: &Painter, r: Rect, rad: f32, c: Color32, w: f32) {
-    kit::outline(p, r, rad, w, c);
+pub(crate) fn edge(p: &Painter, r: Rect, c: Color32, w: f32) {
+    kit::outline(p, r, w, c);
 }
 
-pub(crate) fn rrect(p: &Painter, r: Rect, rad: f32, c: Color32) {
-    p.rect_filled(r, rad, c);
+pub(crate) fn rrect(p: &Painter, r: Rect, c: Color32) {
+    p.rect_filled(r, 0.0, c);
 }
 
-pub(crate) fn image(p: &Painter, r: Rect, rad: f32, tex: TextureId, uv: Rect) {
-    p.add(epaint::RectShape::filled(r, rad, Color32::WHITE).with_texture(tex, uv));
+pub(crate) fn image(p: &Painter, r: Rect, tex: TextureId, uv: Rect) {
+    p.add(epaint::RectShape::filled(r, 0.0, Color32::WHITE).with_texture(tex, uv));
 }
 
 /// The part of a picture this wide for its height (`aspect`) that covers `r`.
@@ -237,8 +237,8 @@ pub(crate) fn keys(p: &Painter, at: Pos2, anchor: Align2, combo: &str, size: f32
         let cw = (wid(p, k, sb(size)) + size * 0.9).max(size * 1.9);
         let cap = Rect::from_min_size(pos2(x, r.top()), vec2(cw, h));
         let (fill, fg, under) = if lit { (LIT, INK, al(LIT, 0.35)) } else { (CAP, TXT, Color32::from_rgb(5, 5, 6)) };
-        rrect(p, cap.translate(vec2(0.0, 2.0)), 4.0, under);
-        rrect(p, cap, 4.0, fill);
+        rrect(p, cap.translate(vec2(0.0, 2.0)), under);
+        rrect(p, cap, fill);
         p.line_segment([cap.left_top() + vec2(4.0, 0.5), cap.right_top() + vec2(-4.0, 0.5)], Stroke::new(1.0, al(Color32::WHITE, 0.08)));
         text(p, cap.center(), Align2::CENTER_CENTER, k, sb(size), fg);
         x += cw;
@@ -254,32 +254,33 @@ pub(crate) fn avatar(p: &Painter, r: Rect, name: &str) {
     let lower = name.to_lowercase();
     match lower.as_str() {
         "mix" | "everything" => {
-            p.circle_filled(c, s * 0.48, al(LIT, 0.12));
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(2.0 * (s * 0.48))), 0.0, al(LIT, 0.12));
             glyph(p, c, Align2::CENTER_CENTER, ico::SOUND, s * 0.5, LIT);
         }
         "mic" | "microphone" => {
-            p.circle_filled(c, s * 0.48, al(LIT, 0.12));
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(2.0 * (s * 0.48))), 0.0, al(LIT, 0.12));
             glyph(p, c, Align2::CENTER_CENTER, ico::MIC, s * 0.5, LIT);
         }
         "what discord sees" => {
-            p.circle_filled(c, s * 0.48, al(LIT, 0.12));
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(2.0 * (s * 0.48))), 0.0, al(LIT, 0.12));
             glyph(p, c, Align2::CENTER_CENTER, ico::SHARE, s * 0.48, LIT);
         }
         "free" => {
-            p.circle_stroke(c, s * 0.46, Stroke::new(1.0, FNT));
-            glyph(p, c, Align2::CENTER_CENTER, ico::ADD, s * 0.38, FNT);
+            let well = Rect::from_center_size(c, Vec2::splat(s * 0.92));
+            p.rect_stroke(well, 0.0, Stroke::new(1.0, FNT), StrokeKind::Middle);
+            kit::sign(p, well, true, FNT);
         }
         "" => {
-            rrect(p, r, s * 0.22, CHIP);
+            rrect(p, r, CHIP);
             glyph(p, c, Align2::CENTER_CENTER, ico::GAME, s * 0.55, DIM);
         }
         _ if lower.starts_with("display") || lower.starts_with("screen") || lower.starts_with("part of") => {
-            rrect(p, r, s * 0.22, Color32::from_rgb(58, 58, 62));
+            rrect(p, r, Color32::from_rgb(58, 58, 62));
             glyph(p, c, Align2::CENTER_CENTER, ico::MONITOR, s * 0.5, TXT);
         }
         _ => {
-            rrect(p, r, s * 0.22, Color32::from_rgb(66, 66, 70));
-            edge(p, r, s * 0.22, al(Color32::WHITE, 0.08), 1.0);
+            rrect(p, r, Color32::from_rgb(66, 66, 70));
+            edge(p, r, al(Color32::WHITE, 0.08), 1.0);
             let letter: String = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
             text(p, c + vec2(0.0, s * 0.02), Align2::CENTER_CENTER, &letter, bold(s * 0.56), Color32::WHITE);
         }
@@ -297,7 +298,7 @@ pub(crate) fn logo(ui: &Ui, c: Pos2, side: f32) {
     });
     let r = Rect::from_center_size(c, vec2(side, side));
     let p = ui.painter();
-    p.add(Shadow { offset: [0, 2], blur: 10, spread: 0, color: al(Color32::BLACK, 0.6) }.as_shape(r, side * 0.22));
+    p.add(Shadow { offset: [0, 2], blur: 10, spread: 0, color: al(Color32::BLACK, 0.6) }.as_shape(r, 0.0));
     p.image(texture.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
 }
 
@@ -434,7 +435,7 @@ fn db(level: f32) -> String {
 fn row(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug, on: bool) -> Response {
     let resp = hit(ui, r, salt);
     if on || resp.hovered() {
-        ui.painter().rect_filled(r, kit::R_ROW, if on { kit::NESTED } else { kit::RAISED });
+        ui.painter().rect_filled(r, 0.0, if on { kit::NESTED } else { kit::RAISED });
     }
     resp
 }
@@ -514,7 +515,7 @@ pub(crate) fn scenes_tray(ui: &mut Ui, r: Rect, s: &mut State, live: bool) {
     let ms_at = Rect::from_min_max(pos2(inner.right() - ms_w, seg.top()), pos2(inner.right(), seg.bottom()));
     let resp = hit(ui, ms_at, "transition-ms");
     if resp.hovered() {
-        p.rect_filled(ms_at, kit::R_CHIP, kit::RAISED);
+        p.rect_filled(ms_at, 0.0, kit::RAISED);
     }
     kit::num(&p, ms_at.center(), Align2::CENTER_CENTER, &ms, 13.0, kit::MUTED);
     setting_menu(ui, &resp.on_hover_text("How long the transition takes"), ms_at, "Between scenes", "scene.duration", s);
@@ -569,7 +570,7 @@ fn layers_tray(ui: &Ui, r: Rect, s: &mut State) {
         let resp = row(ui, Rect::from_min_max(r.min, pos2(eye.left(), r.bottom())), ("layer", i), false);
         let eye_resp = hit(ui, eye, ("eye", i));
         if resp.hovered() || eye_resp.hovered() {
-            p.rect_filled(r, kit::R_ROW, kit::RAISED);
+            p.rect_filled(r, 0.0, kit::RAISED);
         }
         p.text(pos2(r.left() + 15.0, r.center().y), Align2::CENTER_CENTER, layer_glyph(s, &layer.kind), kit::icon(14.0), FNT);
         let (name, detail) = layer_words(s, layer);
@@ -579,7 +580,7 @@ fn layers_tray(ui: &Ui, r: Rect, s: &mut State) {
             p.text(pos2(name_r.right() + 8.0, r.center().y - 1.0), Align2::LEFT_CENTER, elide(&p, &detail, f(12.0), room), f(12.0), FNT);
         }
         if eye_resp.hovered() {
-            p.rect_filled(eye, 6.0, kit::NESTED);
+            p.rect_filled(eye, 0.0, kit::NESTED);
         }
         let eye_c = if layer.visible { if eye_resp.hovered() { TXT } else { kit::MUTED } } else { al(kit::MUTED, 0.35) };
         p.text(eye.center(), Align2::CENTER_CENTER, ico::VIEW, kit::icon(14.0), eye_c);
@@ -807,22 +808,21 @@ pub(crate) fn program(ui: &Ui, area: Rect, s: &mut State, peek: bool) -> Rect {
     let peeked = peeking(s).filter(|_| peek && !marking).map(|(texture, _)| texture);
     let texture = peeked.or_else(|| s.preview.clone());
     let pic = picture_in(area, texture.as_ref());
-    let rad = if marking { 0.0 } else { 12.0 };
     if let Some(tint) = s.preview_tint.filter(|_| s.snap.problem.is_none() && texture.is_some()) {
-        kit::glow(&p, pic, 12.0, tint);
+        kit::glow(&p, pic, tint);
     }
-    p.rect_filled(pic, rad, kit::WELL);
+    p.rect_filled(pic, 0.0, kit::WELL);
     match (&s.snap.problem, &texture) {
         (Some(problem), _) => {
             let words = p.layout(problem.clone(), f(14.0), DIM, pic.width() * 0.7);
             p.galley(pic.center() - words.size() / 2.0, words, DIM);
         }
-        (None, Some(texture)) => image(&p, pic, rad, texture.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))),
+        (None, Some(texture)) => image(&p, pic, texture.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))),
         (None, None) => drop(p.text(pic.center(), Align2::CENTER_CENTER, "Starting capture", f(14.0), FNT)),
     }
-    kit::outline(&p, pic, rad, 1.0, kit::STROKE_HI);
+    kit::outline(&p, pic, 1.0, kit::STROKE_HI);
     if let Some(at) = s.countdown {
-        p.circle_filled(pic.center(), 46.0, al(Color32::BLACK, 0.75));
+        p.rect_filled(Rect::from_center_size(pic.center(), Vec2::splat(92.0)), 0.0, al(Color32::BLACK, 0.75));
         kit::num(&p, pic.center(), Align2::CENTER_CENTER, &format!("{}", (at - s.t).ceil().max(1.0) as u32), 54.0, Color32::WHITE);
     }
     if marking {
@@ -917,14 +917,14 @@ fn line_button(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug, glyph: &str,
     let resp = hit(ui, r, salt);
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(r, kit::R_BUTTON, kit::RAISED);
+        p.rect_filled(r, 0.0, kit::RAISED);
     }
     let fg = if resp.hovered() { TXT } else { kit::MUTED };
     let (mut x, y) = (r.left() + 14.0, r.center().y);
     if let Some(on) = switch {
         let k = Rect::from_min_size(pos2(x, y - 9.0), kit::SWITCH);
-        p.rect_filled(k, 9.0, if on { TXT } else if resp.hovered() { kit::PRESSED } else { kit::NESTED });
-        p.circle_filled(pos2(if on { k.right() - 9.0 } else { k.left() + 9.0 }, y), 6.0, if on { kit::GROUND } else { FNT });
+        p.rect_filled(k, 0.0, if on { TXT } else if resp.hovered() { kit::PRESSED } else { kit::NESTED });
+        p.rect_filled(Rect::from_center_size(pos2(if on { k.right() - 9.0 } else { k.left() + 9.0 }, y), Vec2::splat(12.0)), 0.0, if on { kit::GROUND } else { FNT });
         x = k.right() + 7.0;
     }
     if !glyph.is_empty() {
@@ -1118,7 +1118,7 @@ fn mic_chain(ui: &Ui, r: Rect, s: &mut State) {
         let resp = hit(ui, *at, ("step", i));
         let lit = step == open;
         if lit || resp.hovered() {
-            p.rect_filled(*at, 8.0, if lit { kit::NESTED } else { kit::RAISED });
+            p.rect_filled(*at, 0.0, if lit { kit::NESTED } else { kit::RAISED });
         }
         kit::dot(&p, pos2(at.left() + 11.5, at.center().y), if step == Step::Track { TXT } else { kit::MUTED });
         let (name, tag, about) = step_words(s, step);
@@ -1132,7 +1132,7 @@ fn mic_chain(ui: &Ui, r: Rect, s: &mut State) {
     }
 
     let pane = Rect::from_min_max(pos2(inner.left() + half + 12.0, inner.top()), pos2(inner.right(), inner.bottom() - 32.0));
-    p.rect_filled(pane, 10.0, kit::RAISED);
+    p.rect_filled(pane, 0.0, kit::RAISED);
     let (name, tag, _) = step_words(s, open);
     let title = p.text(pos2(pane.left() + 10.0, pane.top() + 16.0), Align2::LEFT_CENTER, elide(&p, &name, sb(12.5), pane.width() * 0.6), sb(12.5), TXT);
     if !tag.is_empty() {
@@ -1356,7 +1356,7 @@ fn replay_tray(ui: &Ui, r: Rect, s: &mut State) {
     let saves_at = Rect::from_min_max(pos2(b.right() + 6.0 - saves_w, y - 12.0), pos2(b.right() + 6.0, y + 12.0));
     let resp = hit(ui, saves_at, "replay-saves");
     if resp.hovered() {
-        p.rect_filled(saves_at, 6.0, kit::NESTED);
+        p.rect_filled(saves_at, 0.0, kit::NESTED);
     }
     p.text(pos2(b.right(), y - 1.0), Align2::RIGHT_CENTER, &saves, sb(13.0), TXT);
     setting_menu(ui, &resp, saves_at, "The clip key saves", "replay.hotkey", s);
@@ -1379,11 +1379,11 @@ fn replay_tray(ui: &Ui, r: Rect, s: &mut State) {
     }
     let sound = Rect::from_min_size(pos2(peek.right() + 6.0, y), vec2(24.0 + kit::SWITCH.x + 7.0 + kit::text_w(ui, "Sound", f(13.0)), 30.0));
     let resp = hit(ui, sound, "replay-sound").on_hover_text("Play a sound when a clip or a bookmark is saved");
-    p.rect_filled(sound, kit::R_BUTTON, if resp.hovered() { kit::NESTED } else { kit::RAISED });
+    p.rect_filled(sound, 0.0, if resp.hovered() { kit::NESTED } else { kit::RAISED });
     let k = Rect::from_min_size(pos2(sound.left() + 12.0, sound.center().y - 9.0), kit::SWITCH);
     let lit = on(s, "replay.sound");
-    p.rect_filled(k, 9.0, if lit { TXT } else { kit::PRESSED });
-    p.circle_filled(pos2(if lit { k.right() - 9.0 } else { k.left() + 9.0 }, k.center().y), 6.0, if lit { kit::GROUND } else { FNT });
+    p.rect_filled(k, 0.0, if lit { TXT } else { kit::PRESSED });
+    p.rect_filled(Rect::from_center_size(pos2(if lit { k.right() - 9.0 } else { k.left() + 9.0 }, k.center().y), Vec2::splat(12.0)), 0.0, if lit { kit::GROUND } else { FNT });
     p.text(pos2(k.right() + 7.0, sound.center().y - 1.0), Align2::LEFT_CENTER, "Sound", f(13.0), TXT);
     if resp.clicked() {
         flip(s, "replay.sound");
@@ -1391,7 +1391,7 @@ fn replay_tray(ui: &Ui, r: Rect, s: &mut State) {
     let then = val(s, "replay.after");
     let then_at = Rect::from_min_size(pos2(b.left(), y + 36.0), vec2(20.0 + kit::text_w(ui, "Then", f(13.0)) + 8.0 + kit::text_w(ui, &then, f(13.0)) + 8.0 + 11.0, 30.0));
     let resp = hit(ui, then_at, "replay-then").on_hover_text("After a clip is saved");
-    p.rect_filled(then_at, kit::R_BUTTON, if resp.hovered() { kit::NESTED } else { kit::RAISED });
+    p.rect_filled(then_at, 0.0, if resp.hovered() { kit::NESTED } else { kit::RAISED });
     let words = p.text(pos2(then_at.left() + 10.0, then_at.center().y - 1.0), Align2::LEFT_CENTER, "Then", f(13.0), FNT);
     let value = p.text(pos2(words.right() + 8.0, then_at.center().y - 1.0), Align2::LEFT_CENTER, &then, f(13.0), TXT);
     p.text(pos2(value.right() + 13.5, then_at.center().y), Align2::CENTER_CENTER, ico::DOWN, kit::icon(10.0), FNT);
@@ -1456,7 +1456,7 @@ fn record_tray(ui: &Ui, r: Rect, s: &mut State) {
     let line_at = Rect::from_min_size(pos2(b.left() - 6.0, y - 11.0), vec2((kit::text_w(ui, &line, f(12.0)) + 30.0).min(b.width() + 12.0), 22.0));
     let resp = hit(ui, line_at, "rec-source").on_hover_text("What recording captures");
     if resp.hovered() {
-        p.rect_filled(line_at, 6.0, kit::RAISED);
+        p.rect_filled(line_at, 0.0, kit::RAISED);
     }
     let words_r = p.text(pos2(b.left(), y - 1.0), Align2::LEFT_CENTER, elide(&p, &line, f(12.0), line_at.width() - 24.0), f(12.0), FNT);
     p.text(pos2(words_r.right() + 9.0, y), Align2::CENTER_CENTER, ico::DOWN, kit::icon(9.0), FNT);
@@ -1466,14 +1466,14 @@ fn record_tray(ui: &Ui, r: Rect, s: &mut State) {
     }
 
     let quad = Rect::from_min_size(pos2(b.left(), b.top() + 64.0), vec2(b.width(), 52.0));
-    p.rect_filled(quad, 11.0, kit::WELL);
+    p.rect_filled(quad, 0.0, kit::WELL);
     let cells = [("Size", "rec.size"), ("fps", "rec.rate"), ("Codec", "rec.codec"), ("Quality", "rec.quality")];
     let w = quad.width() / 4.0;
     for (i, (label, key)) in cells.into_iter().enumerate() {
         let cell = Rect::from_min_size(pos2(quad.left() + w * i as f32, quad.top()), vec2(w, quad.height()));
         let resp = hit(ui, cell, ("rec-cell", key));
         if resp.hovered() {
-            p.rect_filled(cell.shrink(2.0), 9.0, kit::RAISED);
+            p.rect_filled(cell.shrink(2.0), 0.0, kit::RAISED);
         }
         if i > 0 {
             p.vline(cell.left(), quad.y_range(), Stroke::new(1.0, kit::STROKE));
@@ -1509,7 +1509,7 @@ fn record_tray(ui: &Ui, r: Rect, s: &mut State) {
         let resp = match key {
             Some(_) => kit::tag(ui, at, ("rec-chip", i), quiet_words, strong, false),
             None => {
-                p.rect_filled(at, kit::R_CHIP, kit::RAISED);
+                p.rect_filled(at, 0.0, kit::RAISED);
                 p.text(at.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, quiet_words, f(12.0), kit::MUTED);
                 continue;
             }
@@ -1533,7 +1533,7 @@ fn shot_tray(ui: &Ui, r: Rect, s: &mut State) {
     for (i, (glyph, name, key)) in [(ico::MONITOR, "Display", "key.shot"), (ico::WINDOW, "Window", "key.window"), (kit::ico::CROP, "Region", "key.snip")].into_iter().enumerate() {
         let tile = Rect::from_min_size(pos2(b.left() + i as f32 * (w + 6.0), b.top()), vec2(w, 83.0));
         let resp = hit(ui, tile, ("shot", i));
-        p.rect_filled(tile, 11.0, if resp.is_pointer_button_down_on() { kit::PRESSED } else if resp.hovered() { kit::NESTED } else { kit::RAISED });
+        p.rect_filled(tile, 0.0, if resp.is_pointer_button_down_on() { kit::PRESSED } else if resp.hovered() { kit::NESTED } else { kit::RAISED });
         p.text(pos2(tile.center().x, tile.top() + 21.0), Align2::CENTER_CENTER, glyph, kit::icon(18.0), TXT);
         p.text(pos2(tile.center().x, tile.top() + 45.0), Align2::CENTER_CENTER, name, f(12.5), TXT);
         let combo = val(s, key);
@@ -1561,9 +1561,9 @@ fn shot_tray(ui: &Ui, r: Rect, s: &mut State) {
     let resp = row(ui, Rect::from_min_max(at.min, pos2(at.right() - copy_w - 4.0, at.bottom())), "shot-last", false);
     let thumb = Rect::from_min_size(pos2(at.left() + 8.0, at.center().y - 16.0), vec2(56.0, 32.0));
     match s.thumbnail(&last.path) {
-        Some(texture) => image(&p, thumb, 6.0, texture.id(), cover_uv(thumb, texture.aspect_ratio())),
+        Some(texture) => image(&p, thumb, texture.id(), cover_uv(thumb, texture.aspect_ratio())),
         None => {
-            p.rect_filled(thumb, 6.0, kit::WELL);
+            p.rect_filled(thumb, 0.0, kit::WELL);
             p.text(thumb.center(), Align2::CENTER_CENTER, ico::CAMERA, kit::icon(12.0), FNT);
         }
     }
@@ -1598,7 +1598,6 @@ fn also_panel(ui: &mut Ui, centre: Rect, s: &mut State) {
         Frame::new()
             .fill(kit::MENU)
             .stroke(Stroke::new(1.0f32.max(1.0 / ui.pixels_per_point()), kit::STROKE_HI))
-            .corner_radius(kit::R_LINE)
             .inner_margin(16.0)
             .shadow(Shadow { offset: [0, 16], blur: 40, spread: 0, color: Color32::from_black_alpha(140) })
             .show(ui, |ui| {

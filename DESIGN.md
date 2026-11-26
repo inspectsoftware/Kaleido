@@ -472,7 +472,7 @@ favourites and tags are lines in the settings file.
   Kaleido saves no stream files of their own, so there is no Streams row.
 - In the middle, the picked file as large as fits with the glow of its own colours,
   its name, program, time and format over it. Under it the transport: for a video
-  the white Play pill, where it is, the scrub bar (the part to keep between two
+  the white Play button, where it is, the scrub bar (the part to keep between two
   handles, the bookmarks as blue marks), Trim (a menu: the part as a copy, a GIF,
   an AV1 WebM, shrunk to 10, 25 or 50 MB, or the whole video again) and the sound
   track heard (a menu of the tracks, and mute). For a screenshot: Copy text, Mark
@@ -745,7 +745,7 @@ Studio, Live, Library and Settings. It replaced concept 07, "Live Wall".
 Every page sits in the same frame. Along the top, three trays: the logo and the name
 on the left; the five pages in the middle, the one on show lifted; on the right the
 privacy shield and what Discord sees, then the profile. Under every page, the control
-bar: the white Save clip pill, instant replay's strip and Pop out on its first row;
+bar: the white Save clip button, instant replay's strip and Pop out on its first row;
 recording, pause, screenshot, bookmark, going live, the scene and the overlay on the
 second, in three groups with a rule between. In the bottom corners, quiet numbers: fps,
 dropped frames, encode time and what is kept on the left; GPU, CPU, free space and the
@@ -760,7 +760,7 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   (`kit::canvas`): one texture of dots laid a few times across the window, not a
   circle each.
 - **Trays.** What a page holds sits in trays on the canvas (`kit::tray`): one grey,
-  rounded 16, a 1 point edge, and a title line with a small dot and the title, and a
+  square-cornered, a 1 point edge, and a title line with a small dot and the title, and a
   quiet note or a small action (`kit::link`) on its right. `kit::Head` draws one whose
   note follows the title or that keeps room for its own buttons.
 - **Controls.** In trays: switches (`kit::switch`), sliders (`kit::slider`), options
@@ -773,16 +773,23 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   (`WELL`). Text is white, `MUTED` or `FAINT`; nothing fainter is used for words.
   Menus are `MENU` with a darker edge and a shadow (`kit::menu`).
 - **Colour means something.** White is what is on or what matters most: the Save clip
-  pill. Red is a recording or a stream in progress and what went wrong, nothing else.
+  button. Red is a recording or a stream in progress and what went wrong, nothing else.
   Four quiet kind colours, only as small dots: clip blue, recording green, screenshot
   yellow, stream pink (`kit::CLIP`, `REC`, `SHOT`, `STREAM`, `kit::kind_colour`).
 - **One glow.** Behind a preview, the soft light of the picture's own colours
   (`kit::glow` with the picture's `kit::average`). No other glow, no glow for depth.
-- **Flat fills, smooth edges.** Surfaces are flat rounded rects, which epaint smooths
-  and snaps to pixels like the outline on them. Outlines are never thinner than one
-  screen pixel (`kit::outline`).
-- **Concentric corners.** A shape inside another has the outer radius minus the gap
-  between them.
+- **Flat fills, sharp edges.** Surfaces are flat rects, which epaint snaps to pixels
+  like the outline on them. Outlines are never thinner than one screen pixel
+  (`kit::outline`).
+- **Square corners everywhere.** Trays, rows, chips, buttons (the white Save clip one
+  too), keycaps, switches and their knobs, sliders and their handles, menus and
+  tooltips (egui's own radii are zero, `kit::install`), pictures and their glow,
+  thumbnails, the replay ticks, the popped controls, the overlay and the switcher: no
+  shape has a rounded corner, and what was a circle (a knob, a handle, a round button,
+  a well) is a square. The one round thing is the small dot that marks a kind or a
+  state (`kit::dot`, and the hollow `kit::ring` of something off): a dot, not an edge.
+- **Signs are drawn.** A + or − on a button is two lines or one (`kit::sign`), on whole
+  pixels in the exact middle, never a glyph, whose ink sits off the middle of its line.
 - **Masked edges.** A row or list that goes on past what is shown fades out at that
   edge (`kit::fade`, `kit::fade_scroll`) instead of cutting a card in half.
 - No rail bars: nothing marks a row or a tile with a bar on its edge.
