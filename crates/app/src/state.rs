@@ -69,6 +69,10 @@ pub enum Action {
     DeleteProfile(String),
     /// Download and install a newer Kaleido release, then restart cleanly.
     InstallUpdate(UpdateInfo),
+    /// Switch active multi-layer scene with GPU transition.
+    SwitchScene(usize),
+    /// Pick an image file to append as a layer to scene `usize`.
+    PickLayerImage(usize),
 }
 
 /// What the thread that reads saved files can be asked.
@@ -319,6 +323,10 @@ pub struct State {
     pub active_profile: Option<String>,
     pub profiles: Vec<String>,
     pub profile_draft: String,
+    pub scenes: Vec<kaleido_engine::Scene>,
+    pub active_scene: usize,
+    pub scene_draft: String,
+    pub layer_draft: String,
     pub update: UpdateState,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
@@ -393,6 +401,10 @@ impl State {
             active_profile: None,
             profiles: Vec::new(),
             profile_draft: String::new(),
+            scenes: vec![kaleido_engine::Scene::default_main()],
+            active_scene: 0,
+            scene_draft: String::new(),
+            layer_draft: String::new(),
             update: UpdateState::default(),
             actions: Vec::new(),
             changed: false,
@@ -691,6 +703,14 @@ impl State {
         })
     }
 
+    /// Configured GPU scene transition effect and duration.
+    pub fn transition(&self) -> kaleido_engine::Transition {
+        use kaleido_engine::{Transition, TransitionKind};
+        let kind = [TransitionKind::Cut, TransitionKind::Fade, TransitionKind::SlideLeft, TransitionKind::Wipe][self.get("scene.transition")];
+        let duration = Duration::from_millis([150, 350, 600, 1000][self.get("scene.duration")]);
+        Transition { kind, duration }
+    }
+
     /// What the engine should be doing, from what the user has set.
     pub fn settings(&self) -> Settings {
         Settings {
@@ -764,6 +784,9 @@ impl State {
             }),
             virtual_camera: self.get("video.vcam") == 1,
             cursor_telemetry: self.get("video.telemetry") == 1,
+            scenes: self.scenes.clone(),
+            active_scene: self.active_scene.min(self.scenes.len().saturating_sub(1)),
+            transition: self.transition(),
         }
     }
 
@@ -1104,6 +1127,8 @@ impl State {
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
         // In their order, the one used last first.
         lines.extend(self.pairs.iter().map(|pair| format!("stage.pair={pair}")));
+        lines.extend(self.scenes.iter().map(|sc| format!("scene={}", encode_scene(sc))));
+        lines.push(format!("scene.active={}", self.active_scene));
         // A path cannot hold a "|", so it parts the path from its tags.
         lines.extend(self.tags.iter().filter(|(_, tags)| !tags.trim().is_empty()).map(|(path, tags)| format!("tags={}|{}", path.display(), tags.trim())));
         if let Some(parent) = file.parent() {
@@ -1127,6 +1152,7 @@ impl State {
             }
         };
         let text = std::fs::read_to_string(file).unwrap_or_default();
+        let mut loaded_scenes: Vec<kaleido_engine::Scene> = Vec::new();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key {
@@ -1177,6 +1203,16 @@ impl State {
                 }
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
                 "stage.pair" if crate::switcher::pair_from(value).is_some() && self.pairs.len() < crate::switcher::PAIRS => self.pairs.push(value.to_owned()),
+                "scene" => {
+                    if let Some(sc) = decode_scene(value) {
+                        loaded_scenes.push(sc);
+                    }
+                }
+                "scene.active" => {
+                    if let Ok(idx) = value.parse::<usize>() {
+                        self.active_scene = idx;
+                    }
+                }
                 "tags" => {
                     if let Some((path, tags)) = value.split_once('|') {
                         self.tags.insert(PathBuf::from(path), tags.to_owned());
@@ -1212,6 +1248,10 @@ impl State {
             for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.container", "video.container"), ("rec.quality", "video.quality"), ("rec.rc", "video.rc"), ("rec.bitrate", "video.bitrate"), ("rec.cfr", "video.cfr"), ("rec.hdr", "video.hdr"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
                 self.values.insert(own, self.values[shared]);
             }
+        }
+        if !loaded_scenes.is_empty() {
+            self.scenes = loaded_scenes;
+            self.active_scene = self.active_scene.min(self.scenes.len().saturating_sub(1));
         }
         if self.rec_target == Some(self.target) {
             self.rec_target = None;
@@ -1336,6 +1376,74 @@ pub fn list_profiles(dir: &Path) -> Vec<String> {
 pub fn delete_profile(dir: &Path, name: &str) -> bool {
     let clean = clean_profile_name(name);
     !clean.is_empty() && std::fs::remove_file(dir.join(format!("{clean}.profile"))).is_ok()
+}
+
+/// Serializes one `Scene` into a single-line pipe/semicolon settings record.
+pub fn encode_scene(scene: &kaleido_engine::Scene) -> String {
+    use kaleido_engine::LayerKind;
+    let esc = |s: &str| s.replace('%', "%25").replace('|', "%7C").replace(';', "%3B").replace('\n', " ");
+    let mut parts = vec![esc(&scene.name)];
+    for l in &scene.layers {
+        let (kind_tag, payload) = match &l.kind {
+            LayerKind::MainCapture => ("cap", String::new()),
+            LayerKind::Color([r, g, b, a]) => ("col", format!("{r},{g},{b},{a}")),
+            LayerKind::Image(p) => ("img", esc(&p.display().to_string())),
+            LayerKind::Text(t) => ("txt", esc(t)),
+            LayerKind::Web { url, refresh_secs } => ("web", format!("{refresh_secs},{}", esc(url))),
+        };
+        parts.push(format!(
+            "{};{};{:.4},{:.4},{:.4},{:.4};{:.3};{};{}",
+            esc(&l.name),
+            l.visible as u8,
+            l.rect[0], l.rect[1], l.rect[2], l.rect[3],
+            l.opacity,
+            kind_tag,
+            payload
+        ));
+    }
+    parts.join("|")
+}
+
+/// Parses a `scene=...` settings record written by [`encode_scene`].
+pub fn decode_scene(line: &str) -> Option<kaleido_engine::Scene> {
+    use kaleido_engine::{LayerKind, Scene, SceneLayer};
+    let unesc = |s: &str| s.replace("%3B", ";").replace("%7C", "|").replace("%25", "%");
+    let mut parts = line.split('|');
+    let name = unesc(parts.next()?.trim());
+    if name.is_empty() {
+        return None;
+    }
+    let mut layers = Vec::new();
+    for raw in parts {
+        let fields: Vec<&str> = raw.splitn(6, ';').collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let lname = unesc(fields[0]);
+        let visible = fields[1] != "0";
+        let r: Vec<f32> = fields[2].split(',').filter_map(|v| v.parse().ok()).collect();
+        if r.len() != 4 {
+            continue;
+        }
+        let opacity = fields[3].parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0);
+        let kind = match fields[4] {
+            "cap" => LayerKind::MainCapture,
+            "col" => {
+                let c: Vec<u8> = fields[5].split(',').filter_map(|v| v.parse().ok()).collect();
+                if c.len() != 4 { continue; }
+                LayerKind::Color([c[0], c[1], c[2], c[3]])
+            }
+            "img" => LayerKind::Image(PathBuf::from(unesc(fields[5]))),
+            "txt" => LayerKind::Text(unesc(fields[5])),
+            "web" => {
+                let (secs, url) = fields[5].split_once(',')?;
+                LayerKind::Web { url: unesc(url), refresh_secs: secs.parse().unwrap_or(5).clamp(2, 60) }
+            }
+            _ => continue,
+        };
+        layers.push(SceneLayer { name: lname, visible, rect: [r[0], r[1], r[2], r[3]], opacity, kind });
+    }
+    Some(Scene { name, layers })
 }
 
 /// Parses comma/newline-separated extra multistream destinations (`url|key` or `srt://host:port?...`).
@@ -2024,5 +2132,39 @@ mod tests {
         assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("mov") && i.kind == FileKind::Recording));
         assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("webm") && i.kind == FileKind::Clip));
         assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("png") && i.kind == FileKind::Screenshot));
+    }
+
+    #[test]
+    fn scenes_layers_and_transitions_roundtrip_in_settings() {
+        use kaleido_engine::{LayerKind, Scene, SceneLayer, TransitionKind};
+        let file = std::env::temp_dir().join(format!("kaleido-scenes-test-{}.txt", std::process::id()));
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("scene.transition", 2); // Slide
+        s.set("scene.duration", 2); // 600 ms
+        s.scenes = vec![
+            Scene::default_main(),
+            Scene {
+                name: "BRB".into(),
+                layers: vec![
+                    SceneLayer { name: "Bg".into(), visible: true, rect: [0.0, 0.0, 1.0, 1.0], opacity: 0.9, kind: LayerKind::Color([12, 14, 20, 255]) },
+                    SceneLayer { name: "Title".into(), visible: true, rect: [0.2, 0.4, 0.6, 0.15], opacity: 1.0, kind: LayerKind::Text("Be Right Back".into()) },
+                    SceneLayer { name: "Chat".into(), visible: true, rect: [0.7, 0.1, 0.25, 0.6], opacity: 1.0, kind: LayerKind::Web { url: "https://chat.example/box".into(), refresh_secs: 5 } },
+                ],
+            },
+        ];
+        s.active_scene = 1;
+        s.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(loaded.scenes.len(), 2);
+        assert_eq!(loaded.active_scene, 1);
+        assert_eq!(loaded.scenes[1].name, "BRB");
+        assert_eq!(loaded.scenes[1].layers.len(), 3);
+        assert_eq!(loaded.scenes[1].layers[2].kind, LayerKind::Web { url: "https://chat.example/box".into(), refresh_secs: 5 });
+        let cfg = loaded.settings();
+        assert_eq!(cfg.transition.kind, TransitionKind::SlideLeft);
+        assert_eq!(cfg.transition.duration, Duration::from_millis(600));
     }
 }

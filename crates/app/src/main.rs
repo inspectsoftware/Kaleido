@@ -215,6 +215,17 @@ impl App {
                 self.carry_out();
             }
         }
+        let switched_scene = self.shared.switch_scene.lock().unwrap().take();
+        if let Some(name) = switched_scene {
+            if let Some(idx) = self.state.scenes.iter().position(|sc| sc.name.eq_ignore_ascii_case(name.trim())) {
+                self.state.active_scene = idx;
+                let tr = self.state.transition();
+                self.engine.send(Command::SwitchScene { index: idx, transition: tr });
+                self.state.say(format!("Scene: {}", self.state.scenes[idx].name), false);
+                self.state.changed = true;
+                self.carry_out();
+            }
+        }
         if self.shared.stream_toggle.swap(false, Relaxed) {
             self.engine.send(Command::Stream(if self.state.snap.streaming.is_some() { None } else { self.state.stream_to() }));
         }
@@ -779,6 +790,30 @@ impl App {
                 }
                 Action::InstallUpdate(info) => {
                     let _ = self.updater.tx.send(updater::UpdateAsk::Install(info));
+                }
+                Action::SwitchScene(index) => {
+                    if index < state.scenes.len() {
+                        state.active_scene = index;
+                        let tr = state.transition();
+                        self.engine.send(Command::SwitchScene { index, transition: tr });
+                        state.changed = true;
+                        state.say(format!("Scene: {}", state.scenes[index].name), false);
+                    }
+                }
+                Action::PickLayerImage(scene_idx) => {
+                    if let Some(file) = win::pick_file(None, settings::Media::Picture) {
+                        if let Some(sc) = state.scenes.get_mut(scene_idx) {
+                            let label = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                            sc.layers.push(kaleido_engine::SceneLayer {
+                                name: if label.is_empty() { "Image".into() } else { label },
+                                visible: true,
+                                rect: [0.05, 0.05, 0.30, 0.30],
+                                opacity: 1.0,
+                                kind: kaleido_engine::LayerKind::Image(file),
+                            });
+                            state.changed = true;
+                        }
+                    }
                 }
             }
         }

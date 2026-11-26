@@ -259,6 +259,13 @@ pub const PAGES: &[(&str, &[Group])] = &[
             item("apps.stream.mute", "Muted on stream (VOD safe)", "Programs excluded from the live stream audio mix while still recorded locally (e.g. Spotify for Twitch VODs)", Ctl::Words("spotify"), 0),
         ]),
     ]),
+    ("Scenes", &[
+        ("", &[
+            item("scene.transition", "Scene transition", "GPU transition effect played when switching between scenes", Ctl::Seg(&["Cut", "Fade", "Slide", "Wipe"]), 1),
+            item("scene.duration", "Transition duration", "", Ctl::Seg(&["150 ms", "350 ms", "600 ms", "1000 ms"]), 1),
+        ]),
+        ("Scenes & layers", &[]),
+    ]),
     ("Files", &[
         ("", &[
             item("out.folder", "Save to", "Recordings, clips and screenshots", Ctl::Folder, 0),
@@ -362,6 +369,8 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
             ui.add_space(6.0);
             if PAGES[page].0 == "Sound" && *group == "Devices" {
                 audio_devices(ui, s);
+            } else if PAGES[page].0 == "Scenes" && *group == "Scenes & layers" {
+                scenes_panel(ui, s);
             } else {
                 if PAGES[page].0 == "Capture" && *group == "Webcam overlay" {
                     webcam_picker(ui, s);
@@ -398,6 +407,173 @@ pub fn groups(ui: &mut Ui, page: usize, which: &[&str], s: &mut State) {
 
 /// The name `groups` knows the Video page's "Also record" by.
 pub const ALSO: &str = "Also record";
+
+/// Multi-layer scene management: switch scenes with GPU transitions, add/delete
+/// scenes, and reorder/toggle/add Capture, Color, Text, Image, and Browser/Web layers.
+fn scenes_panel(ui: &mut Ui, s: &mut State) {
+    use kaleido_engine::{LayerKind, Scene, SceneLayer};
+    if s.scenes.is_empty() {
+        s.scenes.push(Scene::default_main());
+        s.active_scene = 0;
+    }
+    if s.active_scene >= s.scenes.len() {
+        s.active_scene = 0;
+    }
+    let w = ui.available_width();
+
+    // Row 1: Scene switcher pills + Delete button.
+    let (pill_line, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+    let mut x = pill_line.left();
+    let del_w = if s.scenes.len() > 1 { kit::button_w(ui, "", "Delete scene", false) } else { 0.0 };
+    let limit_x = if del_w > 0.0 { pill_line.right() - del_w - kit::GAP } else { pill_line.right() };
+    let mut switch_to = None;
+    for (idx, sc) in s.scenes.iter().enumerate() {
+        let bw = kit::button_w(ui, "", &sc.name, false);
+        if x + bw > limit_x && idx > 0 {
+            break;
+        }
+        let br = Rect::from_min_size(pos2(x, pill_line.top()), vec2(bw, 30.0));
+        if kit::button(ui, br, ("scene-pick", idx), "", &sc.name, idx == s.active_scene, kit::Kind::Plain).clicked() {
+            switch_to = Some(idx);
+        }
+        x += bw + 6.0;
+    }
+    if let Some(idx) = switch_to {
+        s.actions.push(Action::SwitchScene(idx));
+    }
+    if del_w > 0.0 {
+        let dr = Rect::from_min_size(pos2(pill_line.right() - del_w, pill_line.top()), vec2(del_w, 30.0));
+        if kit::button(ui, dr, "scene-del", "", "Delete scene", false, kit::Kind::Ghost).clicked() {
+            s.scenes.remove(s.active_scene);
+            s.active_scene = s.active_scene.min(s.scenes.len().saturating_sub(1));
+            s.changed = true;
+        }
+    }
+
+    // Row 2: Add new scene draft input.
+    let (add_line, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+    let add_w = kit::button_w(ui, "", "Add scene", false);
+    let field_r = Rect::from_min_max(pos2(add_line.left(), add_line.top() + 2.0), pos2(add_line.right() - add_w - kit::GAP, add_line.bottom() - 2.0));
+    kit::card(ui, field_r, kit::SUNK);
+    let inner = field_r.shrink2(vec2(12.0, 0.0));
+    let mut ed = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+    ed.visuals_mut().selection.bg_fill = kit::RAISED;
+    ed.add(TextEdit::singleline(&mut s.scene_draft).hint_text("New scene name (e.g. BRB, Starting Soon, Just Chatting)").frame(Frame::NONE).desired_width(inner.width()).font(kit::f(13.5)).text_color(kit::TEXT));
+    let add_r = Rect::from_min_max(pos2(field_r.right() + kit::GAP, add_line.top() + 2.0), pos2(add_line.right(), add_line.bottom() - 2.0));
+    if kit::button(ui, add_r, "scene-add", "", "Add scene", false, kit::Kind::Plain).clicked() {
+        let name = s.scene_draft.trim().to_owned();
+        if !name.is_empty() {
+            s.scenes.push(Scene { name, layers: vec![SceneLayer::main_capture()] });
+            let idx = s.scenes.len() - 1;
+            s.scene_draft.clear();
+            s.changed = true;
+            s.actions.push(Action::SwitchScene(idx));
+        }
+    }
+
+    ui.add_space(6.0);
+    let scene_idx = s.active_scene;
+    let scene_name = s.scenes[scene_idx].name.clone();
+    let (lh, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+    ui.painter().text(lh.left_center(), Align2::LEFT_CENTER, format!("Layers in \"{scene_name}\" (bottom to top) · CLI/API: --cmd scene:{scene_name}"), kit::f(12.5), kit::DIM);
+
+    // Ordered layers list.
+    let mut move_op: Option<(usize, isize)> = None;
+    let mut remove_idx: Option<usize> = None;
+    let mut toggle_idx: Option<usize> = None;
+    let count = s.scenes[scene_idx].layers.len();
+    for (li, layer) in s.scenes[scene_idx].layers.iter().enumerate() {
+        let (row_r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+        let kind_label = match &layer.kind {
+            LayerKind::MainCapture => "Capture".to_owned(),
+            LayerKind::Color(_) => "Color".to_owned(),
+            LayerKind::Image(p) => format!("Image: {}", p.file_name().unwrap_or_default().to_string_lossy()),
+            LayerKind::Text(t) => format!("Text: {t}"),
+            LayerKind::Web { url, refresh_secs } => format!("Web ({refresh_secs}s): {url}"),
+        };
+        let label = kit::elide(ui, &format!("{}. {} — {kind_label}", li + 1, layer.name), kit::f(13.0), (w - 220.0).max(80.0));
+        ui.painter().text(row_r.left_center(), Align2::LEFT_CENTER, label, kit::f(13.0), if layer.visible { kit::TEXT } else { kit::DIM });
+
+        let mut rx = row_r.right();
+        let rw = kit::button_w(ui, "", "Remove", false);
+        rx -= rw;
+        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(rw, 28.0)), ("l-rm", scene_idx, li), "", "Remove", false, kit::Kind::Ghost).clicked() {
+            remove_idx = Some(li);
+        }
+        rx -= 34.0;
+        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(30.0, 28.0)), ("l-dn", scene_idx, li), "", "↓", false, kit::Kind::Ghost).clicked() && li + 1 < count {
+            move_op = Some((li, 1));
+        }
+        rx -= 34.0;
+        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(30.0, 28.0)), ("l-up", scene_idx, li), "", "↑", false, kit::Kind::Ghost).clicked() && li > 0 {
+            move_op = Some((li, -1));
+        }
+        let vw = kit::button_w(ui, "", if layer.visible { "Shown" } else { "Hidden" }, false);
+        rx -= vw + 4.0;
+        if kit::button(ui, Rect::from_min_size(pos2(rx, row_r.top() + 2.0), vec2(vw, 28.0)), ("l-vis", scene_idx, li), "", if layer.visible { "Shown" } else { "Hidden" }, layer.visible, kit::Kind::Plain).clicked() {
+            toggle_idx = Some(li);
+        }
+    }
+    if let Some(i) = toggle_idx {
+        s.scenes[scene_idx].layers[i].visible = !s.scenes[scene_idx].layers[i].visible;
+        s.changed = true;
+    }
+    if let Some((i, dir)) = move_op {
+        let j = (i as isize + dir) as usize;
+        s.scenes[scene_idx].layers.swap(i, j);
+        s.changed = true;
+    }
+    if let Some(i) = remove_idx {
+        s.scenes[scene_idx].layers.remove(i);
+        s.changed = true;
+    }
+
+    // Add layer controls: inline value box (for Text / Web URL) + 5 quick add buttons.
+    ui.add_space(4.0);
+    let (draft_line, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+    kit::card(ui, draft_line, kit::SUNK);
+    let d_inner = draft_line.shrink2(vec2(12.0, 0.0));
+    let mut ded = ui.new_child(UiBuilder::new().max_rect(d_inner).layout(Layout::left_to_right(Align::Center)));
+    ded.visuals_mut().selection.bg_fill = kit::RAISED;
+    ded.add(TextEdit::singleline(&mut s.layer_draft).hint_text("Text banner or browser URL / local .html path for new layer").frame(Frame::NONE).desired_width(d_inner.width()).font(kit::f(13.0)).text_color(kit::TEXT));
+
+    let (btn_line, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+    let mut bx = btn_line.left();
+    for (idx, label) in ["+ Capture", "+ Color", "+ Text", "+ Image", "+ Web source"].into_iter().enumerate() {
+        let bw = kit::button_w(ui, "", label, false);
+        if bx + bw > btn_line.right() {
+            break;
+        }
+        let br = Rect::from_min_size(pos2(bx, btn_line.top() + 3.0), vec2(bw, 28.0));
+        if kit::button(ui, br, ("l-add", idx), "", label, false, kit::Kind::Plain).clicked() {
+            let draft = s.layer_draft.trim().to_owned();
+            match idx {
+                0 => {
+                    s.scenes[scene_idx].layers.push(SceneLayer::main_capture());
+                    s.changed = true;
+                }
+                1 => {
+                    s.scenes[scene_idx].layers.push(SceneLayer { name: "Dark backdrop".into(), visible: true, rect: [0.0, 0.0, 1.0, 1.0], opacity: 0.85, kind: LayerKind::Color([16, 16, 22, 255]) });
+                    s.changed = true;
+                }
+                2 => {
+                    let text = if draft.is_empty() { "Be Right Back".to_owned() } else { draft };
+                    s.scenes[scene_idx].layers.push(SceneLayer { name: "Text".into(), visible: true, rect: [0.25, 0.42, 0.50, 0.14], opacity: 1.0, kind: LayerKind::Text(text) });
+                    s.layer_draft.clear();
+                    s.changed = true;
+                }
+                3 => s.actions.push(Action::PickLayerImage(scene_idx)),
+                _ => {
+                    let url = if draft.is_empty() { "https://example.com".to_owned() } else { draft };
+                    s.scenes[scene_idx].layers.push(SceneLayer { name: "Browser".into(), visible: true, rect: [0.65, 0.05, 0.30, 0.25], opacity: 1.0, kind: LayerKind::Web { url, refresh_secs: 5 } });
+                    s.layer_draft.clear();
+                    s.changed = true;
+                }
+            }
+        }
+        bx += bw + 6.0;
+    }
+}
 
 /// Save, load and delete named recording/capture profiles without disturbing library favorites or hotkeys.
 fn profiles_panel(ui: &mut Ui, s: &mut State) {

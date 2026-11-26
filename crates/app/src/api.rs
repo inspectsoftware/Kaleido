@@ -30,6 +30,7 @@ pub enum RemoteCmd {
     ReplayToggle,
     StreamToggle,
     SwitchProfile(String),
+    SwitchScene(String),
 }
 
 /// Parses a CLI verb (`"clip"`, `"record"`, `"profile:FPS"`) or JSON command
@@ -64,6 +65,7 @@ pub fn parse_command(input: &str) -> Option<RemoteCmd> {
         "replay_toggle" | "toggle_replay" => Some(RemoteCmd::ReplayToggle),
         "stream_toggle" | "stream" => Some(RemoteCmd::StreamToggle),
         "switch_profile" | "profile" => arg.filter(|a| !a.is_empty()).map(RemoteCmd::SwitchProfile),
+        "switch_scene" | "scene" => arg.filter(|a| !a.is_empty()).map(RemoteCmd::SwitchScene),
         _ => None,
     }
 }
@@ -103,6 +105,10 @@ pub fn dispatch(cmd: &RemoteCmd, engine: &Engine, shared: &Shared, wake: &dyn Fn
         }
         RemoteCmd::SwitchProfile(name) => {
             *shared.switch_profile.lock().unwrap() = Some(name.clone());
+            wake();
+        }
+        RemoteCmd::SwitchScene(name) => {
+            *shared.switch_scene.lock().unwrap() = Some(name.clone());
             wake();
         }
     }

@@ -112,6 +112,8 @@ pub struct Shared {
     pub profile_rules: Arc<Mutex<Vec<(String, String)>>>,
     /// Profile name requested by automatic per-game switching for the UI thread to load.
     pub switch_profile: Arc<Mutex<Option<String>>>,
+    /// Scene name requested via remote API or CLI `--cmd scene:<name>` for the UI thread to switch.
+    pub switch_scene: Arc<Mutex<Option<String>>>,
 }
 
 /// The action number that opens the output window's switcher for the mouse:

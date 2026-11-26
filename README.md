@@ -61,14 +61,19 @@ is killed. It also has a built-in library for browsing, playing, trimming and sh
   hang, and only one copy runs at a time. An optional storage limit deletes the oldest
   Kaleido files.
 
-- **Live streaming.** RTMP and Windows Schannel encrypted RTMPS to Twitch, YouTube,
-  Kick and custom servers, with an independent H.264 CBR encoder (record 4K60 HEVC/AV1/HDR10
-  locally while streaming 1080p60 6 Mb/s), configurable stream delay (0–60 s), and
-  VOD-safe muted apps.
-- **Overlays, privacy & automation.** Webcam PiP (rounded/circle/chroma key), GPU text/watermark
-  and keystroke overlays, Privacy Shield for password managers, cursor telemetry sidecars,
-  named profiles with per-game auto-switching, lossless PCM audio, voice auto-ducking,
-  RNNoise AI denoising, VST3 mic plugins, and a loopback WebSocket/HTTP + CLI `--cmd` API.
+- **Live streaming & scenes.** RTMP, Windows Schannel encrypted RTMPS, and pure-Rust
+  SRT (`srt://`, MPEG-TS + NAK retransmission) to Twitch, YouTube, Kick and custom
+  servers; multistreaming fan-out sharing one GPU encode; dynamic adaptive bitrate;
+  configurable stream delay (0–60 s); VOD-safe muted apps; and multi-layer scenes with
+  GPU Cut/Fade/Slide/Wipe transitions and headless Browser/HTML sources.
+- **Containers, scaling & power tools.** MP4, crash-safe MKV (EBML) and QuickTime MOV
+  containers; Low/Medium/High/Lossless quality; GPU Bilinear, Bicubic and Lanczos-3
+  downscaling; keyframe-aligned recording splitting; live replay-buffer preview scrubbing;
+  GPU AV1 WebM export; MP4/MOV/WebM video stinger alerts with chroma key; Windows OCR
+  screen text copy (`Alt + O`); built-in screenshot annotation editor; 16-bit HDR PNG
+  screenshots; Library format/collection filters & duplicate detection; Webcam PiP;
+  Privacy Shield; cursor telemetry; named profiles; lossless PCM audio; RNNoise AI
+  denoising; VST3 mic plugins; and loopback WebSocket/HTTP + CLI `--cmd` API.
 
 [REQUIREMENTS.md](REQUIREMENTS.md) lists what is built, what is partly there, and what is not started.
 

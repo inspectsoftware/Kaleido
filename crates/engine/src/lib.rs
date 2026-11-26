@@ -23,6 +23,7 @@
 //!   for every source.
 mod alert;
 mod audio;
+mod browser;
 mod camera;
 mod capture;
 mod convert;
@@ -45,6 +46,7 @@ mod reader;
 pub mod replay;
 mod rtmp;
 mod scaler;
+mod scene;
 mod shrink;
 mod sound;
 mod srt;
@@ -72,6 +74,7 @@ pub use desktop::{Foreground, OpenWindow, export_edl, foreground, forget, format
 pub use playback::{MediaPlayer, PlaybackState};
 pub use probe::{Info, probe};
 pub use reader::{Viewer, offset_marks, trim, trim_with_marks, verify};
+pub use scene::{LayerKind, Scene, SceneLayer, Transition, TransitionKind};
 pub use shrink::{ShrinkPlan, shrink_plan, shrink_video};
 pub use sound::Sound;
 #[doc(hidden)]
@@ -335,6 +338,12 @@ pub struct Settings {
     pub virtual_camera: bool,
     /// Save normalized cursor & click telemetry (`<video>.cursor.json`) beside recordings and clips.
     pub cursor_telemetry: bool,
+    /// Multi-layer scenes composited on the GPU (empty = direct passthrough of main capture).
+    pub scenes: Vec<Scene>,
+    /// Index of the active scene in `scenes`.
+    pub active_scene: usize,
+    /// Default GPU transition played when switching scenes.
+    pub transition: Transition,
 }
 
 impl Default for Settings {
@@ -391,6 +400,9 @@ impl Default for Settings {
             text_overlay: None,
             virtual_camera: false,
             cursor_telemetry: false,
+            scenes: Vec::new(),
+            active_scene: 0,
+            transition: Transition::default(),
         }
     }
 }
@@ -520,6 +532,8 @@ pub enum Command {
     /// playing. With nothing being encoded there is nothing to play it into,
     /// and an event says so.
     Sound(Sound),
+    /// Switch active scene with a GPU transition (Cut, Fade, SlideLeft, Wipe).
+    SwitchScene { index: usize, transition: Transition },
 }
 
 /// Where and how a live stream goes out.
@@ -642,6 +656,8 @@ pub struct Snapshot {
     pub privacy_active: bool,
     /// Windows 11 Virtual Camera output is actively publishing frames.
     pub virtual_camera: bool,
+    /// Currently active scene index.
+    pub active_scene: usize,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
     /// Each of [`Settings::extra_sources`], in that order.

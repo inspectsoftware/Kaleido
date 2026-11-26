@@ -818,6 +818,9 @@ struct Pipeline {
     banner_drawer: Option<crate::overlay_gfx::BannerDrawer>,
     /// Dedicated GPU text-pill drawer for persistent custom watermark / text overlay.
     text_drawer: Option<crate::overlay_gfx::BannerDrawer>,
+    /// Multi-layer GPU scene compositor and transition renderer.
+    scene_compositor: Option<crate::scene::SceneCompositor>,
+    active_scene: usize,
     keys_tracker: crate::overlay_gfx::KeystrokeTracker,
     /// Optional Windows 11 Virtual Camera output handle.
     vcam: Option<crate::vcam::VirtualCamera>,
@@ -1045,6 +1048,7 @@ impl Pipeline {
         let alert_drawer = alert::Drawer::new(&capture.device).ok();
         let banner_drawer = crate::overlay_gfx::BannerDrawer::new(&capture.device).ok();
         let text_drawer = crate::overlay_gfx::BannerDrawer::new(&capture.device).ok();
+        let scene_compositor = crate::scene::SceneCompositor::new(&capture.device).ok();
         let pip_drawer = PipDrawer::new(&capture.device).ok();
         let mut pipeline = Self {
             fixed: fixed(settings),
@@ -1070,6 +1074,8 @@ impl Pipeline {
             alert_drawer,
             banner_drawer,
             text_drawer,
+            scene_compositor,
+            active_scene: settings.active_scene,
             keys_tracker: Default::default(),
             vcam: None,
             vcam_failed: false,
@@ -1116,6 +1122,12 @@ impl Pipeline {
     /// Takes over the settings that can change while running.
     fn apply(&mut self, settings: &Settings) {
         self.capture.set_window_backdrop(settings.window_backdrop);
+        if !settings.scenes.is_empty() && settings.active_scene < settings.scenes.len() && settings.active_scene != self.active_scene {
+            if let Some(comp) = &mut self.scene_compositor {
+                comp.start_transition(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), settings.transition);
+            }
+            self.active_scene = settings.active_scene;
+        }
         if self.hdr || self.rec.as_ref().is_some_and(|r| r.hdr) || settings.hdr_screenshots {
             self.capture.enable_hdr_output(true);
         }
@@ -1225,6 +1237,13 @@ impl Pipeline {
                     self.capture.before_overlay();
                     drawer.draw(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), text, *place);
                 }
+            }
+        }
+        if let Some(comp) = &mut self.scene_compositor {
+            let active = settings.scenes.get(self.active_scene).or_else(|| settings.scenes.first());
+            if comp.needs_compose(active) {
+                self.capture.before_overlay();
+                comp.compose(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), active);
             }
         }
         self.show_stage(stage, shared);
@@ -1605,6 +1624,9 @@ impl Pipeline {
         if let Some(drawer) = &mut self.text_drawer {
             drawer.let_go();
         }
+        if let Some(comp) = &mut self.scene_compositor {
+            comp.let_go();
+        }
         if let Some(drawer) = &mut self.pip_drawer {
             drawer.let_go();
         }
@@ -1738,6 +1760,7 @@ impl Pipeline {
         self.shown.hdr = self.hdr;
         self.shown.privacy_active = self.privacy_active;
         self.shown.virtual_camera = self.vcam.is_some();
+        self.shown.active_scene = self.active_scene;
         self.shown.protected = self.capture.protected();
         *shared.snapshot.lock().unwrap() = self.shown.clone();
     }
@@ -1847,6 +1870,14 @@ impl Pipeline {
             Command::ScreenshotRegion { display, part } => self.screenshot_region(display, part, settings, shared, writers),
             Command::OcrRegion { display, part } => self.ocr_region(display, part, settings, shared, writers),
             Command::PreviewReplay { back } => self.preview_replay(back, shared, writers),
+            Command::SwitchScene { index, transition } => {
+                if index < settings.scenes.len() && index != self.active_scene {
+                    if let Some(comp) = &mut self.scene_compositor {
+                        comp.start_transition(&self.capture.context, &self.capture.frame, (self.capture.width, self.capture.height), transition);
+                    }
+                    self.active_scene = index;
+                }
+            }
             // The engine loop handles these itself.
             Command::Record(true) | Command::SaveClip { .. } | Command::Apply(_) | Command::Stage(_) | Command::StageShow(_) | Command::Alert(_) | Command::Sound(_) => {}
         }

@@ -280,13 +280,13 @@ and shares the main encoder when settings match.
 - [x] Custom RTMP/RTMPS: any `rtmp://` or `rtmps://` server with custom port support
 - [x] SRT support: pure-Rust SRT v1.4/1.5 UDP Caller (`srt://host:port[?streamid=...&latency=120]`) with HSv5 handshake, 188-byte MPEG-TS muxer (PAT/PMT/PCR/H.264/AAC-ADTS), NAK retransmission buffer, ACK/ACKACK/keepalive, and automatic reconnect
 - [x] Multiple simultaneous streaming destinations: multistream to primary plus comma-separated extra RTMP/RTMPS/SRT destinations (`stream.extra`) sharing one GPU encode with zero extra encoding overhead
-- [ ] Scene management
-- [ ] Scene transitions
-- [ ] Source management
+- [x] Scene management: named multi-layer scenes on the Scenes page (create, switch, delete), persisted in settings, switchable via UI, loopback WebSocket/HTTP API (`switch_scene`) or CLI (`--cmd scene:<name>`)
+- [x] Scene transitions: GPU-accelerated Cut, Fade, Slide, and Wipe transitions with configurable duration (150–1000 ms) compositing smoothly from outgoing scene snapshot to live incoming scene
+- [x] Source management: ordered z-layer stack per scene (Main capture, solid Color, Image, Text banner, and Browser/Web overlay) with visibility toggles, up/down reordering, and zero-overhead passthrough for single-layer scenes
 - [x] Webcam overlays: optional GPU picture-in-picture overlay in any corner with
       rectangle, rounded or circle mask and horizontal mirror, drawn into recordings,
       instant replay, live streams and the Discord output window
-- [ ] Browser sources
+- [x] Browser sources: headless Microsoft Edge web/HTML source renderer (`browser.rs`) refreshing URLs and local `.html` files (instant refresh on file change) onto GPU scene layers with clean offline fallback
 - [x] Image and video sources: four pictures, animated GIFs or MP4/MOV/WebM video stingers on hotkeys (with optional green-screen chroma key removal), laid over the video for 3, 5 or 10 s in a corner or the middle across recordings, instant replay, live streams and the Discord output window, never on your own screen
 - [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
       files (WAV, MP3, M4A) on Ctrl + Alt + 5 to 8 and a volume, mixed into the
