@@ -160,6 +160,28 @@ The settings pages: Instant replay, Recording, Output (the output window), Captu
 **Every control in the window works.** A setting that is not implemented yet is not
 shown.
 
+The window has five pages, `state::Page`: Home, Studio, Live, Library and Settings. It
+opens on Home. `main::draw` lays every page out the same way (`layout.rs`): the top
+cluster along the top, the page's body under it in three columns (`layout::Body`: 300
+points, the rest, 300, 20 apart, 24 from the window's edges), the control bar docked
+under the centre column, and the corner stats under the side columns (`chrome.rs`).
+Each page's body is one function in its own module, `show(ui, body, state)`:
+`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`. Home and
+Live are placeholders, and Studio, Library and Settings are still the old wall,
+library and settings list in the new frame, until each is built to variant F.
+The overlay's Gallery and Settings, the tray menu's Library and starting Kaleido
+again open their page through `Shared::show_view` (`Page::of_view`).
+
+The control bar does from every page what the old wall's header did: save a clip,
+instant replay's state, record (with its countdown), pause, a screenshot of the
+display, the window in front or a region (or text off the screen), a bookmark, going
+live (or the Stream page when no key is set), the scene on air, and the overlay. Its
+keys are the hotkey settings'. Pop out sets `State::popped`, which hides it behind a
+chip that docks it again; the small window it pops out into is not built yet. In the
+top cluster, the shield turns the privacy shield (`privacy.on`) on and off, "Discord
+sees" names what the output window shows and opens the switcher (`Shared::choose_asked`),
+and the profile menu loads a profile or opens the Files page where they are kept.
+
 The Sources tile, opened, picks under "Also captured" up to four sources to record
 beside the main one (`State::extras`, `state::EXTRAS`): displays and open windows
 from `kaleido_engine::sources()`, not the main source, each with a size below its own
@@ -322,8 +344,11 @@ are lines in the settings file.
 
 - **Replay buffer, settings, small parsers**: unit tests. `cargo test` runs them.
 - **Window**: `cargo test -p kaleido` draws the real window from made-up engine
-  state, off screen, to `target/shots/wall.png` (and a picture for each mode and
-  size), `library.png` and the settings pages, and the overlay, painted
+  state, off screen and at the zoom the window would have at that size, to
+  `target/shots/`: a picture of each page (`home.png`, `studio.png`, `live.png`,
+  `library.png`, `settings.png`), the control bar popped out (`popped.png`,
+  `home-popped.png`), the screenshot and profile menus open (`bar-menu.png`,
+  `top-menu.png`), Studio's other modes and sizes (`wall-*.png`), and the overlay, painted
   on the CPU, to `overlay.png`, which must match egui's own render of it, and the
   switcher, painted on the CPU, to
   `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,
@@ -521,54 +546,62 @@ integrated GPU, Windows 10 LTSC 21H2.
 
 ## Look
 
-The main window is the **Studio** layout: preview and a strip of instrument tiles on
-the left, settings on the right, actions along the top. It was picked on 2026-11-14
-out of three prototype variants; the other two were a clips-first library and a
-hotkey overlay.
+The look is variant F of the redesign of 2026-11-27 (`prototype/redesign/variant-f.html`,
+its verdict in that folder's README): variant A's Home on variant C's canvas, with C's
+Studio, Live, Library and Settings. It replaced concept 07, "Live Wall", whose wall of
+tiles still draws the Studio page until that page is rebuilt.
 
-The top bar: on the left the name and the three modes, each a compact pill with how
-it is doing (its name on hover; a click shows that mode's tiles in Studio); in the
-middle the views, Studio · Library, the one on show lit white; on the right
-the overlay's key, Save clip, which works from every view, and the settings gear. On
-2026-11-22 five carbon-fibre finishes for the window were compared, and Flat was
-kept: plain charcoal tiles, no texture.
+Every page sits in the same frame. Along the top, three trays: the logo and the name
+on the left; the five pages in the middle, the one on show lifted; on the right the
+privacy shield and what Discord sees, then the profile. Under every page, the control
+bar: the white Save clip pill, instant replay's strip and Pop out on its first row;
+recording, pause, screenshot, bookmark, going live, the scene and the overlay on the
+second, in three groups with a rule between. In the bottom corners, quiet numbers: fps,
+dropped frames, encode time and what is kept on the left; GPU, CPU, free space and the
+version on the right. Home has none: it shows its own.
 
-Two design references guided it, and neither is in the current source tree: a screenshot of a
-capture tool's window, for where things go, and a short video of an instrument-panel
-interface (tiles, knobs, live charts), for how things look. Where the two disagreed on
-appearance, the video won.
+The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
 
-The rules as built (concept 07, then the instrument-panel reference of 2026-11-22), in
-`crates/app/src/kit.rs` and `wall.rs`:
-
-- **One scale.** The window zooms its content by one factor for every view and mode,
-  fitted to the instant replay wall (`zoom_for` in `main.rs`): switching never makes
-  things larger or smaller.
+- **One scale.** The window zooms its content by one factor for every page, fitted to
+  F's 1440 by 900 (`layout::DESIGN`, `zoom_for` in `main.rs`): switching never makes
+  things larger or smaller, and the layout is never narrower than that.
+- **A dotted canvas.** The ground is near black with a faint dot every 22 points
+  (`kit::canvas`): one texture of dots laid a few times across the window, not a
+  circle each.
+- **Trays.** What a page holds sits in trays on the canvas (`kit::tray`): one grey,
+  rounded 16, a 1 point edge, and a title line with a small dot and the title, and a
+  quiet note or a small action (`kit::link`) on its right.
+- **Steps of grey.** Ground, tray (`SURFACE`), a button or a hovered row (`RAISED`),
+  what is chosen or a hovered button (`NESTED`), held (`PRESSED`); wells are darker
+  (`WELL`). Text is white, `MUTED` or `FAINT`; nothing fainter is used for words.
+  Menus are `MENU` with a darker edge and a shadow (`kit::menu`).
+- **Colour means something.** White is what is on or what matters most: the Save clip
+  pill. Red is a recording or a stream in progress and what went wrong, nothing else.
+  Four quiet kind colours, only as small dots: clip blue, recording green, screenshot
+  yellow, stream pink (`kit::CLIP`, `REC`, `SHOT`, `STREAM`, `kit::kind_colour`).
+- **One glow.** Behind a preview, the soft light of the picture's own colours
+  (`kit::glow` with the picture's `kit::average`). No other glow, no glow for depth.
 - **Flat fills, smooth edges.** Surfaces are flat rounded rects, which epaint smooths
-  and snaps to pixels like the outline on them. No mesh fills under an outline: their
-  edges are left jagged, which shows on a small window. Outlines are never thinner
-  than one screen pixel (`kit::outline`). A wash over a picture is a textured rect
-  with the picture's corners (`kit::shade`).
-- **Black, greys and white.** White is what is on or chosen; red is a recording in
-  progress and what went wrong, nothing else.
-- **Alpha borders.** Outlines are white at a low alpha (`kit::BORDER`, `BORDER_HI`,
-  `BORDER_HOT`), so one reads the same on the page, a tile or a picture.
+  and snaps to pixels like the outline on them. Outlines are never thinner than one
+  screen pixel (`kit::outline`). A wash over a picture is a textured rect with the
+  picture's corners (`kit::shade`).
 - **Concentric corners.** A shape inside another has the outer radius minus the gap
   between them.
-- **Higher is lighter.** Page 6, tile 18, chips 28 to 40, dialogs 26 (`MODAL`) with
-  lighter rows and buttons in them, popups, menus and tooltips 30 (`FLOAT`). Wells,
-  things you type or drag in, are darker than what holds them. No glow for depth.
 - **Masked edges.** A row or list that goes on past what is shown fades out at that
   edge (`kit::fade`, `kit::fade_scroll`) instead of cutting a card in half.
 - No rail bars: nothing marks a row or a tile with a bar on its edge.
-- Labels in spaced capitals, numbers in Bahnschrift, icons from Segoe MDL2 Assets.
+- **Sentence case.** Labels and titles are in sentence case, at 13 points (12 for small
+  print, notes, keys and stats, 20 for a page's heading); no spaced capitals. Numbers
+  are in Bahnschrift (`kit::num`, its digits centred on the line), icons from Segoe
+  MDL2 Assets, keys as small caps (`kit::keycaps`). The old pages' spaced capitals go
+  as each page is rebuilt.
 - The logo is a lens with a kaleidoscope in its glass ("Lens mandala", chosen
   2026-11-22 out of eleven directions): a turned metal barrel, a domed front glass,
   and behind it six-fold mirrored facets of coloured glass round a star glint. Its sources are `reference/logo/logo.svg` (128 px and up) and
   `logo-small.svg`, a simpler master for 64 px and below. `crates/app/assets` holds
-  them rendered: `logo.png` 1024, `icon.png` 256, `icon-small.png` 64 (the header),
-  and `icon.ico` with each Windows size drawn at its own size. It is the one place
-  with a full spectrum.
+  them rendered: `logo.png` 1024, `icon.png` 256, `icon-small.png` 64 (the top of the
+  window), and `icon.ico` with each Windows size drawn at its own size. It is the one
+  place with a full spectrum.
 
 ## Not designed yet
 

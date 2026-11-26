@@ -1036,3 +1036,52 @@ fn row(ui: &mut Ui, it: &Item, s: &mut State) {
         s.set(it.key, n);
     }
 }
+
+/// The Settings page, until it is built to variant F: the list of pages on the
+/// left, the page picked on the right.
+pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
+    use crate::wall as w;
+    let r = body.whole();
+    let p = ui.painter().clone();
+    let shown = shown_pages();
+    if !shown.contains(&s.tab) {
+        s.tab = shown[0];
+    }
+    let list = Rect::from_min_size(r.min, vec2(220.0, r.height()));
+    w::rrect(&p, list, w::R_TILE, w::TILE);
+    w::edge(&p, list, w::R_TILE, w::EDGE, 1.0);
+    w::caps(&p, list.left_top() + vec2(18.0, 22.0), Align2::LEFT_CENTER, "Settings", 11.0, w::FNT);
+    for (i, &page) in shown.iter().enumerate() {
+        let row = Rect::from_min_size(list.min + vec2(8.0, 42.0 + i as f32 * 40.0), vec2(list.width() - 16.0, 36.0));
+        let resp = w::hit(ui, row, ("page", page));
+        let picked = page == s.tab;
+        if picked || resp.hovered() {
+            w::rrect(&p, row, w::R_TILE - 8.0, if picked { w::CHIP } else { w::al(w::CHIP, 0.6) });
+        }
+        w::text(&p, row.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, PAGES[page].0, w::sb(14.0), if picked { w::TXT } else { w::DIM });
+        if resp.clicked() {
+            s.tab = page;
+        }
+    }
+
+    let panel = Rect::from_min_max(pos2(list.right() + w::GAP, r.top()), r.max);
+    w::rrect(&p, panel, w::R_TILE, w::TILE);
+    w::edge(&p, panel, w::R_TILE, w::EDGE, 1.0);
+    let tab = s.tab;
+    w::caps(&p, panel.left_top() + vec2(24.0, 24.0), Align2::LEFT_CENTER, PAGES[tab].0, 11.5, w::TXT);
+    let reset_at = Rect::from_min_size(pos2(panel.right() - 24.0 - 130.0, panel.top() + 11.0), vec2(130.0, 26.0));
+    let resp = w::hit(ui, reset_at, "reset");
+    w::rrect(&p, reset_at, 13.0, if resp.hovered() { w::CAP } else { w::CHIP });
+    w::text(&p, reset_at.center(), Align2::CENTER_CENTER, "Reset this page", w::sb(12.0), w::TXT);
+    if resp.clicked() {
+        reset(s, tab);
+    }
+    let width = (panel.width() - 48.0).min(760.0);
+    let area = Rect::from_min_size(pos2(panel.left() + 24.0, panel.top() + 50.0), vec2(width + 14.0, panel.height() - 60.0));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("every", tab)));
+    let faded = ScrollArea::vertical().id_salt(("every-scroll", tab)).auto_shrink(false).show(&mut child, |ui| {
+        ui.set_width(width);
+        page(ui, tab, s);
+    });
+    kit::fade_scroll(child.painter(), &faded, w::TILE);
+}

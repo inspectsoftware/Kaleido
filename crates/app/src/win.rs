@@ -15,9 +15,10 @@ use windows::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Diagnostics::Debug::MessageBeep,
             Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Performance::{PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW},
             Recovery::{RESTART_NO_REBOOT, RegisterApplicationRestart},
             Registry::{HKEY_CURRENT_USER, REG_SZ, RegDeleteKeyValueW, RegSetKeyValueW},
-            Threading::GetCurrentThreadId,
+            Threading::{GetCurrentThreadId, GetSystemTimes},
             Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime},
         },
         UI::{
@@ -443,6 +444,75 @@ pub fn free_space(folder: &Path) -> Option<u64> {
     Some(free)
 }
 
+/// How busy the processor and the graphics card have been since this was last
+/// asked, in percent: `(processor, graphics card)`. `None` the first time, and
+/// for a graphics card Windows does not count. With two graphics cards, the busier.
+pub fn load() -> (Option<f32>, Option<f32>) {
+    type Ticks = (u64, u64);
+    type Query = (usize, usize);
+    static BEFORE: std::sync::Mutex<(Option<Ticks>, Option<Query>)> = std::sync::Mutex::new((None, None));
+    let mut before = BEFORE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cpu = processor_times().and_then(|now| {
+        let was = before.0.replace(now)?;
+        let (busy, all) = (now.0.saturating_sub(was.0), now.1.saturating_sub(was.1));
+        (all > 0).then(|| (100.0 * busy as f32 / all as f32).min(100.0))
+    });
+    if before.1.is_none() {
+        before.1 = graphics_query();
+    }
+    (cpu, before.1.and_then(|(query, counter)| graphics_busy(query, counter)))
+}
+
+fn processor_times() -> Option<(u64, u64)> {
+    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
+    let ticks = |time: FILETIME| (time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64;
+    let all = ticks(kernel) + ticks(user);
+    Some((all.saturating_sub(ticks(idle)), all))
+}
+
+/// The query for every 3D engine's use, kept as numbers so it can sit in a static.
+fn graphics_query() -> Option<(usize, usize)> {
+    let (mut query, mut counter) = (PDH_HQUERY::default(), PDH_HCOUNTER::default());
+    unsafe {
+        if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
+            return None;
+        }
+        if PdhAddEnglishCounterW(query, w!(r"\GPU Engine(*engtype_3D)\Utilization Percentage"), 0, &mut counter) != 0 {
+            PdhCloseQuery(query);
+            return None;
+        }
+        PdhCollectQueryData(query);
+    }
+    Some((query.0 as usize, counter.0 as usize))
+}
+
+/// The 3D engines' use summed per graphics card, as Task Manager shows it, of the busiest card.
+fn graphics_busy(query: usize, counter: usize) -> Option<f32> {
+    let (query, counter) = (PDH_HQUERY(query as _), PDH_HCOUNTER(counter as _));
+    unsafe {
+        if PdhCollectQueryData(query) != 0 {
+            return None;
+        }
+        let (mut size, mut count) = (0u32, 0u32);
+        if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None) != PDH_MORE_DATA {
+            return None;
+        }
+        let mut buffer = vec![0u64; size as usize / 8 + 1];
+        let items = buffer.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) != 0 {
+            return None;
+        }
+        let mut cards = std::collections::HashMap::<String, f64>::new();
+        for item in std::slice::from_raw_parts(items, count as usize).iter().filter(|item| item.FmtValue.CStatus <= 1) {
+            let name = item.szName.to_string().unwrap_or_default();
+            let card = name.split("luid_").nth(1).and_then(|rest| rest.split("_phys").next()).unwrap_or_default().to_owned();
+            *cards.entry(card).or_default() += item.FmtValue.Anonymous.doubleValue;
+        }
+        cards.into_values().reduce(f64::max).map(|busy| busy.min(100.0) as f32)
+    }
+}
+
 /// A file's time as the clock on the wall had it: year, month, day, hour, minute.
 pub fn local(time: SystemTime) -> (u16, u16, u16, u16, u16) {
     // Windows counts 100 ns steps from the year 1601.
@@ -462,6 +532,15 @@ pub fn local(time: SystemTime) -> (u16, u16, u16, u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_processor_load_is_a_share_of_its_time() {
+        load();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let (cpu, gpu) = load();
+        assert!(cpu.is_some_and(|cpu| (0.0..=100.0).contains(&cpu)), "{cpu:?}");
+        assert!(gpu.is_none_or(|gpu| (0.0..=100.0).contains(&gpu)), "{gpu:?}");
+    }
 
     #[test]
     fn rect_covered_by_detects_fullscreen_and_border_tolerance() {

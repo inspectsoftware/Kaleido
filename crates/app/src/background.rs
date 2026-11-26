@@ -58,9 +58,13 @@ pub struct Shared {
     pub clip: Arc<AtomicU64>,
     /// The user asked for the window, from the tray or by starting Kaleido again.
     pub show: Arc<AtomicBool>,
-    /// The view the window should open on when it shows, as `State::side` + 1;
+    /// The view the window should open on when it shows, as `Page::of_view` + 1;
     /// 0 leaves it as it was. Set by the overlay's Gallery and Settings.
     pub show_view: Arc<AtomicUsize>,
+    /// The window's Overlay button: open the overlay, or put it away.
+    pub overlay_asked: Arc<AtomicBool>,
+    /// The window's "Discord sees": open the switcher for the mouse.
+    pub choose_asked: Arc<AtomicBool>,
     /// The programs muted for the stream, for the switcher.
     pub stage_muted: Arc<Mutex<Vec<String>>>,
     /// How long instant replay keeps, in seconds, for the overlay.
@@ -234,6 +238,13 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             }
         };
 
+        let toggle_overlay = |overlay: &mut Option<crate::overlay::Overlay>| {
+            let failed = match overlay {
+                Some(overlay) => overlay.toggle().err(),
+                None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
+            };
+            shared.events.lock().unwrap().extend(failed.map(Event::Failed));
+        };
         let act = |action: usize| match action {
             1 => engine.send(Command::SaveClip { last: Duration::from_secs(shared.clip.load(Relaxed)) }),
             2 => engine.send(Command::Record(engine.snapshot().recording.is_none())),
@@ -320,18 +331,18 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     }
                 }
             }
+            if shared.overlay_asked.swap(false, Relaxed) {
+                toggle_overlay(&mut overlay);
+            }
+            if shared.choose_asked.swap(false, Relaxed) {
+                choose_open = true;
+            }
             let mut message = MSG::default();
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 // The low word of lParam says what happened to the icon.
                 let click = message.lParam.0 as u32 & 0xFFFF;
                 match message.message {
-                    WM_HOTKEY if message.wParam.0 == 12 => {
-                        let failed = match &mut overlay {
-                            Some(overlay) => overlay.toggle().err(),
-                            None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
-                        };
-                        shared.events.lock().unwrap().extend(failed.map(Event::Failed));
-                    }
+                    WM_HOTKEY if message.wParam.0 == 12 => toggle_overlay(&mut overlay),
                     WM_HOTKEY => act(message.wParam.0),
                     TRAY | TRAY_CALLBACK if matches!(click, WM_LBUTTONUP | WM_LBUTTONDBLCLK) => {
                         shared.show.store(true, Relaxed);
@@ -355,13 +366,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                             MENU_TOGGLE_MIC => {
                                 shared.switches.lock().unwrap().flipped.push("audio.mic");
                             }
-                            MENU_OVERLAY => {
-                                let failed = match &mut overlay {
-                                    Some(overlay) => overlay.toggle().err(),
-                                    None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
-                                };
-                                shared.events.lock().unwrap().extend(failed.map(Event::Failed));
-                            }
+                            MENU_OVERLAY => toggle_overlay(&mut overlay),
                             MENU_FOLDER => {
                                 let folder = shared.folder.lock().unwrap().clone();
                                 if !folder.as_os_str().is_empty() {

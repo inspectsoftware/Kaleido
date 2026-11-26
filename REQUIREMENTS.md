@@ -105,6 +105,12 @@ wait until the engine is competitive.
 
 ### Recording controls
 
+- [~] The window opens on **Home**, and its pages (Home, Studio, Live, Library, Settings)
+      are along its top. Settings is a page of its own; the gear is gone. Under every page
+      the control bar saves a clip, records, pauses, takes a screenshot of the display, the
+      window or a region, bookmarks, goes live, puts a scene on air and opens the overlay,
+      and it can be popped out of the way. Home and Live are empty pages for now, and the
+      popped-out controls window is not there yet
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay
@@ -267,7 +273,7 @@ edited without every source mixed together for good.
 ## 2.4 Streaming
 
 Live streaming is available on the **Stream** settings page and from the **Go live** button
-in the Studio header. It supports plain RTMP and Windows Schannel encrypted RTMPS, spins up
+on the control bar under every page. It supports plain RTMP and Windows Schannel encrypted RTMPS, spins up
 an independent H.264 CBR + AAC stream encoder whenever local recording/replay uses another
 codec (HEVC/AV1), HDR10, lossless PCM, another resolution/fps/bitrate, or VOD-safe muted apps,
 and shares the main encoder when settings match.

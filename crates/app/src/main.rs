@@ -14,10 +14,14 @@ mod annotate;
 mod api;
 mod auto;
 mod background;
+mod chrome;
+mod home;
 mod hook;
 mod hotkey;
 mod kit;
+mod layout;
 mod library;
+mod live;
 mod mark;
 mod overlay;
 mod raster;
@@ -31,16 +35,28 @@ mod wall;
 mod updater;
 mod win;
 
-use state::{Action, State};
+use state::{Action, Page, State};
 
 /// The whole window for one frame. Free of the engine, so a test can draw it.
 fn draw(root: &mut Ui, state: &mut State) {
     let full = root.ctx().content_rect();
     let ui = &mut root.new_child(UiBuilder::new().max_rect(full));
     ui.set_clip_rect(full);
-    ui.painter().rect_filled(full, 0.0, kit::BG);
+    kit::canvas(ui.painter(), full);
     state.t = ui.input(|i| i.time);
-    wall::show(ui, state);
+    let body = layout::body(full, state.page, state.popped);
+    match state.page {
+        Page::Home => home::show(ui, body, state),
+        Page::Studio => wall::show(ui, body, state),
+        Page::Live => live::show(ui, body, state),
+        Page::Library => library::show(ui, body, state),
+        Page::Settings => settings::show(ui, body, state),
+    }
+    chrome::top(ui, full, state);
+    chrome::bar(ui, full, &body, state);
+    if state.page != Page::Home {
+        chrome::corners(ui, full, state);
+    }
     annotate::show_modal(ui, full, state);
     updater::show_modal(ui, full, state);
 
@@ -64,6 +80,7 @@ struct Refresh {
     vst3_plugins: Vec<kaleido_engine::Vst3Plugin>,
     items: Vec<state::Item>,
     free: Option<u64>,
+    load: (Option<f32>, Option<f32>),
 }
 
 fn update_texture(slot: &mut Option<TextureHandle>, ctx: &Context, name: &str, image: ColorImage) {
@@ -234,7 +251,7 @@ impl App {
             let _ = self.updater.tx.send(updater::UpdateAsk::Check { manual });
             match self.shared.show_view.swap(0, Relaxed) {
                 0 => {}
-                view => self.state.side = view - 1,
+                view => self.state.page = state::Page::of_view(view - 1),
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -294,6 +311,7 @@ impl App {
             return;
         }
         let state = &mut self.state;
+        state.on_show = Some(picked.name.clone());
         let was = (state.get("stage.on"), state.get("stage.show"));
         let wanted = if picked.choice == switcher::Choice::Recorded { (1, 0) } else { (1, 1) };
         if was != wanted {
@@ -367,11 +385,12 @@ impl App {
             self.occluded = win::window_occluded();
         }
         let occluded = self.occluded;
-        if state.side == 0 && !occluded {
+        if state.page.shows_picture() && !occluded {
             let preview_fps = if focused { 30 } else { 10 };
             if let Some(preview) = self.engine.preview_at(preview_fps).filter(|p| p.serial != self.shown) {
                 self.shown = preview.serial;
                 let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
+                state.preview_tint = Some(kit::average(&image));
                 update_texture(&mut state.preview, ui.ctx(), "preview", image);
             }
         }
@@ -385,6 +404,7 @@ impl App {
             state.settle_source();
             state.apply_scan(done.items);
             state.free = done.free;
+            state.load = done.load;
         }
         let refresh_interval = if occluded { 6.0 } else { 2.0 };
         if self.refresh.is_none() && state.t - self.looked > refresh_interval {
@@ -401,6 +421,7 @@ impl App {
                     vst3_plugins: kaleido_engine::vst3_plugins(),
                     items: state::scan_folder(&folder),
                     free: win::free_space(&folder),
+                    load: win::load(),
                 });
             });
         }
@@ -412,7 +433,7 @@ impl App {
             }
         }
         let on_air_wait = if focused { 0.5 } else { 1.5 };
-        if self.on_air.is_none() && state.side == 0 && !occluded && state.get("stage.on") == 1 && state.t - self.on_air_asked > on_air_wait {
+        if self.on_air.is_none() && state.page.shows_picture() && !occluded && state.get("stage.on") == 1 && state.t - self.on_air_asked > on_air_wait {
             if let Some(handle) = kaleido_engine::stage_window() {
                 self.on_air_asked = state.t;
                 let (give, take) = std::sync::mpsc::channel();
@@ -539,7 +560,7 @@ impl App {
                 update_texture(&mut state.rec_still, ui.ctx(), "rec-still", image);
             }
         }
-        if self.rec_still.is_none() && state.side == 0 && state.mode == 1 && !state.records_main() && !occluded && state.t - self.rec_still_asked > 1.0 {
+        if self.rec_still.is_none() && state.page == state::Page::Studio && state.mode == 1 && !state.records_main() && !occluded && state.t - self.rec_still_asked > 1.0 {
             self.rec_still_asked = state.t;
             let target = state.recorded();
             let (give, take) = std::sync::mpsc::channel();
@@ -736,6 +757,8 @@ impl App {
                     }
                 }
                 Action::Bookmark => self.engine.send(Command::Bookmark),
+                Action::Overlay => self.shared.overlay_asked.store(true, Relaxed),
+                Action::ChooseShown => self.shared.choose_asked.store(true, Relaxed),
                 Action::ExportEdl(path, fps, marks) => {
                     let edl_path = path.with_extension("edl");
                     let title = path.file_stem().map_or_else(|| "Kaleido".to_owned(), |s| s.to_string_lossy().into_owned());
@@ -824,7 +847,7 @@ impl App {
 
         let wait = if occluded {
             Duration::from_millis(500)
-        } else if self.state.side == 0 {
+        } else if self.state.page.shows_picture() {
             if focused { Duration::from_millis(33) } else { Duration::from_millis(100) }
         } else if focused {
             Duration::from_millis(33)
@@ -890,10 +913,9 @@ fn main() -> eframe::Result {
 }
 
 /// The window's content scales with the window, as a picture does, by one
-/// factor for every view and mode: the instant replay wall, the tallest, always shows whole.
+/// factor for every page: the layout's design size always shows whole.
 fn zoom_for(window: Vec2) -> f32 {
-    let design = wall::design(0);
-    (window.x / design.x).min(window.y / design.y).clamp(0.5, 2.0)
+    (window.x / layout::DESIGN.x).min(window.y / layout::DESIGN.y).clamp(0.5, 2.0)
 }
 
 #[cfg(test)]
@@ -986,6 +1008,7 @@ mod shots {
         made.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
         made.snap = kaleido_engine::Snapshot { input: (1920, 1080), output: (1920, 1080), fps: 60, ..Default::default() };
         made.pick = Some(state::Pick { display: 0, from: None, part: None });
+        made.page = Page::Studio;
         let state = std::rc::Rc::new(std::cell::RefCell::new(made));
         let (shown, mut step) = (state.clone(), 0);
         let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(move |ui| {
@@ -1030,22 +1053,34 @@ mod shots {
     }
 
     #[test]
-    fn one_zoom_for_every_view() {
+    fn one_zoom_for_every_page() {
         for window in [vec2(800.0, 600.0), vec2(1280.0, 720.0), vec2(1920.0, 1080.0), vec2(2560.0, 1440.0), vec2(3440.0, 1440.0)] {
             let zoom = zoom_for(window);
-            let design = wall::design(0);
-            assert!(design.x * zoom <= window.x + 0.5 && design.y * zoom <= window.y + 0.5 || zoom == 0.5, "the wall fits a {window:?} window");
-            for mode in 0..3 {
-                assert!(wall::design(mode).y <= design.y, "mode {mode}'s wall is no taller than instant replay's, so the one zoom shows it whole");
-            }
+            let design = layout::DESIGN;
+            assert!(design.x * zoom <= window.x + 0.5 && design.y * zoom <= window.y + 0.5 || zoom == 0.5, "the layout fits a {window:?} window");
+            assert!(design.x * zoom >= window.x - 0.5 || design.y * zoom >= window.y - 0.5 || zoom == 2.0, "the layout fills a {window:?} window one way");
         }
     }
 
+    /// A harness's first pass: the fonts, and the zoom the window would have at this size.
+    fn first_pass(ui: &Ui, size: Vec2) {
+        kit::install(ui.ctx());
+        ui.ctx().set_zoom_factor(zoom_for(size));
+    }
+
+    /// The stand-in for the screen in every shot: a plain gradient.
+    fn gradient() -> ColorImage {
+        let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
+        ColorImage::new([320, 180], pixels.collect())
+    }
+
     /// Renders the window off screen from made-up engine state, so the look can
-    /// be checked without a display or an encoder: the wall to
-    /// `target/shots/wall.png`, with the Audio tile open to `wall-audio.png`,
-    /// every option to `every-option.png`, and the wall on a smaller window,
-    /// in four columns, to `wall-small.png`.
+    /// be checked without a display or an encoder, each page at the size the
+    /// layout is drawn for: `target/shots/home.png`, `studio.png`, `live.png`,
+    /// `settings.png`; Studio with the controls popped out to `popped.png`, and
+    /// Home to `home-popped.png`; the screenshot and profile menus open to
+    /// `bar-menu.png` and `top-menu.png`; Studio's other modes, its Audio tile
+    /// open, and smaller and wider windows to `wall-*.png`.
     #[test]
     fn render_window() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1086,24 +1121,29 @@ mod shots {
         state.set("stage.on", 1);
         state.words.insert("alert.p1", r"C:\Pictures\gg.png".into());
         state.words.insert("sound.p1", r"C:\Sounds\airhorn.wav".into());
+        state.snap.streaming = Some(Duration::from_secs(5412));
+        state.snap.stream_live = true;
+        state.on_show = Some("Starfall".into());
+        state.profiles = vec!["Counter-Strike 2".into(), "Desktop".into(), "Starfall".into()];
+        state.active_profile = Some("Starfall".into());
+        state.free = Some(212 << 30);
+        state.load = (Some(7.0), Some(31.0));
+        state.preview_tint = Some(kit::average(&gradient()));
         let state = std::cell::RefCell::new(state);
-        let shot_at = |size: Vec2, pixels_per_point: f32, name: &str| {
+        let shot_with = |size: Vec2, pixels_per_point: f32, name: &str, menu: Option<&str>| {
             let mut step = 0;
             let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(pixels_per_point).wgpu().build_ui(|ui| {
                 let state = &mut *state.borrow_mut();
                 step += 1;
-                // New fonts only apply from the next pass, and text in a family that
-                // is not registered yet panics: spend the first pass installing them.
-                // Each render is a new context, so the preview is loaded into each.
                 if step == 1 {
                     state.preview = None;
-                    return kit::install(ui.ctx());
+                    return first_pass(ui, size);
                 }
                 if state.preview.is_none() {
-                    // A stand-in for the screen: a plain gradient.
-                    let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
-                    let picture = ColorImage::new([320, 180], pixels.collect());
-                    state.preview = Some(ui.ctx().load_texture("preview", picture, TextureOptions::LINEAR));
+                    state.preview = Some(ui.ctx().load_texture("preview", gradient(), TextureOptions::LINEAR));
+                }
+                if let Some(menu) = menu.filter(|_| step == 2) {
+                    ui.ctx().data_mut(|data| data.insert_temp(chrome::id(menu).with("menu"), true));
                 }
                 draw(ui, state);
                 state.actions.clear();
@@ -1111,24 +1151,39 @@ mod shots {
             harness.run_steps(4);
             harness.render().unwrap().save(out.join(name)).unwrap();
         };
+        let shot_at = |size: Vec2, pixels_per_point: f32, name: &str| shot_with(size, pixels_per_point, name, None);
         let shot = |size: Vec2, name: &str| shot_at(size, 1.5, name);
-        shot(wall::design(0), "wall.png");
-        shot_at(wall::design(0), 0.6, "wall-zoom-small.png");
+        let page = |page: Page| state.borrow_mut().page = page;
+        let design = layout::DESIGN;
+        shot(design, "home.png");
+        page(Page::Studio);
+        shot(design, "studio.png");
+        shot_at(design, 0.6, "studio-zoom-small.png");
+        shot_with(design, 1.5, "bar-menu.png", Some("screenshot"));
+        shot_with(design, 1.5, "top-menu.png", Some("profile"));
         state.borrow_mut().mode = 1;
         state.borrow_mut().set("rec.size", 4);
-        shot(wall::design(1), "wall-record.png");
+        shot(design, "wall-record.png");
         state.borrow_mut().mode = 2;
-        shot(wall::design(2), "wall-output.png");
-        shot_at(wall::design(0), 0.6, "wall-output-zoom-small.png");
+        shot(design, "wall-output.png");
+        shot_at(design, 0.6, "wall-output-zoom-small.png");
         state.borrow_mut().mode = 0;
         state.borrow_mut().open = Some(wall::T::Audio);
-        shot(vec2(1600.0, 1000.0), "wall-audio.png");
+        shot(vec2(1600.0, 1700.0), "wall-audio.png");
         state.borrow_mut().open = None;
-        state.borrow_mut().side = 2;
-        shot(vec2(1600.0, 1000.0), "every-option.png");
-        state.borrow_mut().side = 1;
-        shot_at(wall::design(0), 0.6, "library-zoom-small.png");
-        state.borrow_mut().side = 0;
+        page(Page::Live);
+        shot(design, "live.png");
+        page(Page::Settings);
+        shot(design, "settings.png");
+        page(Page::Library);
+        shot_at(design, 0.6, "library-zoom-small.png");
+        page(Page::Studio);
+        state.borrow_mut().popped = true;
+        shot(design, "popped.png");
+        page(Page::Home);
+        shot(design, "home-popped.png");
+        state.borrow_mut().popped = false;
+        page(Page::Studio);
         shot(vec2(1280.0, 800.0), "wall-small.png");
         shot(vec2(2400.0, 1000.0), "wall-wide.png");
     }
@@ -1163,16 +1218,17 @@ mod shots {
             ..Default::default()
         };
         state.tab = 0;
+        state.page = Page::Studio;
+        let size = vec2(1280.0, 1640.0);
         let mut step = 0;
         // Tall, so that the extra sources, under the main source's own settings, show without scrolling.
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 1640.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+        let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
             step += 1;
             if step == 1 {
-                return kit::install(ui.ctx());
+                return first_pass(ui, size);
             }
             if state.preview.is_none() {
-                let pixels = (0..180usize).flat_map(|y| (0..320usize).map(move |x| Color32::from_rgb((40 + x / 3) as u8, (50 + y / 2) as u8, 110)));
-                state.preview = Some(ui.ctx().load_texture("preview", ColorImage::new([320, 180], pixels.collect()), TextureOptions::LINEAR));
+                state.preview = Some(ui.ctx().load_texture("preview", gradient(), TextureOptions::LINEAR));
             }
             draw(ui, &mut state);
         });
@@ -1191,7 +1247,7 @@ mod shots {
         let mut state = State::new(PathBuf::from("D:\\Videos\\Kaleido"));
         state.sources = vec![kaleido_engine::Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 144, target: Target::Display(0) }];
         state.snap = Snapshot { input: (1920, 1080), refresh: 144, output: (1920, 1080), fps: 60, replay: Some((Duration::from_secs(120), 310 << 20)), ..Default::default() };
-        state.side = 1;
+        state.page = Page::Library;
         state.free = Some(212 << 30);
         let made = [
             ("Starfall Clip 2026-11-14 20-15-02", "Starfall", FileKind::Clip, 20, 3),
@@ -1213,11 +1269,12 @@ mod shots {
         state.selected = Some(state.items[0].path.clone());
         state.favorites.insert(state.items[0].path.clone());
         state.favorites.insert(state.items[3].path.clone());
+        let size = vec2(1280.0, 800.0);
         let mut step = 0;
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
+        let mut harness = egui_kittest::Harness::builder().with_size(size).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
             step += 1;
             if step == 1 {
-                return kit::install(ui.ctx());
+                return first_pass(ui, size);
             }
             // Stand-ins for thumbnails: a gradient each, and one file without.
             for (n, item) in state.items.iter().enumerate() {
@@ -1409,7 +1466,7 @@ mod shots {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
         let mut state = State::new(root.join("hardware-test"));
-        state.side = 2;
+        state.page = Page::Library;
         state.scan();
         assert!(state.items.len() >= 3, "expected a recording, a clip and a screenshot");
         let reader = library::reader(Some(root.join("hardware-test-thumbnails")), || {});
@@ -1455,7 +1512,7 @@ mod shots {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().join("target");
         let mut state = State::new(root.join("hardware-test-trim"));
         state.thumbs = Some(root.join("hardware-test-trim-data"));
-        state.side = 2;
+        state.page = Page::Library;
         state.scan();
         let before: Vec<PathBuf> = state.items.iter().map(|item| item.path.clone()).collect();
         let whole = state.items.iter().find(|item| item.kind == state::FileKind::Recording && !item.name.contains("trim")).expect("run the engine's hardware tests first").path.clone();

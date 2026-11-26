@@ -208,7 +208,13 @@ pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
     }
 }
 
-pub fn show(ui: &mut Ui, main: Rect, side: Rect, s: &mut State) {
+/// The Library page, until it is built to variant F: the files across the page,
+/// and the one picked in a panel on the right.
+pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
+    let r = body.whole();
+    let side_w = (r.width() * 0.3).clamp(330.0, 430.0);
+    let side = Rect::from_min_max(pos2(r.right() - side_w, r.top()), r.max);
+    let main = Rect::from_min_max(r.min, pos2(side.left() - crate::wall::GAP, r.bottom()));
     s.read_new();
     if s.trim.is_some() {
         trim_view(ui, main, s);
@@ -842,10 +848,12 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State) {
     if let Some(marks) = s.details.get(&item.path).map(|detail| detail.marks.len()).filter(|&marks| marks > 0) {
         rows.push(("Bookmarks", marks.to_string()));
     }
+    let kind_y = y + 11.0;
     for (key, value) in &rows {
         kv(ui, Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), 22.0)), key, &elide(ui, value, mono(12.0), inner.width() - 110.0));
         y += 22.0;
     }
+    dot(ui.painter(), pos2(inner.right() - text_w(ui, kind, mono(12.0)) - 10.0, kind_y), kind_colour(item.kind));
 
     // The user's own words for the file. Searching finds them.
     let well = Rect::from_min_size(pos2(inner.left(), y + 8.0), vec2(inner.width(), 34.0));

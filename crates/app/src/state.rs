@@ -9,6 +9,44 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+/// The pages of the main window, in the order the top of the window lists them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Page {
+    Home,
+    Studio,
+    Live,
+    Library,
+    Settings,
+}
+
+impl Page {
+    pub const ALL: [Page; 5] = [Page::Home, Page::Studio, Page::Live, Page::Library, Page::Settings];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Page::Home => "Home",
+            Page::Studio => "Studio",
+            Page::Live => "Live",
+            Page::Library => "Library",
+            Page::Settings => "Settings",
+        }
+    }
+
+    /// A view as the overlay and the tray menu ask for it (`Shared::show_view` - 1).
+    pub fn of_view(view: usize) -> Page {
+        match view {
+            1 => Page::Library,
+            2 => Page::Settings,
+            _ => Page::Studio,
+        }
+    }
+
+    /// The page draws the live preview, so it is worth taking.
+    pub fn shows_picture(self) -> bool {
+        matches!(self, Page::Studio | Page::Live)
+    }
+}
+
 /// Something the user asked for that needs more than a change of settings.
 pub enum Action {
     Record,
@@ -53,8 +91,11 @@ pub enum Action {
     DeleteMany(Vec<PathBuf>),
     CopyOut(Vec<PathBuf>),
     /// Mark this moment in the recording and in instant replay.
-    #[allow(dead_code)]
     Bookmark,
+    /// Open the overlay, or put it away.
+    Overlay,
+    /// Open the switcher, to choose what the output window shows Discord.
+    ChooseShown,
     /// Export a file's bookmarks as a CMX 3600 `.edl` file beside it.
     ExportEdl(PathBuf, f32, Vec<f32>),
     /// Go live, or end the stream.
@@ -245,8 +286,16 @@ pub struct State {
     /// first, as `switcher::pair_text` writes them.
     pub pairs: Vec<String>,
     pub tab: usize,
-    /// What the main window shows: 0 the wall of tiles, 1 the library, 2 every setting.
-    pub side: usize,
+    /// The page the main window shows.
+    pub page: Page,
+    /// The control bar is popped out of the main window into a small window of its own.
+    pub popped: bool,
+    /// What the output window was last told to show, by the switcher, a hotkey or the overlay.
+    pub on_show: Option<String>,
+    /// The average colour of the preview, for the glow behind it.
+    pub preview_tint: Option<eframe::egui::Color32>,
+    /// How busy the processor and the graphics card are, in percent.
+    pub load: (Option<f32>, Option<f32>),
     /// The tile of the wall that is open in place to its full options.
     pub open: Option<crate::wall::T>,
     /// The mode the wall shows: 0 instant replay, 1 recording, 2 the output for Discord.
@@ -356,7 +405,11 @@ impl State {
             pairs: Vec::new(),
             binding: None,
             tab: 0,
-            side: 0,
+            page: Page::Home,
+            popped: false,
+            on_show: None,
+            preview_tint: None,
+            load: (None, None),
             open: None,
             mode: 0,
             rec_target: None,

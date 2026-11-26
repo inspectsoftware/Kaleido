@@ -2,10 +2,11 @@
 //! Each widget paints into a rect it is given and reports the click, so a surface
 //! owns its whole layout.
 //!
-//! The look is concept 07, "Live Wall" (branch `prototype/ui`, chosen 2026-11-20):
-//! black, greys and white only. Each step of grey is one level of the surface; white
-//! is what matters or what is on. Red is the one colour, for a recording in
-//! progress and for what went wrong.
+//! The look is variant F of the redesign (`prototype/redesign/variant-f.html`, chosen
+//! 2026-11-27): a black dotted canvas, trays of one grey on it, and steps of lighter
+//! grey for what sits in a tray. White is what matters or what is on. Red is only a
+//! recording or a stream in progress and what went wrong; four quiet kind colours
+//! tell clips, recordings, screenshots and streams apart.
 use eframe::egui::{self, *};
 use std::sync::Arc;
 
@@ -13,20 +14,54 @@ use std::sync::Arc;
 pub trait Salt: std::hash::Hash + std::fmt::Debug + Copy {}
 impl<T: std::hash::Hash + std::fmt::Debug + Copy> Salt for T {}
 
-/// The page, under every tile.
-pub const BG: Color32 = Color32::from_rgb(6, 6, 7);
-/// A tile.
-pub const PANEL: Color32 = Color32::from_rgb(18, 18, 19);
-/// A group inside a tile.
+/// The canvas, under every tray.
+pub const GROUND: Color32 = Color32::from_rgb(6, 6, 7);
+/// A tray.
+pub const SURFACE: Color32 = Color32::from_rgb(18, 18, 19);
+/// A button, and a hovered row in a tray.
+pub const RAISED: Color32 = Color32::from_rgb(28, 28, 30);
+/// What is chosen in a tray, and a hovered button.
+pub const NESTED: Color32 = Color32::from_rgb(40, 40, 43);
+/// A button held down.
+pub const PRESSED: Color32 = Color32::from_rgb(51, 51, 55);
+/// Wells: things you type or drag in, and the ground of a segmented choice.
+pub const WELL: Color32 = Color32::from_rgb(11, 11, 12);
+pub const TEXT: Color32 = Color32::from_rgb(242, 242, 243);
+pub const MUTED: Color32 = Color32::from_rgb(180, 180, 180);
+pub const FAINT: Color32 = Color32::from_rgb(148, 148, 148);
+/// A tray's edge, and the rules inside one.
+pub const STROKE: Color32 = Color32::from_rgb(35, 35, 37);
+/// A menu's edge, and the separators between buttons.
+pub const STROKE_HI: Color32 = Color32::from_rgb(48, 48, 51);
+/// Menus, above every tray.
+pub const MENU: Color32 = Color32::from_rgb(30, 30, 33);
+/// A recording or a stream in progress, and what went wrong. Nothing else.
+pub const RED: Color32 = Color32::from_rgb(255, 59, 70);
+/// The kinds of file and what makes them, each shown as a small dot.
+pub const CLIP: Color32 = Color32::from_rgb(92, 182, 255);
+pub const REC: Color32 = Color32::from_rgb(79, 209, 161);
+pub const SHOT: Color32 = Color32::from_rgb(242, 193, 78);
+pub const STREAM: Color32 = Color32::from_rgb(255, 143, 179);
+
+/// Corner radii: a tray, a row in one, a chip, a button, and the trays along the top.
+pub const R_TRAY: f32 = 16.0;
+pub const R_ROW: f32 = 10.0;
+pub const R_CHIP: f32 = 7.0;
+pub const R_BUTTON: f32 = 9.0;
+pub const R_LINE: f32 = 12.0;
+
+/// Type sizes: running text, small print (notes, keys, stats) and a page's heading.
+pub const BODY: f32 = 13.0;
+pub const SMALL: f32 = 12.0;
+pub const HEADING: f32 = 20.0;
+
+/// The names the pages not yet rebuilt use.
+pub const BG: Color32 = GROUND;
+pub const PANEL: Color32 = SURFACE;
 pub const INSET: Color32 = Color32::from_rgb(13, 13, 14);
-/// Hover, selection, chips.
-pub const RAISED: Color32 = Color32::from_rgb(34, 34, 37);
-/// Wells: things you type or drag in.
 pub const SUNK: Color32 = Color32::from_rgb(9, 9, 10);
-/// A hovered chip or row, a step above `RAISED`.
-pub const LIFTED: Color32 = Color32::from_rgb(40, 40, 43);
-/// Popups, menus and tooltips: above every tile.
-pub const FLOAT: Color32 = Color32::from_rgb(30, 30, 33);
+pub const LIFTED: Color32 = NESTED;
+pub const FLOAT: Color32 = MENU;
 /// Dialogs over the dimmed window.
 pub const MODAL: Color32 = Color32::from_rgb(26, 26, 28);
 /// Outlines are white at a low alpha, so one reads the same on the page, a tile or a picture.
@@ -34,15 +69,12 @@ pub const BORDER: Color32 = Color32::from_rgba_premultiplied(17, 17, 17, 17);
 pub const BORDER_HI: Color32 = Color32::from_rgba_premultiplied(36, 36, 36, 36);
 pub const BORDER_HOT: Color32 = Color32::from_rgba_premultiplied(64, 64, 64, 64);
 pub const LINE: Color32 = Color32::from_rgba_premultiplied(24, 24, 24, 24);
-pub const TEXT: Color32 = Color32::from_rgb(242, 242, 243);
 pub const DIM: Color32 = Color32::from_rgb(146, 146, 150);
-pub const FAINT: Color32 = Color32::from_rgb(88, 88, 92);
 /// On, live, chosen: white.
 pub const LIT: Color32 = Color32::from_rgb(244, 244, 245);
 /// Dark text on a white fill.
 pub const INK: Color32 = Color32::from_rgb(12, 12, 13);
-/// The only colour: a recording in progress, and what went wrong.
-pub const ACCENT: Color32 = Color32::from_rgb(255, 59, 70);
+pub const ACCENT: Color32 = RED;
 /// Space between tiles.
 pub const GAP: f32 = 3.0;
 /// Corner radius of a tile.
@@ -68,6 +100,13 @@ pub mod ico {
     pub const CHECK: &str = "\u{E73E}";
     pub const CLOSE: &str = "\u{E711}";
     pub const BOOKMARK: &str = "\u{E7C1}";
+    pub const SAVE: &str = "\u{E74E}";
+    pub const LOCK: &str = "\u{E72E}";
+    pub const SHARE: &str = "\u{E72D}";
+    pub const GAME: &str = "\u{E7FC}";
+    pub const POP_OUT: &str = "\u{E8A7}";
+    pub const ON_AIR: &str = "\u{E93E}";
+    pub const LAYERS: &str = "\u{E81E}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }
@@ -303,7 +342,7 @@ pub fn chip_w(ui: &Ui, s: &str) -> f32 {
 
 pub fn chip(ui: &Ui, r: Rect, s: &str, fg: Color32, fill: Color32) {
     let r = Rect::from_center_size(r.center(), vec2(r.width(), r.height().min(24.0)));
-    ui.painter().rect_filled(r, 3.0, fill);
+    ui.painter().rect_filled(r, R_CHIP, fill);
     ui.painter().text(r.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, s, sb(12.0), fg);
 }
 
@@ -329,7 +368,7 @@ pub fn seg_w(ui: &Ui, opts: &[&str]) -> f32 {
 
 /// Returns the newly picked option, if any.
 pub fn segmented(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Option<usize> {
-    card(ui, r, SUNK);
+    card(ui, r, WELL);
     let (mut x, mut hit) = (r.left() + 3.0, None);
     for (i, o) in opts.iter().enumerate() {
         let w = text_w(ui, o, f(13.0)) + 22.0;
@@ -469,4 +508,198 @@ pub fn elide_front(ui: &Ui, s: &str, font: FontId, max_w: f32) -> String {
         rest.remove(0);
     }
     format!("…{}", rest.iter().collect::<String>())
+}
+/// The canvas under the trays: the ground with a faint dot every 22 points. The
+/// dots are one texture of 16 by 16 of them, laid across `r` a few times.
+pub fn canvas(p: &Painter, r: Rect) {
+    const CELL: usize = 44;
+    const CELLS: usize = 16;
+    p.rect_filled(r, 0.0, GROUND);
+    let id = Id::NULL.with("kit::canvas");
+    let dots = p.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let n = CELL * CELLS;
+        let pixels = (0..n * n)
+            .map(|i| {
+                let (x, y) = ((i % n % CELL) as f32 + 0.5, (i / n % CELL) as f32 + 0.5);
+                let cover = (2.5 - ((x - 3.0).powi(2) + (y - 3.0).powi(2)).sqrt()).clamp(0.0, 1.0);
+                Color32::from_white_alpha((cover * 0.085 * 255.0) as u8)
+            })
+            .collect();
+        let dots = p.ctx().load_texture("kit::canvas", ColorImage::new([n, n], pixels), TextureOptions::LINEAR);
+        p.ctx().data_mut(|d| d.insert_temp(id, dots.clone()));
+        dots
+    });
+    let side = (CELL * CELLS / 2) as f32;
+    let (across, down) = ((r.width() / side).ceil() as usize, (r.height() / side).ceil() as usize);
+    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
+    for (col, row) in (0..across).flat_map(|col| (0..down).map(move |row| (col, row))) {
+        let tile = Rect::from_min_size(r.min + vec2(col as f32, row as f32) * side, Vec2::splat(side));
+        p.image(dots.id(), tile, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+/// A tray: a rounded panel with a small dot of `mark` and its title at the top,
+/// and `note` quiet at the right of that line ("" for none). Returns the rect
+/// under the title line, inset 8 points from the tray's edges.
+pub fn tray(p: &Painter, r: Rect, mark: Color32, title: &str, note: &str) -> Rect {
+    p.rect_filled(r, R_TRAY, SURFACE);
+    outline(p, r, R_TRAY, 1.0, STROKE);
+    let y = r.top() + 25.0;
+    p.circle_filled(pos2(r.left() + 17.5, y), 3.5, mark);
+    let title = p.text(pos2(r.left() + 30.0, y), Align2::LEFT_CENTER, title, sb(BODY), TEXT);
+    if !note.is_empty() {
+        let note = elide_on(p, note, f(SMALL), r.right() - 26.0 - title.right());
+        p.text(pos2(r.right() - 14.0, y), Align2::RIGHT_CENTER, note, f(SMALL), FAINT);
+    }
+    Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 42.0), r.max - vec2(8.0, 8.0))
+}
+
+/// A small action in bold words, its right edge at `right`, such as a tray's "All settings".
+pub fn link(ui: &Ui, right: Pos2, salt: impl Salt, label: &str) -> Response {
+    let w = text_w(ui, label, sb(SMALL)) + 12.0;
+    let r = Rect::from_min_size(pos2(right.x - w, right.y - 12.0), vec2(w, 24.0));
+    let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 6.0, NESTED);
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, sb(SMALL), TEXT);
+    resp
+}
+
+/// The soft light of a picture's own colours round it, drawn before the picture
+/// at `r`: the one glow the look allows. `tint` is the picture's `average`.
+pub fn glow(p: &Painter, r: Rect, rad: f32, tint: Color32) {
+    let [red, green, blue, _] = tint.to_array().map(f32::from);
+    let grey = (red + green + blue) / 3.0;
+    let lift = |c: f32| ((grey + (c - grey) * 1.9) * 1.35).clamp(0.0, 255.0) as u8;
+    let color = Color32::from_rgb(lift(red), lift(green), lift(blue)).gamma_multiply(0.45);
+    let spread = (r.width() * 0.04).min(255.0) as u8;
+    p.add(epaint::Shadow { offset: [0, 0], blur: 72, spread, color }.as_shape(r, rad));
+}
+
+/// A picture's average colour, from every few pixels of it.
+pub fn average(image: &ColorImage) -> Color32 {
+    let (sum, n) = image.pixels.iter().step_by(97).fold(([0u32; 3], 0u32), |([r, g, b], n), c| ([r + c.r() as u32, g + c.g() as u32, b + c.b() as u32], n + 1));
+    let n = n.max(1);
+    Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8)
+}
+
+/// The colour of the dot that marks a kind of file.
+pub fn kind_colour(kind: crate::state::FileKind) -> Color32 {
+    match kind {
+        crate::state::FileKind::Clip => CLIP,
+        crate::state::FileKind::Recording => REC,
+        crate::state::FileKind::Screenshot => SHOT,
+    }
+}
+
+/// The small round mark of a kind or a state, 7 points across.
+pub fn dot(p: &Painter, c: Pos2, color: Color32) {
+    p.circle_filled(c, 3.5, color);
+}
+
+/// The hollow mark of something off.
+pub fn ring(p: &Painter, c: Pos2) {
+    p.circle_stroke(c, 2.75, Stroke::new(1.5, FAINT));
+}
+
+/// A number in Bahnschrift. Anchored at a centre, its digits, not its line, are
+/// centred on `at.y`: Bahnschrift's digits sit high in their line.
+pub fn num(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, color: Color32) -> Rect {
+    let galley = p.layout_no_wrap(s.to_owned(), din(size), color);
+    let line = anchor.anchor_size(at, galley.size());
+    let ink = galley.rows.first().map(|row| row.visuals.mesh_bounds.translate(row.pos.to_vec2())).filter(|ink| ink.is_positive());
+    let dy = ink.filter(|_| anchor.y() == Align::Center).map_or(0.0, |ink| at.y - (line.top() + ink.center().y));
+    let r = line.translate(vec2(0.0, dy));
+    p.galley(r.min, galley, color);
+    r
+}
+
+/// "Alt + C" as a small cap for each key, from `left`; `on_white` on a white button.
+/// Returns where they went.
+pub fn keycaps(p: &Painter, left: Pos2, combo: &str, on_white: bool) -> Rect {
+    let (fill, fg) = if on_white { (Color32::from_rgb(214, 214, 216), Color32::from_rgb(17, 17, 17)) } else { (NESTED, MUTED) };
+    let mut x = left.x;
+    for key in combo.split(" + ").filter(|key| !key.is_empty()) {
+        let w = (p.layout_no_wrap(key.to_owned(), din(11.0), fg).size().x + 10.0).max(18.0);
+        let cap = Rect::from_min_size(pos2(x, left.y - 8.5), vec2(w, 17.0));
+        p.rect_filled(cap, 5.0, fill);
+        p.text(cap.center(), Align2::CENTER_CENTER, key, din(11.0), fg);
+        x = cap.right() + 3.0;
+    }
+    Rect::from_min_max(pos2(left.x, left.y - 8.5), pos2((x - 3.0).max(left.x), left.y + 8.5))
+}
+
+pub fn keycaps_w(ui: &Ui, combo: &str) -> f32 {
+    let caps = combo.split(" + ").filter(|key| !key.is_empty()).map(|key| (text_w(ui, key, din(11.0)) + 10.0).max(18.0) + 3.0);
+    (caps.sum::<f32>() - 3.0).max(0.0)
+}
+
+/// A menu that a click on `resp` opens beside `r`: under it, or over it when
+/// there is no room under it. `title` heads it ("" for none); each item is its
+/// words and, on the right, its keys or its state; an item "-" is a rule between
+/// two groups. A pick closes it, and so does a click anywhere else or Esc.
+/// Returns the item picked.
+pub fn menu(ui: &Ui, resp: &Response, r: Rect, title: &str, items: &[(&str, &str)]) -> Option<usize> {
+    let id = resp.id.with("menu");
+    let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false) ^ resp.clicked();
+    let mut picked = None;
+    if open {
+        let words = |(label, keys): &(&str, &str)| text_w(ui, label, f(BODY)) + if keys.is_empty() { 0.0 } else { text_w(ui, keys, f(SMALL)) + 24.0 };
+        let width = (items.iter().map(words).fold(0.0, f32::max) + 20.0).max(218.0);
+        let rows: f32 = items.iter().map(|(label, _)| if *label == "-" { 11.0 } else { 32.0 }).sum();
+        let height = rows + if title.is_empty() { 0.0 } else { 26.0 } + 14.0;
+        let window = ui.ctx().content_rect();
+        let below = r.bottom() + 6.0 + height <= window.bottom();
+        let x = if r.left() + width + 14.0 > window.right() - 8.0 { r.right() - width - 14.0 } else { r.left() };
+        let at = if below { pos2(x, r.bottom() + 6.0) } else { pos2(x, r.top() - 6.0 - height) };
+        let list = Area::new(id.with("list")).order(Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+            Frame::new()
+                .fill(MENU)
+                .stroke(Stroke::new(1.0f32.max(1.0 / ui.pixels_per_point()), STROKE_HI))
+                .corner_radius(R_LINE)
+                .inner_margin(6.0)
+                .shadow(epaint::Shadow { offset: [0, 16], blur: 40, spread: 0, color: Color32::from_black_alpha(140) })
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if !title.is_empty() {
+                        let (row, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+                        ui.painter().text(row.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, title, f(SMALL), FAINT);
+                    }
+                    for (i, (label, keys)) in items.iter().enumerate() {
+                        if *label == "-" {
+                            let (row, _) = ui.allocate_exact_size(vec2(width, 11.0), Sense::hover());
+                            ui.painter().hline(row.x_range().shrink(6.0), row.center().y, Stroke::new(1.0, STROKE_HI));
+                            continue;
+                        }
+                        let (row, over) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+                        if over.hovered() {
+                            ui.painter().rect_filled(row, R_ROW, Color32::from_rgb(43, 43, 47));
+                        }
+                        ui.painter().text(row.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, *label, f(BODY), TEXT);
+                        if !keys.is_empty() {
+                            ui.painter().text(row.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, *keys, f(SMALL), FAINT);
+                        }
+                        if over.clicked() {
+                            picked = Some(i);
+                        }
+                    }
+                });
+        });
+        let elsewhere = ui.input(|i| i.pointer.any_click()) && !resp.clicked() && !list.response.contains_pointer();
+        open = picked.is_none() && !elsewhere && !ui.input(|i| i.key_pressed(Key::Escape));
+    }
+    ui.data_mut(|data| data.insert_temp(id, open));
+    picked
+}
+
+fn elide_on(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {
+    let w = |s: &str| p.layout_no_wrap(s.to_owned(), font.clone(), TEXT).size().x;
+    if w(s) <= max_w {
+        return s.to_owned();
+    }
+    let mut out = s.to_owned();
+    while out.pop().is_some() && w(&format!("{out}…")) > max_w {}
+    out + "…"
 }

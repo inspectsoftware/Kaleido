@@ -13,7 +13,8 @@
 use crate::{
     kit, library,
     settings::{self, Ctl},
-    state::{Action, EXTRAS, Extra, FileKind, PROGRAM_TRACKS, RECORD, REPLAY, State},
+    layout::Body,
+    state::{Action, EXTRAS, Extra, FileKind, PROGRAM_TRACKS, Page, RECORD, REPLAY, State},
     studio,
 };
 use eframe::egui::{
@@ -26,8 +27,6 @@ use std::{hash::Hash, sync::Arc, time::SystemTime};
 
 // ---------------------------------------------------------------- the look
 
-const BG: Color32 = kit::BG;
-pub(crate) const BG_TOP: Color32 = Color32::from_rgb(12, 12, 13);
 pub(crate) const TILE: Color32 = kit::PANEL;
 pub(crate) const EDGE: Color32 = kit::BORDER;
 pub(crate) const EDGE_HI: Color32 = kit::BORDER_HI;
@@ -46,12 +45,10 @@ pub(crate) const RED: Color32 = kit::ACCENT;
 /// Dark text on a white fill.
 pub(crate) const INK: Color32 = kit::INK;
 
-const R_TILE: f32 = 12.0;
-/// The header's height, above the wall.
-const HEAD: f32 = 72.0;
+pub(crate) const R_TILE: f32 = 12.0;
 /// The wall's margin, the gap between tiles and the height of a row of them.
 const M: f32 = 20.0;
-const GAP: f32 = 12.0;
+pub(crate) const GAP: f32 = 12.0;
 const ROW: f32 = 172.0;
 
 pub(crate) mod ico {
@@ -144,11 +141,6 @@ pub(crate) fn num_mid(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32,
     ink_mid(p, at, anchor, galley(p, s, kit::din(size), c, 0.0, coords))
 }
 
-/// An icon centred on `at` by its drawn shape rather than its font's line.
-pub(crate) fn glyph_mid(p: &Painter, at: Pos2, g: &str, size: f32, c: Color32) -> Rect {
-    ink_mid(p, at, Align2::CENTER_CENTER, p.layout_no_wrap(g.to_owned(), kit::icon(size), c))
-}
-
 fn ink_mid(p: &Painter, at: Pos2, anchor: Align2, g: Arc<Galley>) -> Rect {
     let line = anchor.anchor_size(at, g.size());
     let ink = g.rows.first().map(|row| row.visuals.mesh_bounds.translate(row.pos.to_vec2()));
@@ -236,7 +228,7 @@ pub(crate) fn glyph(p: &Painter, at: Pos2, anchor: Align2, g: &str, size: f32, c
 // ---------------------------------------------------------------- controls
 
 /// A click target. The pointer turns into a hand over it.
-fn hit(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug) -> Response {
+pub(crate) fn hit(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug) -> Response {
     let resp = ui.interact(r, Id::NULL.with(("wall", salt)), Sense::click());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -663,7 +655,7 @@ fn order(mode: usize) -> &'static [(T, usize, usize)] {
 
 /// How many columns the wall has at this width.
 fn columns(width: f32) -> usize {
-    if width >= 1440.0 { 6 } else { 4 }
+    if width >= 1400.0 { 6 } else { 4 }
 }
 
 /// A tile's width and height in cells, closed and open.
@@ -704,12 +696,6 @@ fn pack(open: Option<T>, cols: usize, mode: usize) -> Vec<(T, usize, usize, usiz
         }
     }
     out
-}
-
-/// The size a mode's wall is laid out for, in points: the window scales it to fit.
-pub fn design(mode: usize) -> Vec2 {
-    let rows = pack(None, 6, mode).iter().map(|(_, _, row, _, h)| row + h).max().unwrap_or(1);
-    vec2(1600.0, HEAD + rows as f32 * (ROW + GAP) - GAP + 32.0)
 }
 
 /// What a tile shows when open: columns side by side, each a list of a page's
@@ -758,205 +744,43 @@ fn title(t: T) -> (&'static str, &'static str) {
     }
 }
 
-/// The whole main window under the title bar.
-pub fn show(ui: &mut Ui, s: &mut State) {
+/// The Studio page, until it is built to variant F: the three modes, and under them
+/// the wall of tiles across the page's columns.
+pub fn show(ui: &mut Ui, body: Body, s: &mut State) {
     MODE.set(s.mode.min(2));
-    let full = ui.max_rect();
-    vquad(ui.painter(), full, BG_TOP, BG);
-    glow(ui.painter(), Rect::from_center_size(pos2(full.center().x, full.top() - 200.0), vec2(1200.0, 200.0)), 100.0, al(LIT, 0.03), 200);
-    header(ui, Rect::from_min_size(full.min, vec2(full.width(), HEAD)), s);
-    let body = Rect::from_min_max(pos2(full.left(), full.top() + HEAD), full.max);
-    let inner = Rect::from_min_max(body.min + vec2(M, 0.0), body.max - vec2(M, 16.0));
-    match s.side {
-        1 => {
-            let side_w = (inner.width() * 0.3).clamp(330.0, 430.0);
-            let side = Rect::from_min_max(pos2(inner.right() - side_w, inner.top()), inner.max);
-            let main = Rect::from_min_max(inner.min, pos2(side.left() - GAP, inner.bottom()));
-            library::show(ui, main, side, s);
-        }
-        2 => every_option(ui, inner, s),
-        _ => wall(ui, body, s),
+    let r = body.whole();
+    let modes = ["Instant replay", "Recording", "Output"];
+    let strip = Rect::from_min_size(r.min, vec2(kit::seg_w(ui, &modes), 34.0));
+    if let Some(mode) = kit::segmented(ui, strip, "studio-mode", &modes, s.mode.min(2)) {
+        (s.mode, s.open) = (mode, None);
     }
+    wall(ui, wall_area(r), s);
+}
+
+/// The wall under the modes: its tiles keep their own margin, so it reaches past the columns by that much.
+fn wall_area(r: Rect) -> Rect {
+    Rect::from_min_max(pos2(r.left() - M, r.top() + 34.0 + GAP), pos2(r.right() + M, r.bottom()))
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-/// Where the preview's tile is in a window this large, with no tile open
-/// before it (none can be: it is the first).
+/// Where the preview's tile is in a window this large, on the Studio page, with
+/// no tile open before it (none can be: it is the first).
 pub fn preview_rect(full: Rect) -> Rect {
-    let cols = columns(full.width());
-    let cw = (full.width() - 2.0 * M - (cols as f32 - 1.0) * GAP) / cols as f32;
+    let area = wall_area(crate::layout::body(full, crate::state::Page::Studio, false).whole());
+    let cols = columns(area.width());
+    let cw = (area.width() - 2.0 * M - (cols as f32 - 1.0) * GAP) / cols as f32;
     let (w, h) = span(T::Preview, None, cols, 0);
-    Rect::from_min_size(pos2(full.left() + M, full.top() + HEAD), vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP))
+    Rect::from_min_size(pos2(area.left() + M, area.top()), vec2(w as f32 * cw + (w as f32 - 1.0) * GAP, h as f32 * ROW + (h as f32 - 1.0) * GAP))
 }
 
-/// The header: the name and the three modes, each with how it is doing, on
-/// the left; the views (Studio, Library) in the middle; saving a clip,
-/// which works from every view, and every setting on the right.
-fn header(ui: &Ui, r: Rect, s: &mut State) {
-    let y = r.center().y;
-    logo(ui, pos2(r.left() + 36.0, y), 30.0);
-    put(ui.painter(), pos2(r.left() + 62.0, y), Align2::LEFT_CENTER, galley(ui.painter(), "KALEIDO", bold(16.0), TXT, 3.2, VariationCoords::default()));
-    let p = ui.painter().clone();
-
-    let rec = s.snap.recording.map_or(0, |d| d.as_secs() as u32);
-    let modes: [(&str, &str, String, bool); 3] = [
-        (ico::REPLAY, "Instant replay", match s.snap.replay {
-            Some(_) => kit::mmss(s.kept() as u32),
-            None if on(s, "replay.on") => "Starting".into(),
-            None => "Off".into(),
-        }, false),
-        (ico::VIDEO, "Recording", match (s.snap.recording, s.countdown) {
-            (Some(_), _) if s.snap.paused => format!("Paused {}", kit::mmss(rec)),
-            (Some(_), _) => kit::mmss(rec),
-            (None, Some(at)) => format!("in {}", (at - s.t).ceil().max(1.0) as u32),
-            (None, None) => "Ready".into(),
-        }, s.snap.recording.is_some()),
-        (ico::SHARE, "Output", if on(s, "stage.on") { "On air".into() } else { "Off".into() }, false),
-    ];
-    let mut x = r.left() + 196.0;
-    for (i, (g, name, status, recording)) in modes.iter().enumerate() {
-        let is_time = status.chars().all(|c| c.is_ascii_digit() || c == ':');
-        let status_w = if is_time { num_w(&p, status, 17.0, 600.0) } else { wid(&p, status, sb(13.0)) };
-        let pill = Rect::from_min_size(pos2(x, y - 19.0), vec2(status_w + 54.0, 38.0));
-        let resp = hit(ui, pill, ("mode", i));
-        let picked = s.side == 0 && s.mode == i;
-        rrect(&p, pill, 19.0, if picked { kit::LIFTED } else if resp.hovered() { CHIP } else { Color32::from_rgb(20, 20, 22) });
-        edge(&p, pill, 19.0, if picked { al(LIT, 0.8) } else if resp.hovered() { kit::BORDER_HOT } else { EDGE_HI }, if picked { 1.5 } else { 1.0 });
-        let gc = pos2(pill.left() + 20.0, y);
-        if *recording {
-            glow(&p, Rect::from_center_size(gc, vec2(8.0, 8.0)), 4.0, al(RED, 0.6), 8);
-            dot(&p, gc, 5.0, RED);
-        } else {
-            glyph_mid(&p, gc, g, 14.0, if picked { LIT } else { DIM });
-        }
-        let at = pos2(pill.left() + 36.0, y);
-        if is_time {
-            num_mid(&p, at, Align2::LEFT_CENTER, status, 17.0, TXT, 600.0);
-        } else {
-            text(&p, at, Align2::LEFT_CENTER, status, sb(13.0), if picked { TXT } else { DIM });
-        }
-        if resp.on_hover_text(*name).clicked() {
-            (s.mode, s.side, s.open) = (i, 0, None);
-        }
-        x = pill.right() + 8.0;
-    }
-
-    let gear = Rect::from_center_size(pos2(r.right() - M - 19.0, y), vec2(38.0, 38.0));
-    let resp = hit(ui, gear, ("side", 2));
-    let picked = s.side == 2;
-    rrect(&p, gear, 19.0, if picked { kit::LIFTED } else if resp.hovered() { CHIP } else { Color32::from_rgb(20, 20, 22) });
-    edge(&p, gear, 19.0, if picked { al(LIT, 0.8) } else if resp.hovered() { kit::BORDER_HOT } else { EDGE_HI }, 1.0);
-    glyph(&p, gear.center(), Align2::CENTER_CENTER, ico::SETTINGS, 14.0, if picked || resp.hovered() { LIT } else { DIM });
-    if resp.on_hover_text("Settings").clicked() {
-        (s.side, s.open) = (if picked { 0 } else { 2 }, None);
-    }
-
-    let live = s.snap.replay.is_some();
-    let clip_key = val(s, "key.clip");
-    let save_w = wid(&p, "Save clip", sb(13.0)) + keys_w(&p, &clip_key, 10.5) + 66.0;
-    let save = Rect::from_min_size(pos2(gear.left() - 10.0 - save_w, y - 19.0), vec2(save_w, 38.0));
-    let resp = hit(ui, save, "head-save-clip");
-    if live {
-        rrect(&p, save, 19.0, if resp.hovered() { Color32::WHITE } else { LIT });
-    } else {
-        rrect(&p, save, 19.0, CHIP);
-        edge(&p, save, 19.0, EDGE_HI, 1.0);
-    }
-    let ink = if live { INK } else { DIM };
-    glyph(&p, pos2(save.left() + 20.0, y), Align2::CENTER_CENTER, ico::SAVE, 13.0, ink);
-    let tr = text(&p, pos2(save.left() + 34.0, y), Align2::LEFT_CENTER, "Save clip", sb(13.0), ink);
-    keys(&p, pos2(tr.right() + 10.0, y), Align2::LEFT_CENTER, &clip_key, 10.5, false);
-    if resp.clicked() {
-        if live {
-            s.actions.push(Action::Clip);
-        } else {
-            s.say("Instant replay is off: turn it on to keep the last minutes", true);
-        }
-    }
-
-    let views = [(ico::MONITOR, "Studio", 0), (ico::CUT, "Library", 1)];
-    let widths: Vec<f32> = views.iter().map(|(_, name, _)| wid(&p, name, sb(13.0)) + 50.0).collect();
-    let nav = Rect::from_center_size(pos2(r.center().x, y), vec2(widths.iter().sum::<f32>() + 8.0, 40.0));
-
-    // Quick Go Live / Live timer pill beside the mode switches when there is room.
-    let live_label = match s.snap.streaming {
-        Some(t) if s.snap.stream_live => kit::mmss(t.as_secs() as u32),
-        Some(_) => "Connecting".to_owned(),
-        None => "Go live".to_owned(),
-    };
-    let live_is_time = live_label.chars().all(|c| c.is_ascii_digit() || c == ':');
-    let live_tw = if live_is_time { num_w(&p, &live_label, 17.0, 600.0) } else { wid(&p, &live_label, sb(13.0)) };
-    let live_w = live_tw + 52.0;
-    if x + live_w + 12.0 <= nav.left() {
-        let pill = Rect::from_min_size(pos2(x, y - 19.0), vec2(live_w, 38.0));
-        let resp = hit(ui, pill, "head-stream");
-        let on_air = s.snap.streaming.is_some();
-        rrect(&p, pill, 19.0, if on_air { al(RED, 0.22) } else if resp.hovered() { CHIP } else { Color32::from_rgb(20, 20, 22) });
-        edge(&p, pill, 19.0, if on_air { RED } else if resp.hovered() { kit::BORDER_HOT } else { EDGE_HI }, if on_air { 1.5 } else { 1.0 });
-        let dc = pos2(pill.left() + 20.0, y);
-        if on_air {
-            glow(&p, Rect::from_center_size(dc, vec2(8.0, 8.0)), 4.0, al(RED, 0.6), 8);
-            dot(&p, dc, 5.0, RED);
-        } else {
-            p.circle_stroke(dc, 4.5, Stroke::new(1.5, if resp.hovered() { LIT } else { DIM }));
-        }
-        let at = pos2(pill.left() + 34.0, y);
-        if live_is_time {
-            num_mid(&p, at, Align2::LEFT_CENTER, &live_label, 17.0, TXT, 600.0);
-        } else {
-            text(&p, at, Align2::LEFT_CENTER, &live_label, sb(13.0), if on_air || resp.hovered() { TXT } else { DIM });
-        }
-        let tip = if on_air { "Stop live stream" } else { "Start live stream (configure server & key on the Stream page)" };
-        if resp.on_hover_text(tip).clicked() {
-            if on_air || s.stream_to().is_some() {
-                s.actions.push(Action::Stream);
-            } else {
-                s.side = 2;
-                s.tab = settings::page_at("Stream");
-                s.open = None;
-                s.say("Paste your stream key on the Stream page to go live", false);
-            }
-        }
-    }
-
-    rrect(&p, nav, 20.0, WELL);
-    edge(&p, nav, 20.0, EDGE, 1.0);
-    let mut at = nav.left() + 4.0;
-    for ((g, name, side), w) in views.into_iter().zip(widths) {
-        let b = Rect::from_min_size(pos2(at, y - 16.0), vec2(w, 32.0));
-        let resp = hit(ui, b, ("side", side));
-        let picked = s.side == side;
-        if picked {
-            rrect(&p, b, 16.0, LIT);
-        } else if resp.hovered() {
-            rrect(&p, b, 16.0, CHIP);
-        }
-        let fg = if picked { INK } else if resp.hovered() { TXT } else { DIM };
-        glyph(&p, pos2(b.left() + 20.0, y), Align2::CENTER_CENTER, g, 13.0, fg);
-        text(&p, pos2(b.left() + 34.0, y), Align2::LEFT_CENTER, name, sb(13.0), fg);
-        if resp.clicked() {
-            (s.side, s.open) = (side, None);
-        }
-        at = b.right();
-    }
-
-    let overlay = val(s, "key.overlay");
-    let kw = keys_w(&p, &overlay, 11.0) + wid(&p, "Overlay", f(12.5)) + 8.0;
-    if save.left() - 18.0 - kw > nav.right() + 16.0 {
-        let kr = keys(&p, pos2(save.left() - 18.0, y), Align2::RIGHT_CENTER, &overlay, 11.0, false);
-        text(&p, pos2(kr.left() - 8.0, y), Align2::RIGHT_CENTER, "Overlay", f(12.5), DIM);
-    }
-}
-
-/// The wall of tiles, scrolling only when an open tile pushes the rest below.
+/// The wall of tiles, scrolling where it runs on past the page's columns.
 fn wall(ui: &mut Ui, body: Rect, s: &mut State) {
     let cols = columns(body.width());
     let placed = pack(s.open, cols, s.mode.min(2));
     let rows = placed.iter().map(|(_, _, row, _, h)| row + h).max().unwrap_or(0);
     let height = rows as f32 * (ROW + GAP) - GAP + 16.0;
     let mut child = ui.new_child(UiBuilder::new().max_rect(body));
-    let bar = if s.open.is_some() { scroll_area::ScrollBarVisibility::VisibleWhenNeeded } else { scroll_area::ScrollBarVisibility::AlwaysHidden };
-    ScrollArea::vertical().id_salt(("wall", s.mode)).auto_shrink(false).scroll_bar_visibility(bar).show(&mut child, |ui| {
+    let out = ScrollArea::vertical().id_salt(("wall", s.mode)).auto_shrink(false).show(&mut child, |ui| {
         let (area, _) = ui.allocate_exact_size(vec2(body.width(), height), Sense::hover());
         let cw = (body.width() - 2.0 * M - (cols as f32 - 1.0) * GAP) / cols as f32;
         let mut rects: Vec<(T, Rect)> = placed
@@ -977,6 +801,7 @@ fn wall(ui: &mut Ui, body: Rect, s: &mut State) {
             }
         }
     });
+    kit::fade_scroll(child.painter(), &out, kit::GROUND);
 }
 
 /// The preview no wider than its picture: the tiles right beside it take the width it gives up.
@@ -1035,7 +860,7 @@ fn tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
     }
     if bg.clicked() {
         if t == T::Library {
-            s.side = 1;
+            s.page = Page::Library;
         } else {
             s.open = Some(t);
         }
@@ -1118,6 +943,9 @@ fn open_tile(ui: &mut Ui, r: Rect, t: T, s: &mut State) {
 
 fn t_preview(ui: &Ui, r: Rect, s: &mut State) {
     let p = ui.painter().clone();
+    if let Some(tint) = s.preview_tint.filter(|_| mode() == 0 && s.snap.problem.is_none()) {
+        kit::glow(&p, r, R_TILE, tint);
+    }
     rrect(&p, r, R_TILE, Color32::BLACK);
     let marking = s.pick.is_some();
     // The picture covers the tile; while a part of it is being marked, all of it shows.
@@ -1808,7 +1636,7 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
     let hint = if s.search.is_empty() { "Search: game, date, 60 fps, hevc".to_owned() } else { s.search.clone() };
     text(&p, pos2(search.left() + 30.0, search.center().y), Align2::LEFT_CENTER, &elide(&p, &hint, f(12.0), search.width() - 40.0), f(12.0), if s.search.is_empty() { FNT } else { TXT });
     if resp.clicked() {
-        s.side = 1;
+        s.page = Page::Library;
     }
     let free = s.free.map_or(String::new(), |free| format!(" · {} GB free", free >> 30));
     let count = format!("{} files{free}", s.items.len());
@@ -1883,7 +1711,7 @@ fn t_library(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
         } else if resp.clicked() {
             s.selected = Some(it.path.clone());
             s.also.clear();
-            s.side = 1;
+            s.page = Page::Library;
         }
     }
     if more {
@@ -2097,52 +1925,6 @@ fn t_keys(ui: &Ui, r: Rect, s: &mut State, hot: bool) {
 // ---------------------------------------------------------------- every option
 
 /// Every setting, a page at a time: the pages down the left, the one picked on the right.
-fn every_option(ui: &mut Ui, r: Rect, s: &mut State) {
-    let p = ui.painter().clone();
-    let shown = settings::shown_pages();
-    if !shown.contains(&s.tab) {
-        s.tab = shown[0];
-    }
-    let list = Rect::from_min_size(r.min, vec2(220.0, r.height()));
-    rrect(&p, list, R_TILE, TILE);
-    edge(&p, list, R_TILE, EDGE, 1.0);
-    caps(&p, list.left_top() + vec2(18.0, 22.0), Align2::LEFT_CENTER, "Settings", 11.0, FNT);
-    for (i, &page) in shown.iter().enumerate() {
-        let row = Rect::from_min_size(list.min + vec2(8.0, 42.0 + i as f32 * 40.0), vec2(list.width() - 16.0, 36.0));
-        let resp = hit(ui, row, ("page", page));
-        let picked = page == s.tab;
-        if picked || resp.hovered() {
-            rrect(&p, row, R_TILE - 8.0, if picked { CHIP } else { al(CHIP, 0.6) });
-        }
-        text(&p, row.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, settings::PAGES[page].0, sb(14.0), if picked { TXT } else { DIM });
-        if resp.clicked() {
-            s.tab = page;
-        }
-    }
-
-    let panel = Rect::from_min_max(pos2(list.right() + GAP, r.top()), r.max);
-    rrect(&p, panel, R_TILE, TILE);
-    edge(&p, panel, R_TILE, EDGE, 1.0);
-    let tab = s.tab;
-    caps(&p, panel.left_top() + vec2(24.0, 24.0), Align2::LEFT_CENTER, settings::PAGES[tab].0, 11.5, TXT);
-    let reset = Rect::from_min_size(pos2(panel.right() - 24.0 - 130.0, panel.top() + 11.0), vec2(130.0, 26.0));
-    let resp = hit(ui, reset, "reset");
-    rrect(&p, reset, 13.0, if resp.hovered() { CAP } else { CHIP });
-    text(&p, reset.center(), Align2::CENTER_CENTER, "Reset this page", sb(12.0), TXT);
-    if resp.clicked() {
-        settings::reset(s, tab);
-    }
-    // One column, as wide as reads well.
-    let width = (panel.width() - 48.0).min(760.0);
-    let area = Rect::from_min_size(pos2(panel.left() + 24.0, panel.top() + 50.0), vec2(width + 14.0, panel.height() - 60.0));
-    let mut child = ui.new_child(UiBuilder::new().max_rect(area).id_salt(("every", tab)));
-    let faded = ScrollArea::vertical().id_salt(("every-scroll", tab)).auto_shrink(false).show(&mut child, |ui| {
-        ui.set_width(width);
-        settings::page(ui, tab, s);
-    });
-    kit::fade_scroll(child.painter(), &faded, TILE);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
