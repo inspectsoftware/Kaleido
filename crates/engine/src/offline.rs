@@ -179,7 +179,7 @@ impl Drop for Output {
     }
 }
 
-fn create_encoder_on_any_gpu(
+pub(crate) fn create_encoder_on_any_gpu(
     codec: Codec,
     size: (u32, u32),
     fps: u32,
@@ -260,7 +260,7 @@ fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDe
     }
 }
 
-fn create_texture(device: &ID3D11Device, width: u32, height: u32, format: DXGI_FORMAT, bind: u32) -> Result<ID3D11Texture2D> {
+pub(crate) fn create_texture(device: &ID3D11Device, width: u32, height: u32, format: DXGI_FORMAT, bind: u32) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: width,
         Height: height,

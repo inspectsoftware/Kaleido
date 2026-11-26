@@ -96,6 +96,14 @@ pub fn reader(beside: Option<PathBuf>, wake: impl Fn() + Send + 'static) -> Read
                     let done = kaleido_engine::gif(&path, from, to, &into);
                     (path, Found::Made(done.map(|()| (into, "GIF saved"))))
                 }
+                Ask::Webm(path, from, to) => {
+                    let into = unused(&path, "", "webm");
+                    let done = kaleido_engine::webm(&path, from, to, &into);
+                    if let (Ok(()), Some(beside)) = (&done, &beside) {
+                        let _ = std::fs::copy(kaleido_engine::thumbnail_file(beside, &path), kaleido_engine::thumbnail_file(beside, &into));
+                    }
+                    (path, Found::Made(done.map(|()| (into, "WebM saved"))))
+                }
                 Ask::Shrink(path, from, to, target_bytes) => {
                     let mb = (target_bytes >> 20).max(1);
                     let into = unused(&path, &format!(" {mb}MB"), "mp4");
@@ -207,7 +215,14 @@ pub fn show(ui: &mut Ui, main: Rect, side: Rect, s: &mut State) {
     } else {
         let bar = Rect::from_min_size(main.min, vec2(main.width(), 34.0));
         toolbar(ui, bar, s);
-        cards(ui, Rect::from_min_max(pos2(main.left(), bar.bottom() + GAP), main.max), s);
+        let mut top = bar.bottom() + GAP;
+        let cols = s.collections();
+        if !cols.is_empty() || s.duplicates_only {
+            let strip = Rect::from_min_size(pos2(main.left(), top), vec2(main.width(), 28.0));
+            collections_strip(ui, strip, s, &cols);
+            top = strip.bottom() + GAP;
+        }
+        cards(ui, Rect::from_min_max(pos2(main.left(), top), main.max), s);
     }
     details(ui, side, s);
 }
@@ -306,6 +321,11 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
             s.actions.push(Action::Ask(Ask::Gif(trim.path.clone(), part.0, part.1)));
         }
     }
+    if button(ui, row.right(button_w(ui, "", "WebM", false)), "trim-webm", "", "WebM", false, Kind::Plain).on_hover_text("Export the selection as an AV1 WebM video (requires hardware AV1 encoder)").clicked() && !trim.saving {
+        trim.saving = true;
+        s.say("Exporting AV1 WebM…", false);
+        s.actions.push(Action::Ask(Ask::Webm(trim.path.clone(), part.0, part.1)));
+    }
     let cancel = button(ui, row.right(button_w(ui, "", "Close", false)), "trim-cancel", "", "Close", false, Kind::Ghost).clicked();
 
     let play_ico = if trim.playing { ico::PAUSE } else { ico::PLAY };
@@ -346,8 +366,20 @@ fn trim_view(ui: &mut Ui, r: Rect, s: &mut State) {
 }
 fn toolbar(ui: &mut Ui, r: Rect, s: &mut State) {
     let mut row = Row(r);
+    let dup_count: usize = s.duplicate_groups.iter().map(|g| g.len().saturating_sub(1)).sum();
+    if dup_count > 0 || s.duplicates_only {
+        let label = format!("Duplicates ({dup_count})");
+        let w = button_w(ui, "", &label, false);
+        if button(ui, row.right(w), "dup-toggle", "", &label, s.duplicates_only, Kind::Plain).on_hover_text("Show exact duplicate files (same size and content hash)").clicked() {
+            s.duplicates_only = !s.duplicates_only;
+        }
+    }
+    let formats = ["Any format", "2160p", "1440p", "1080p", "720p", "60+ fps", "H.264", "HEVC", "AV1"];
+    if let Some(i) = dropdown(ui, row.right(124.0), "format-filter", &formats, s.format_filter) {
+        s.format_filter = i;
+    }
     let lengths = ["Any length", "Under 30 s", "30 s to 5 min", "Over 5 min"];
-    if let Some(i) = dropdown(ui, row.right(150.0), "length", &lengths, s.length) {
+    if let Some(i) = dropdown(ui, row.right(134.0), "length", &lengths, s.length) {
         s.length = i;
     }
     let kinds = ["All", "Clips", "Recordings", "Screenshots", "Favorites"];
@@ -360,7 +392,105 @@ fn toolbar(ui: &mut Ui, r: Rect, s: &mut State) {
     let field = Rect::from_min_max(pos2(well.left() + 36.0, well.top()), pos2(well.right() - 8.0, well.bottom()));
     let mut line = ui.new_child(UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
     line.visuals_mut().selection.bg_fill = RAISED;
-    line.add(TextEdit::singleline(&mut s.search).hint_text("Search: name, game, date, 1080p, HEVC").frame(Frame::NONE).desired_width(field.width()).font(f(13.5)).text_color(TEXT));
+    line.add(TextEdit::singleline(&mut s.search).hint_text("Search: name, game, date, tag").frame(Frame::NONE).desired_width(field.width()).font(f(13.5)).text_color(TEXT));
+}
+
+/// Horizontal collection tag strip and duplicate batch-select helper.
+fn collections_strip(ui: &mut Ui, r: Rect, s: &mut State, cols: &[(String, usize)]) {
+    let mut x = r.left();
+    let right_limit = if s.duplicates_only && !s.duplicate_groups.is_empty() {
+        let label = "Select redundant copies";
+        let bw = button_w(ui, "", label, false);
+        let br = Rect::from_min_size(pos2(r.right() - bw, r.top()), vec2(bw, r.height()));
+        if button(ui, br, "dup-select-extras", "", label, false, Kind::Plain).on_hover_text("Select every older duplicate copy so you can delete them in one click").clicked() {
+            let extras: Vec<PathBuf> = s.duplicate_groups.iter().flat_map(|g| g.iter().skip(1).cloned()).collect();
+            if let Some((first, rest)) = extras.split_first() {
+                s.selected = Some(first.clone());
+                s.also = rest.iter().cloned().collect();
+            }
+        }
+        br.left() - GAP
+    } else {
+        r.right()
+    };
+    if cols.is_empty() {
+        return;
+    }
+    let all_w = button_w(ui, "", "All tags", false);
+    if x + all_w <= right_limit {
+        let br = Rect::from_min_size(pos2(x, r.top()), vec2(all_w, r.height()));
+        if button(ui, br, "col-all", "", "All tags", s.collection.is_none(), Kind::Ghost).clicked() {
+            s.collection = None;
+        }
+        x += all_w + 6.0;
+    }
+    for (ci, (name, count)) in cols.iter().enumerate() {
+        let label = format!("{name} ({count})");
+        let w = button_w(ui, "", &label, false);
+        if x + w > right_limit {
+            break;
+        }
+        let active = s.collection.as_ref().is_some_and(|c| c.eq_ignore_ascii_case(name));
+        let br = Rect::from_min_size(pos2(x, r.top()), vec2(w, r.height()));
+        if button(ui, br, ("col", ci), "", &label, active, Kind::Plain).clicked() {
+            s.collection = if active { None } else { Some(name.clone()) };
+        }
+        x += w + 6.0;
+    }
+}
+
+/// Fast deterministic 64-bit FNV-1a fingerprint over a file's byte length, first 16 KiB, and last 16 KiB.
+fn file_fingerprint(path: &Path, bytes: u64) -> Option<u64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut hash = 0xcbf2_9ce4_8422_2325u64 ^ bytes;
+    let mut mix = |buf: &[u8]| {
+        for &b in buf {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+        }
+    };
+    let mut buf = [0u8; 16_384];
+    let head = f.read(&mut buf).ok()?;
+    mix(&buf[..head]);
+    if bytes > 16_384 {
+        let tail_start = bytes.saturating_sub(16_384);
+        if f.seek(SeekFrom::Start(tail_start)).is_ok() {
+            if let Ok(tail) = f.read(&mut buf) {
+                mix(&buf[..tail]);
+            }
+        }
+    }
+    Some(hash)
+}
+
+/// Detects exact duplicate files in `items` (matching non-zero byte length and head+tail content hash).
+/// Each returned group contains 2 or more paths in `items` order (newest first).
+pub fn find_duplicates(items: &[Item]) -> Vec<Vec<PathBuf>> {
+    let mut by_size: std::collections::HashMap<u64, Vec<&Item>> = std::collections::HashMap::new();
+    for item in items {
+        if item.bytes > 0 {
+            by_size.entry(item.bytes).or_default().push(item);
+        }
+    }
+    let mut groups = Vec::new();
+    for (bytes, group) in by_size {
+        if group.len() < 2 {
+            continue;
+        }
+        let mut by_hash: std::collections::HashMap<u64, Vec<PathBuf>> = std::collections::HashMap::new();
+        for item in group {
+            if let Some(h) = file_fingerprint(&item.path, bytes) {
+                by_hash.entry(h).or_default().push(item.path.clone());
+            }
+        }
+        for paths in by_hash.into_values() {
+            if paths.len() >= 2 {
+                groups.push(paths);
+            }
+        }
+    }
+    groups
 }
 
 /// "3 min ago", from a file's time.
@@ -867,5 +997,53 @@ mod tests {
         assert_eq!(day_label((2026, 11, 26), (2026, 11, 26), (2026, 11, 25)), "Today");
         assert_eq!(day_label((2026, 11, 25), (2026, 11, 26), (2026, 11, 25)), "Yesterday");
         assert_eq!(day_label((2026, 11, 14), (2026, 11, 26), (2026, 11, 25)), "2026-11-14");
+    }
+
+    #[test]
+    fn duplicate_detector_and_library_pro_filters_work() {
+        let dir = std::env::temp_dir().join(format!("kaleido-dups-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = dir.join("Clip 2026-11-20 10-00-00.mp4");
+        let p2 = dir.join("Clip 2026-11-20 10-00-01.mp4");
+        let p3 = dir.join("Clip 2026-11-20 10-00-02.mp4");
+        std::fs::write(&p1, b"identical video bytes payload 12345").unwrap();
+        std::fs::write(&p2, b"identical video bytes payload 12345").unwrap();
+        std::fs::write(&p3, b"different video bytes payload 99999").unwrap();
+
+        let mut s = State::new(dir.clone());
+        s.scan();
+        assert_eq!(s.duplicate_groups.len(), 1);
+        assert_eq!(s.duplicate_groups[0].len(), 2);
+
+        s.tags.insert(p1.clone(), "Clutch, Highlights".into());
+        s.tags.insert(p3.clone(), "clutch".into());
+        let cols = s.collections();
+        assert_eq!(cols[0].1, 2, "case-insensitive collection merges counts");
+        s.collection = Some("Highlights".into());
+        assert_eq!(s.shown().len(), 1);
+        s.collection = None;
+
+        // Format filter (resolution/fps/codec).
+        let item1 = s.items.iter().find(|i| i.path == p1).unwrap().clone();
+        s.details.insert(p1.clone(), crate::state::Detail {
+            stamp: (item1.modified, item1.bytes),
+            info: Some(Info { length: Duration::from_secs(10), size: (2560, 1440), fps: 60.0, codec: "AV1".into(), audio_tracks: 1, audio_track_names: vec![] }),
+            marks: vec![],
+            thumb: None,
+            thumb_asked: false,
+            seen: 0.0,
+        });
+        s.format_filter = 2; // 1440p
+        assert_eq!(s.shown().len(), 1);
+        s.format_filter = 8; // AV1
+        assert_eq!(s.shown().len(), 1);
+        s.format_filter = 7; // HEVC
+        assert!(s.shown().is_empty());
+        s.format_filter = 0;
+
+        s.duplicates_only = true;
+        assert_eq!(s.shown().len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

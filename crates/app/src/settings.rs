@@ -216,19 +216,20 @@ pub const PAGES: &[(&str, &[Group])] = &[
     ]),
     ("Alerts", &[
         ("", &[
-            item("alert.p1", "Picture 1", "A PNG, JPEG or GIF shown over the video at its hotkey: in recordings, instant replay and the output window for Discord, never on your own screen. A GIF plays over and over", Ctl::File(Media::Picture), 0),
+            item("alert.p1", "Picture / video 1", "A PNG, JPEG, GIF or MP4/MOV/WebM video stinger shown over the video at its hotkey: in recordings, instant replay, live streams and the output window for Discord, never on your own screen", Ctl::File(Media::Picture), 0),
             item("key.alert1", "Show picture 1", "", Ctl::Key("Alt + 5"), 0),
-            item("alert.p2", "Picture 2", "", Ctl::File(Media::Picture), 0),
+            item("alert.p2", "Picture / video 2", "", Ctl::File(Media::Picture), 0),
             item("key.alert2", "Show picture 2", "", Ctl::Key("Alt + 6"), 0),
-            item("alert.p3", "Picture 3", "", Ctl::File(Media::Picture), 0),
+            item("alert.p3", "Picture / video 3", "", Ctl::File(Media::Picture), 0),
             item("key.alert3", "Show picture 3", "", Ctl::Key("Alt + 7"), 0),
-            item("alert.p4", "Picture 4", "", Ctl::File(Media::Picture), 0),
+            item("alert.p4", "Picture / video 4", "", Ctl::File(Media::Picture), 0),
             item("key.alert4", "Show picture 4", "", Ctl::Key("Alt + 8"), 0),
         ]),
         ("How they show", &[
             item("alert.time", "For", "Another picture's hotkey replaces the one on show", Ctl::Seg(&["3 s", "5 s", "10 s"]), 1),
             item("alert.place", "Where", "", Ctl::Drop(&["In the middle", "Top left", "Top right", "Bottom left", "Bottom right"]), 2),
             item("alert.size", "Size", "Its height against the video's: a fifth, a third, or more than half", Ctl::Seg(&["Small", "Medium", "Large"]), 1),
+            item("alert.chroma", "Green-screen chroma key", "Removes bright green backgrounds from alert pictures, GIFs and video stingers with spill suppression", Ctl::Toggle, 0),
         ]),
         ("Sounds", &[
             item("sound.p1", "Sound 1", "A WAV, MP3 or M4A file played into the video at its hotkey: heard in recordings, instant replay and a live stream, never on your speakers, so only those who watch hear it. For now not in the output window for Discord: Discord takes a shared window's sound from the program it belongs to. Up to a minute of it", Ctl::File(Media::Sound), 0),

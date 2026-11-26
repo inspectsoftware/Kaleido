@@ -161,7 +161,7 @@ pub fn pick_folder(start: &Path) -> Option<PathBuf> {
 /// they cancelled.
 pub fn pick_file(now: Option<&Path>, media: crate::settings::Media) -> Option<PathBuf> {
     let (name, spec) = match media {
-        crate::settings::Media::Picture => (w!("Pictures and GIFs"), w!("*.png;*.gif;*.jpg;*.jpeg;*.bmp")),
+        crate::settings::Media::Picture => (w!("Pictures, GIFs and Videos"), w!("*.png;*.gif;*.jpg;*.jpeg;*.bmp;*.mp4;*.mov;*.webm")),
         crate::settings::Media::Sound => (w!("Sounds"), w!("*.wav;*.mp3;*.m4a;*.aac;*.wma")),
     };
     unsafe {

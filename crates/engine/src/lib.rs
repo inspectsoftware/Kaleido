@@ -54,6 +54,7 @@ mod tls;
 mod vcam;
 mod voice;
 mod vst3;
+mod webm;
 
 pub use alert::{Alert, Place};
 pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
@@ -78,6 +79,7 @@ pub use stage_sound::{Output as SoundOutput, StageSound, inputs as sound_inputs,
 pub use vcam::virtual_camera_supported;
 pub use voice::Voice;
 pub use vst3::{Vst3Plugin, vst3_plugins};
+pub use webm::webm;
 
 use std::{
     path::PathBuf,

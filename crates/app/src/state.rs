@@ -86,6 +86,8 @@ pub enum Ask {
     Verify(PathBuf),
     /// Save the part of a video between two moments as a GIF beside it.
     Gif(PathBuf, Duration, Duration),
+    /// Save the part of a video between two moments as an AV1 WebM beside it.
+    Webm(PathBuf, Duration, Duration),
     /// Re-encode the part of a video to fit under a Discord target size in bytes.
     Shrink(PathBuf, Duration, Duration, u64),
     /// Extract text from a saved screenshot via Windows OCR and copy it to the clipboard.
@@ -281,11 +283,17 @@ pub struct State {
     /// Seconds since the window opened.
     pub t: f64,
     pub items: Vec<Item>,
-    /// What the library's search box holds, and its two filters: the kind of
-    /// file (all, clips, recordings, screenshots, favorites) and the length.
+    /// What the library's search box holds, and its filters: the kind of file
+    /// (all, clips, recordings, screenshots, favorites), length, format/resolution/codec,
+    /// active collection tag, and duplicate-file mode.
     pub search: String,
     pub filter: usize,
     pub length: usize,
+    pub format_filter: usize,
+    pub collection: Option<String>,
+    pub duplicates_only: bool,
+    /// Cached duplicate groups `(file_paths)` updated whenever the library rescans.
+    pub duplicate_groups: Vec<Vec<PathBuf>>,
     /// The file whose details the library shows.
     pub selected: Option<PathBuf>,
     /// More files picked with it (Ctrl and a click), to act on together.
@@ -366,6 +374,10 @@ impl State {
             search: String::new(),
             filter: 0,
             length: 0,
+            format_filter: 0,
+            collection: None,
+            duplicates_only: false,
+            duplicate_groups: Vec::new(),
             selected: None,
             also: BTreeSet::new(),
             favorites: BTreeSet::new(),
@@ -613,13 +625,14 @@ impl State {
         Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
     }
 
-    /// The four alert pictures, as the engine takes them; `None` where no file is picked.
+    /// The four alert pictures/videos, as the engine takes them; `None` where no file is picked.
     pub fn alerts(&self) -> Vec<Option<kaleido_engine::Alert>> {
         use kaleido_engine::{Alert, Place};
         let seconds = [3.0, 5.0, 10.0][self.get("alert.time")];
         let place = [Place::Middle, Place::TopLeft, Place::TopRight, Place::BottomLeft, Place::BottomRight][self.get("alert.place")];
         let size = [0.2, 0.34, 0.6][self.get("alert.size")];
-        ALERTS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| Alert { file: PathBuf::from(file), seconds, place, size })).to_vec()
+        let chroma_key = self.get("alert.chroma") == 1;
+        ALERTS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| Alert { file: PathBuf::from(file), seconds, place, size, chroma_key })).to_vec()
     }
 
     /// The four alert sounds, as the engine takes them; `None` where no file is picked.
@@ -834,6 +847,10 @@ impl State {
         let now = self.t;
         self.details.values_mut().filter(|detail| now - detail.seen > 10.0).for_each(|detail| (detail.thumb, detail.thumb_asked) = (None, false));
         self.items = items;
+        self.duplicate_groups = crate::library::find_duplicates(&self.items);
+        if self.duplicate_groups.is_empty() {
+            self.duplicates_only = false;
+        }
     }
 
     /// Asks for what each file holds, once per file. One still being written is
@@ -931,9 +948,33 @@ impl State {
         self.changed = true;
     }
 
-    /// The files that pass the search box and the two filters, as places in `items`.
+    /// Distinct collection tags across library files, sorted by count descending then name.
+    pub fn collections(&self) -> Vec<(String, usize)> {
+        let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+        for item in &self.items {
+            let Some(raw) = self.tags.get(&item.path) else { continue };
+            let mut seen_in_item = std::collections::HashSet::new();
+            for token in raw.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()) {
+                let low = token.to_lowercase();
+                if seen_in_item.insert(low.clone()) {
+                    counts.entry(low).and_modify(|(_, c)| *c += 1).or_insert((token.to_owned(), 1));
+                }
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_values().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        out
+    }
+
+    /// The files that pass the search box, kind, length, format, collection and duplicate filters.
     pub fn shown(&self) -> Vec<usize> {
         let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let dup_paths: std::collections::HashSet<&Path> = if self.duplicates_only {
+            self.duplicate_groups.iter().flat_map(|g| g.iter().map(PathBuf::as_path)).collect()
+        } else {
+            Default::default()
+        };
+        let col_low = self.collection.as_ref().map(|c| c.to_lowercase());
         let passes = |item: &Item| {
             let info = self.details.get(&item.path).and_then(|detail| detail.info.as_ref());
             let kind = match self.filter {
@@ -951,7 +992,23 @@ impl State {
                 2 => seconds.is_some_and(|s| (30.0..300.0).contains(&s)),
                 _ => seconds.is_some_and(|s| s >= 300.0),
             };
-            kind && length && (words.is_empty() || {
+            let format_ok = match self.format_filter {
+                0 => true,
+                1 => info.is_some_and(|i| i.size.1 >= 2160),
+                2 => info.is_some_and(|i| i.size.1 == 1440),
+                3 => info.is_some_and(|i| i.size.1 == 1080),
+                4 => info.is_some_and(|i| i.size.1 <= 720 && i.size.1 > 0),
+                5 => info.is_some_and(|i| i.fps >= 59.0),
+                6 => info.is_some_and(|i| i.codec.eq_ignore_ascii_case("H.264") || i.codec.eq_ignore_ascii_case("H264")),
+                7 => info.is_some_and(|i| i.codec.eq_ignore_ascii_case("HEVC")),
+                _ => info.is_some_and(|i| i.codec.eq_ignore_ascii_case("AV1")),
+            };
+            let col_ok = match &col_low {
+                None => true,
+                Some(want) => self.tags.get(&item.path).is_some_and(|raw| raw.split([',', ';']).any(|t| t.trim().eq_ignore_ascii_case(want))),
+            };
+            let dup_ok = !self.duplicates_only || dup_paths.contains(item.path.as_path());
+            kind && length && format_ok && col_ok && dup_ok && (words.is_empty() || {
                 let text = item.words(info, self.tags.get(&item.path).map_or("", String::as_str));
                 words.iter().all(|word| text.contains(word))
             })

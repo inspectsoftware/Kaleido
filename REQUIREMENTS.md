@@ -205,7 +205,7 @@ wait until the engine is competitive.
 - [~] Save replay as GIF: from the trim view, the part between the two ends, up to
       30 s, 15 pictures a second, 480 pixels at most. For videos Windows can decode:
       H.264 always, HEVC and AV1 only with Windows' extra codecs
-- [ ] Save replay as WebM
+- [x] Save replay as WebM: from the trim view, exports the selection as an AV1 WebM (`DocType = "webm"`) using the GPU AV1 encoder and pure-Rust EBML muxer
 - [x] Save replay as MP4
 
 The owner's target workflow: a game launches, the buffer starts by itself, an optional
@@ -287,7 +287,7 @@ and shares the main encoder when settings match.
       rectangle, rounded or circle mask and horizontal mirror, drawn into recordings,
       instant replay, live streams and the Discord output window
 - [ ] Browser sources
-- [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay, live streams and the output window for Discord, not on the user's screen. No video files yet
+- [x] Image and video sources: four pictures, animated GIFs or MP4/MOV/WebM video stingers on hotkeys (with optional green-screen chroma key removal), laid over the video for 3, 5 or 10 s in a corner or the middle across recordings, instant replay, live streams and the Discord output window, never on your own screen
 - [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
       files (WAV, MP3, M4A) on Ctrl + Alt + 5 to 8 and a volume, mixed into the
       mix track (and the system sound track, with separate tracks) of recordings,
@@ -368,13 +368,12 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Search by application/game: the folder a file is in is searched
 - [x] Search by recording date: written as 2026-11-14
 - [x] Filter by duration: under 30 s, 30 s to 5 min, over 5 min
-- [~] Filter by resolution: by typing `1080p` in the search box; no control of its own
-- [~] Filter by FPS: by typing `60 fps` in the search box
-- [~] Filter by codec: by typing `hevc` or `h264` in the search box
+- [x] Filter by resolution: dedicated Format dropdown in Library (`2160p`, `1440p`, `1080p`, `720p`) plus search box
+- [x] Filter by FPS: dedicated Format dropdown (`60+ fps`) plus search box
+- [x] Filter by codec: dedicated Format dropdown (`H.264`, `HEVC`, `AV1`) plus search box
 - [x] Favorite clips
 - [x] Tags: the user's own words for a file, typed in its details and found by search
-- [~] Collections: a tag shared by several files, found by searching for it. No
-      list of collections
+- [x] Collections: horizontal collection strip above Library cards listing every tag with item count; clicking filters immediately
 - [x] Clip metadata: kind, program, date, size, length, picture size, frame rate,
       codec, audio tracks
 - [x] Video playback: in-app playback with synchronized WASAPI audio, Spacebar toggle,
@@ -389,7 +388,7 @@ Users should not have to dig through Windows folders to find their clips.
       clipboard, copied to a folder, moved to the Recycle Bin or made favorites together
 - [x] File integrity verification: "check" reads a video through, every track, and
       says whether it is whole or where it stops
-- [ ] Duplicate detection
+- [x] Duplicate detection: automatic exact byte-size + head/tail FNV-1a content fingerprint grouping with a "Duplicates" toolbar filter and 1-click "Select redundant copies" batch cleanup
 - [x] Disk space tracking: the library's total size and the drive's free space
 
 Wanted in particular: a searchable recording timeline, so every recording made while

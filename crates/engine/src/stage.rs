@@ -697,7 +697,7 @@ mod tests {
         // An alert in the middle, over the whole: across both halves. A white
         // square a fifth of the height, drawn as the stage draws it after the pictures.
         let white = alert::Picture { width: 8, height: 8, frames: vec![(vec![255; 8 * 8 * 4], Duration::from_millis(100))] };
-        let board = alert::on_show(white, alert::Alert { file: Default::default(), seconds: 5.0, place: alert::Place::Middle, size: 0.2 });
+        let board = alert::on_show(white, alert::Alert { file: Default::default(), seconds: 5.0, place: alert::Place::Middle, size: 0.2, chroma_key: false });
         alert::Drawer::new(&device).unwrap().draw(&context, &target, size, &board);
         let staging = capture::staging_like(&device, &target).unwrap();
         let (_, _, rgba) = capture::read_rgba(&context, &staging, &target).unwrap();
