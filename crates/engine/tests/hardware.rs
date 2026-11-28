@@ -1766,3 +1766,80 @@ fn streams_end_one_after_another() {
     let state = engine.snapshot();
     assert!(state.streaming.is_none() && watch(&engine, Duration::from_secs(1)) > 10, "the engine stopped: {:?}", state.problem);
 }
+
+/// A 1080p clip at 240 fps with two seconds between keyframes, as Kaleido saves them.
+fn clip_at_240(name: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-player");
+    std::fs::create_dir_all(&folder).unwrap();
+    let clip = folder.join(name);
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=240", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "5"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "480", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .arg(&clip)
+        .status()
+        .expect("ffmpeg is needed for this test");
+    assert!(made.success());
+    clip
+}
+
+fn first_picture(player: &kaleido_engine::MediaPlayer) -> u64 {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some((serial, ..)) = player.take_frame(0) {
+            return serial;
+        }
+        assert!(Instant::now() < until, "no first picture");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card that decodes H.264 and ffmpeg"]
+fn a_240_fps_clip_plays_smoothly() {
+    let player = kaleido_engine::MediaPlayer::open(&clip_at_240("plays.mp4"), Duration::from_secs(5), Vec::new());
+    player.set_volume(0.0);
+    let mut last = first_picture(&player);
+    player.play();
+    let start = Instant::now();
+    let (mut pictures, mut longest, mut previous) = (0, Duration::ZERO, Instant::now());
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Some((serial, ..)) = player.take_frame(last) {
+            (last, pictures) = (serial, pictures + 1);
+            longest = longest.max(previous.elapsed());
+            previous = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let position = player.snapshot().position;
+    println!("{pictures} pictures in 2 s, longest gap {longest:?}, at {position:?}");
+    assert!(pictures >= 90, "playback is slow: {pictures} pictures in 2 s");
+    assert!(longest < Duration::from_millis(150), "playback stalled for {longest:?}");
+    assert!(position >= Duration::from_millis(1800), "playback fell behind: {position:?} after 2 s");
+}
+
+#[test]
+#[ignore = "needs a graphics card that decodes H.264 and ffmpeg"]
+fn a_240_fps_clip_follows_the_scrub_bar() {
+    let player = kaleido_engine::MediaPlayer::open(&clip_at_240("scrubs.mp4"), Duration::from_secs(5), Vec::new());
+    player.set_volume(0.0);
+    let mut last = first_picture(&player);
+    let mut during = 0;
+    for step in 0..60 {
+        player.seek(Duration::from_secs_f64(4.5 - step as f64 * 0.07));
+        std::thread::sleep(Duration::from_millis(8));
+        if let Some((serial, ..)) = player.take_frame(last) {
+            (last, during) = (serial, during + 1);
+        }
+    }
+    let released = Instant::now();
+    let mut settled = None;
+    while released.elapsed() < Duration::from_secs(4) {
+        if let Some((serial, ..)) = player.take_frame(last) {
+            (last, settled) = (serial, Some(released.elapsed()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    println!("{during} pictures while dragging, the last {settled:?} after letting go");
+    assert!(during >= 4, "the picture hardly followed the drag: {during} pictures");
+    assert!(settled.is_some_and(|at| at < Duration::from_millis(1500)), "the exact picture came {settled:?} after letting go");
+}

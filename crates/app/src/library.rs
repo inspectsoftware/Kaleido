@@ -920,8 +920,10 @@ fn scrub(ui: &Ui, r: Rect, s: &mut State, item: &Item, length: f32) {
             sought = true;
         }
         if sought {
-            trim.asked = trim.at;
-            s.actions.push(Action::PlaySeek(Duration::from_secs_f32(trim.at)));
+            if trim.at != trim.asked {
+                trim.asked = trim.at;
+                s.actions.push(Action::PlaySeek(Duration::from_secs_f32(trim.at)));
+            }
         } else if !trim.playing && trim.viewable && (trim.at - trim.asked).abs() > 0.004 {
             trim.asked = trim.at;
             s.actions.push(Action::Ask(Ask::Frame(trim.path.clone(), Duration::from_secs_f32(trim.at))));

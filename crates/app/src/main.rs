@@ -942,6 +942,8 @@ impl App {
             Duration::from_millis(500)
         } else if self.state.page.shows_picture() {
             Duration::from_secs_f64(1.0 / preview_fps as f64)
+        } else if self.state.trim.as_ref().is_some_and(|trim| trim.playing) {
+            Duration::from_secs_f64(1.0 / 60.0)
         } else if focused {
             Duration::from_millis(33)
         } else {

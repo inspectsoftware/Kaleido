@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{Receiver, Sender, TryRecvError, channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -319,6 +319,11 @@ impl Drop for AudioOut {
     }
 }
 
+/// How long the scrub bar must rest before a picture found quickly is made exact.
+const SETTLE: Duration = Duration::from_millis(120);
+/// How often a playing video shows a new picture.
+const SHOWN: Duration = Duration::from_micros(16_667);
+
 fn run_player(path: PathBuf, duration: Duration, mut track_names: Vec<String>, rx: Receiver<PlayerCmd>, shared: Arc<Mutex<PlaybackState>>) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -332,92 +337,110 @@ fn run_player(path: PathBuf, duration: Duration, mut track_names: Vec<String>, r
         }
     }
     let mut serial = 0u64;
-    let first_frame = viewer.as_mut().and_then(|v| v.frame(Duration::ZERO));
+    let mut show = |viewer: &mut Option<Viewer>, at: Duration, exact: bool| {
+        if let Some((w, h, rgba)) = viewer.as_mut().and_then(|v| v.frame_mode(at, exact)) {
+            serial += 1;
+            shared.lock().unwrap().frame = Some((serial, w, h, rgba));
+        }
+    };
     {
         let mut s = shared.lock().unwrap();
         s.track_names = track_names;
         s.viewable = viewer.is_some();
-        if let Some((w, h, rgba)) = first_frame {
-            serial += 1;
-            s.frame = Some((serial, w, h, rgba));
-        }
     }
+    show(&mut viewer, Duration::ZERO, true);
 
+    let clamp = |at: Duration| if duration.is_zero() { at } else { at.min(duration) };
     let mut playing = false;
     let mut pos = Duration::ZERO;
     let mut origin = Instant::now();
     let mut origin_pos = Duration::ZERO;
     let mut volume = 1.0f32;
     let mut track = 0usize;
-    let mut last_video = Instant::now() - Duration::from_secs(1);
+    let mut next_video = Instant::now();
+    let mut last_seek = Instant::now() - SETTLE;
+    let mut rough = false;
 
     loop {
-        let mut need_frame = false;
-        loop {
-            match rx.try_recv() {
-                Ok(PlayerCmd::Stop) | Err(TryRecvError::Disconnected) => return,
-                Ok(PlayerCmd::Play) => {
-                    if !playing {
-                        if !duration.is_zero() && pos >= duration.saturating_sub(Duration::from_millis(80)) {
-                            pos = Duration::ZERO;
-                            if let Some(a) = &mut audio {
-                                a.seek(pos);
-                            }
-                        }
-                        playing = true;
-                        origin = Instant::now();
-                        origin_pos = pos;
-                        if let Some(o) = &mut out {
-                            o.start();
-                        }
+        let wait = if playing {
+            next_video.saturating_duration_since(Instant::now()).min(Duration::from_millis(5))
+        } else if rough {
+            SETTLE.saturating_sub(last_seek.elapsed())
+        } else {
+            Duration::from_millis(40)
+        };
+        let mut commands = match rx.recv_timeout(wait) {
+            Ok(command) => vec![command],
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        commands.extend(rx.try_iter());
+
+        let (mut sought, mut track_changed) = (false, false);
+        for command in commands {
+            match command {
+                PlayerCmd::Stop => return,
+                PlayerCmd::Play if !playing => {
+                    if !duration.is_zero() && pos >= duration.saturating_sub(Duration::from_millis(80)) {
+                        pos = Duration::ZERO;
+                        sought = true;
                     }
-                }
-                Ok(PlayerCmd::Pause) => {
-                    if playing {
-                        pos = origin_pos + origin.elapsed();
-                        playing = false;
-                        if let Some(o) = &mut out {
-                            o.stop();
-                        }
-                    }
-                }
-                Ok(PlayerCmd::Seek(at)) => {
-                    pos = if duration.is_zero() { at } else { at.min(duration) };
-                    origin = Instant::now();
-                    origin_pos = pos;
+                    playing = true;
+                    (origin, origin_pos, next_video) = (Instant::now(), pos, Instant::now());
                     if let Some(o) = &mut out {
-                        if playing {
-                            o.stop();
-                            o.start();
-                        }
+                        o.start();
                     }
-                    if let Some(a) = &mut audio {
-                        a.seek(pos);
-                    }
-                    need_frame = true;
                 }
-                Ok(PlayerCmd::SetTrack(t)) => {
+                PlayerCmd::Pause if playing => {
+                    pos = clamp(origin_pos + origin.elapsed());
+                    playing = false;
+                    if let Some(o) = &mut out {
+                        o.stop();
+                    }
+                }
+                PlayerCmd::Play | PlayerCmd::Pause => {}
+                PlayerCmd::Seek(at) => {
+                    pos = clamp(at);
+                    (origin, origin_pos) = (Instant::now(), pos);
+                    sought = true;
+                }
+                PlayerCmd::SetTrack(t) => {
                     track = t;
-                    if let Some(o) = &mut out {
-                        if playing {
-                            o.stop();
-                            o.start();
-                        }
-                    }
-                    if let Some(a) = &mut audio {
-                        let cur = if playing { origin_pos + origin.elapsed() } else { pos };
-                        let _ = a.select(t, cur);
-                    }
+                    track_changed = true;
                 }
-                Ok(PlayerCmd::SetVolume(v)) => volume = v,
-                Err(TryRecvError::Empty) => break,
+                PlayerCmd::SetVolume(v) => volume = v,
             }
         }
 
+        if sought || track_changed {
+            if let Some(o) = out.as_mut().filter(|_| playing) {
+                o.stop();
+                o.start();
+            }
+            let now = if playing { clamp(origin_pos + origin.elapsed()) } else { pos };
+            if let Some(a) = &mut audio {
+                if track_changed {
+                    let _ = a.select(track, now);
+                } else {
+                    a.seek(now);
+                }
+            }
+        }
+
+        if sought {
+            let dragging = last_seek.elapsed() < SETTLE;
+            show(&mut viewer, pos, !dragging);
+            rough = dragging;
+            last_seek = Instant::now();
+            (origin, origin_pos, next_video) = (Instant::now(), pos, Instant::now() + SHOWN);
+        } else if rough && !playing && last_seek.elapsed() >= SETTLE {
+            show(&mut viewer, pos, true);
+            rough = false;
+        }
+
         if playing {
-            pos = origin_pos + origin.elapsed();
+            pos = clamp(origin_pos + origin.elapsed());
             if !duration.is_zero() && pos >= duration {
-                pos = duration;
                 playing = false;
                 if let Some(o) = &mut out {
                     o.stop();
@@ -426,77 +449,18 @@ fn run_player(path: PathBuf, duration: Duration, mut track_names: Vec<String>, r
                 if let (Some(a), Some(o)) = (&mut audio, &mut out) {
                     o.pump(a, volume);
                 }
-                if last_video.elapsed() >= Duration::from_millis(16) {
-                    need_frame = true;
+                if Instant::now() >= next_video {
+                    show(&mut viewer, pos, true);
+                    next_video = (next_video + SHOWN).max(Instant::now());
                 }
             }
         }
 
-        if need_frame {
-            last_video = Instant::now();
-            if let Some(v) = &mut viewer {
-                if let Some((w, h, rgba)) = v.frame_mode(pos, true) {
-                    serial += 1;
-                    let mut s = shared.lock().unwrap();
-                    s.frame = Some((serial, w, h, rgba));
-                }
-            }
-        }
-
-        {
-            let mut s = shared.lock().unwrap();
-            s.playing = playing;
-            s.position = pos;
-            s.track = track;
-            s.volume = volume;
-        }
-
-        if playing {
-            std::thread::sleep(Duration::from_millis(6));
-        } else {
-            match rx.recv_timeout(Duration::from_millis(40)) {
-                Ok(PlayerCmd::Stop) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                Ok(PlayerCmd::Play) => {
-                    if !duration.is_zero() && pos >= duration.saturating_sub(Duration::from_millis(80)) {
-                        pos = Duration::ZERO;
-                        if let Some(a) = &mut audio {
-                            a.seek(pos);
-                        }
-                    }
-                    playing = true;
-                    origin = Instant::now();
-                    origin_pos = pos;
-                    if let Some(o) = &mut out {
-                        o.start();
-                    }
-                }
-                Ok(PlayerCmd::Pause) => {}
-                Ok(PlayerCmd::Seek(at)) => {
-                    pos = if duration.is_zero() { at } else { at.min(duration) };
-                    origin = Instant::now();
-                    origin_pos = pos;
-                    if let Some(a) = &mut audio {
-                        a.seek(pos);
-                    }
-                    if let Some(v) = &mut viewer {
-                        if let Some((w, h, rgba)) = v.frame(pos) {
-                            serial += 1;
-                            let mut s = shared.lock().unwrap();
-                            s.frame = Some((serial, w, h, rgba));
-                            s.position = pos;
-                        }
-                    }
-                }
-                Ok(PlayerCmd::SetTrack(t)) => {
-                    track = t;
-                    if let Some(a) = &mut audio {
-                        let _ = a.select(t, pos);
-                    }
-                }
-                Ok(PlayerCmd::SetVolume(v)) => volume = v,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            }
-        }
+        let mut s = shared.lock().unwrap();
+        s.playing = playing;
+        s.position = pos;
+        s.track = track;
+        s.volume = volume;
     }
 }
 

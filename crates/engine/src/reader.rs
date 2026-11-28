@@ -44,9 +44,15 @@ unsafe fn seek(reader: &IMFSourceReader, to: i64) -> Result<()> {
     }
 }
 
+struct SharedGpu(IMFDXGIDeviceManager);
+// The DXGI device manager locks its multithread-protected device for each user, so readers on any thread may share it.
+unsafe impl Send for SharedGpu {}
+unsafe impl Sync for SharedGpu {}
+
 /// A saved video, opened for looking at single pictures.
 pub struct Viewer {
     reader: IMFSourceReader,
+    _gpu: Option<IMFDXGIDeviceManager>,
     size: (usize, usize),
     /// The picture last decoded, and the stretch of time it is shown for.
     last: Option<(IMFSample, i64, i64)>,
@@ -67,12 +73,23 @@ impl Viewer {
     /// The same, with pictures no larger than `most`, in the video's own shape.
     pub fn open_within(file: &Path, most: (u32, u32)) -> Option<Self> {
         media_foundation();
+        static GPU: std::sync::OnceLock<Option<SharedGpu>> = std::sync::OnceLock::new();
+        let gpu = GPU.get_or_init(|| crate::offline::create_d3d11_device().ok().map(|(.., manager)| SharedGpu(manager)));
+        gpu.as_ref().and_then(|gpu| Self::open_on(file, most, Some(gpu.0.clone()))).or_else(|| Self::open_on(file, most, None))
+    }
+
+    /// Decoding and scaling on the graphics card of `gpu`, or on the processor.
+    fn open_on(file: &Path, most: (u32, u32), gpu: Option<IMFDXGIDeviceManager>) -> Option<Self> {
         unsafe {
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 1).ok()?;
+            MFCreateAttributes(&mut attributes, 3).ok()?;
             let attributes = attributes?;
             // Lets the reader scale and convert the picture, not only decode it.
             attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1).ok()?;
+            if let Some(gpu) = &gpu {
+                attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, gpu).ok()?;
+                attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).ok()?;
+            }
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file.as_os_str()), &attributes).ok()?;
             let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).ok()?;
@@ -89,7 +106,7 @@ impl Viewer {
             wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32).ok()?;
             wanted.SetUINT64(&MF_MT_FRAME_SIZE, (size.0 as u64) << 32 | size.1 as u64).ok()?;
             reader.SetCurrentMediaType(video, None, &wanted).ok()?;
-            Some(Self { reader, size: (size.0 as usize, size.1 as usize), last: None })
+            Some(Self { reader, _gpu: gpu, size: (size.0 as usize, size.1 as usize), last: None })
         }
     }
 

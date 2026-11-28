@@ -231,7 +231,7 @@ pub(crate) fn create_encoder_on_any_gpu(
     Ok((device, context, enc))
 }
 
-fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDeviceManager)> {
+pub(crate) fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IMFDXGIDeviceManager)> {
     unsafe {
         let mut device = None;
         let mut context = None;
