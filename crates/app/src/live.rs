@@ -55,7 +55,7 @@ fn kv(ui: &Ui, r: Rect, salt: &str, label: &str, value: &str, tip: Option<&str>)
     let resp = hit(ui, r, salt);
     let p = ui.painter();
     if tip.is_some() && resp.hovered() {
-        p.rect_filled(r.expand2(vec2(4.0, 0.0)), 0.0, RAISED);
+        p.rect_filled(r.expand2(vec2(4.0, 0.0)), CORNER, RAISED);
     }
     p.text(pos2(r.left(), r.center().y - 1.0), Align2::LEFT_CENTER, label, f(BODY), FAINT);
     p.text(pos2(r.right(), r.center().y - 1.0), Align2::RIGHT_CENTER, value, f(BODY), TEXT);
@@ -106,7 +106,7 @@ fn alerts_tray(ui: &Ui, r: Rect, set: &[Alert], rows: usize, s: &mut State) {
         let at = Rect::from_min_size(pos2(inner.left(), inner.top() + 46.0 * i as f32), vec2(inner.width(), 46.0));
         let resp = hit(ui, at, ("alert", alert.key));
         if resp.hovered() {
-            p.rect_filled(at, 0.0, RAISED);
+            p.rect_filled(at, CORNER, RAISED);
         }
         let ext = alert.file.rsplit('.').next().unwrap_or_default().to_lowercase();
         let video = matches!(ext.as_str(), "mp4" | "mov" | "webm");
@@ -132,7 +132,7 @@ fn alerts_tray(ui: &Ui, r: Rect, set: &[Alert], rows: usize, s: &mut State) {
         let at = Rect::from_min_size(inner.min, vec2(inner.width(), 46.0));
         let resp = hit(ui, at, "alert-add");
         if resp.hovered() {
-            p.rect_filled(at, 0.0, RAISED);
+            p.rect_filled(at, CORNER, RAISED);
         }
         p.text(pos2(at.left() + 15.0, at.center().y), Align2::CENTER_CENTER, wall::ico::ADD, icon(14.0), FAINT);
         p.text(pos2(at.left() + 32.0, at.center().y - 1.0), Align2::LEFT_CENTER, "Add a picture, a video or a sound", f(BODY), FAINT);
@@ -322,7 +322,7 @@ fn routing(ui: &Ui, r: Rect, s: &mut State) {
         let row = Rect::from_min_size(pos2(inner.left(), b.top() + 24.0 + 26.0 * n as f32), vec2(inner.width(), 26.0));
         let y = row.center().y;
         if row.contains(ui.ctx().pointer_hover_pos().unwrap_or_default()) {
-            p.rect_filled(row, 0.0, RAISED);
+            p.rect_filled(row, CORNER, RAISED);
         }
         num(&p, pos2(b.left(), y), Align2::LEFT_CENTER, &route.id, SMALL, FAINT);
         p.text(pos2(b.left() + 26.0, y - 1.0), Align2::LEFT_CENTER, elide(ui, &route.name, f(BODY), 78.0), f(BODY), TEXT);
@@ -332,7 +332,7 @@ fn routing(ui: &Ui, r: Rect, s: &mut State) {
             let at = Rect::from_center_size(pos2(col(i), y), vec2(24.0, 24.0));
             let resp = hit(ui, at, ("route", n, i));
             if resp.hovered() {
-                p.rect_filled(Rect::from_center_size(at.center(), Vec2::splat(24.0)), 0.0, NESTED);
+                p.rect_filled(Rect::from_center_size(at.center(), Vec2::splat(24.0)), CORNER, NESTED);
             }
             if route.goes[i] {
                 p.circle_filled(at.center(), 4.5, *c);
@@ -480,7 +480,7 @@ fn destinations_tray(ui: &Ui, r: Rect, list: &[Destination], s: &mut State) {
         let at = Rect::from_min_size(pos2(inner.left(), inner.top() + 48.0 * i as f32), vec2(inner.width(), 48.0));
         let resp = hit(ui, at, ("dest", i));
         if resp.hovered() {
-            p.rect_filled(at, 0.0, RAISED);
+            p.rect_filled(at, CORNER, RAISED);
         }
         let live = dest.on && s.snap.streaming.is_some();
         let c = pos2(at.left() + 11.5, at.center().y - 9.0);
@@ -521,7 +521,7 @@ fn destinations_tray(ui: &Ui, r: Rect, list: &[Destination], s: &mut State) {
     let add = Rect::from_min_size(pos2(inner.left(), inner.top() + 48.0 * list.len() as f32), vec2(inner.width(), 36.0));
     let resp = hit(ui, add, "dest-add");
     if resp.hovered() {
-        p.rect_filled(add, 0.0, RAISED);
+        p.rect_filled(add, CORNER, RAISED);
     }
     p.text(pos2(add.left() + 15.0, add.center().y), Align2::CENTER_CENTER, wall::ico::ADD, icon(14.0), FAINT);
     p.text(pos2(add.left() + 32.0, add.center().y - 1.0), Align2::LEFT_CENTER, "Add RTMP, RTMPS or SRT", f(BODY), FAINT);

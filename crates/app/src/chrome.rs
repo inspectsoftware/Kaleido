@@ -89,7 +89,7 @@ impl Button<'_> {
             Look::Ghost => (if held { NESTED } else if hot { RAISED } else { Color32::TRANSPARENT }, if hot { TEXT } else { MUTED }),
             Look::Primary => (if held { Color32::from_rgb(217, 217, 219) } else if hot { Color32::WHITE } else { TEXT }, Color32::from_rgb(10, 10, 11)),
         };
-        p.rect_filled(r, 0.0, fill);
+        p.rect_filled(r, kit::CORNER, fill);
         let primary = self.look == Look::Primary;
         let width = self.width(ui);
         let mut x = if width > r.width() - 0.5 { r.left() + self.pad.0 } else { r.center().x - (width - self.pad.0 - self.pad.1) / 2.0 };
@@ -137,7 +137,7 @@ fn bar_button<'a>(bits: &[Bit<'a>], look: Look) -> Button<'a> {
 }
 
 fn line(p: &Painter, r: Rect) {
-    p.rect_filled(r, 0.0, SURFACE);
+    p.rect_filled(r, kit::CORNER, SURFACE);
     outline(p, r, 1.0, STROKE);
 }
 
@@ -223,7 +223,7 @@ pub fn bar(ui: &Ui, window: Rect, body: &Body, s: &mut State) {
     }
     let p = ui.painter().clone();
     let dock = Rect::from_min_max(pos2(body.centre.left(), window.bottom() - 14.0 - 98.0), pos2(body.centre.right(), window.bottom() - 14.0));
-    p.rect_filled(dock, 0.0, SURFACE);
+    p.rect_filled(dock, kit::CORNER, SURFACE);
     outline(&p, dock, 1.0, STROKE);
     let inner = dock.shrink(11.0);
     let row1 = Rect::from_min_size(inner.min, vec2(inner.width(), 34.0));
@@ -320,7 +320,7 @@ pub fn window(ui: &Ui, s: &mut State, spare: [f32; 2]) -> Popped {
         Lie::Stacked => stacked(ui, &p, band, bars.iter().find(|bar| stacked_need(ui, bar) <= band.width()).unwrap_or(barest), s),
         Lie::Line => in_line(ui, &p, band, &bars, s),
     }
-    outline(&p, full, 1.0, STROKE_HI);
+    p.rect_stroke(full, 0.0, Stroke::new(1.0f32.max(1.0 / p.pixels_per_point()), STROKE_HI), StrokeKind::Inside);
 
     for (i, follow) in EDGES.into_iter().enumerate() {
         let resp = ui.interact(edge(full, follow), id(("edge", i)), Sense::drag());
@@ -629,7 +629,7 @@ pub(crate) fn replay_ticks(ui: &Ui, r: Rect, salt: impl Salt, s: &mut State) {
     let length = s.replay_length().as_secs().max(1) as f32;
     let kept = s.kept();
     for (tick, colour) in ticks(r, kept as f32 / length, ui.pixels_per_point()) {
-        ui.painter().rect_filled(tick, 0.0, colour);
+        ui.painter().rect_filled(tick, kit::CORNER, colour);
     }
     if s.snap.replay.is_none() || kept < 2 {
         return;

@@ -640,9 +640,9 @@ fn filters(ui: &mut Ui, r: Rect, s: &mut State) {
     p.text(pos2(foot.left() + 8.0, foot.top() + 18.0), Align2::LEFT_CENTER, folder, f(SMALL), FAINT);
     let used: u64 = s.items.iter().map(|item| item.bytes).sum();
     let bar = Rect::from_min_size(pos2(foot.left() + 8.0, foot.top() + 32.0), vec2(foot.width() - 16.0, 8.0));
-    p.rect_filled(bar, 0.0, WELL);
+    p.rect_filled(bar, kit::CORNER, WELL);
     let share = s.free.map_or(0.0, |free| used as f32 / (used + free).max(1) as f32);
-    p.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * share).max(4.0), bar.height())), 0.0, TEXT);
+    p.rect_filled(Rect::from_min_size(bar.min, vec2((bar.width() * share).max(4.0), bar.height())), kit::CORNER, TEXT);
     let room = format!("{}{}", size(used), s.free.map_or(String::new(), |free| format!(", {} free", size(free))));
     let y = foot.bottom() - 13.0;
     let open = link(ui, pos2(foot.right() - 2.0, y), "open-folder", "Open folder");
@@ -667,7 +667,7 @@ fn centre(ui: &mut Ui, c: Rect, s: &mut State, shown: &[usize], item: Option<&It
 
     let Some(item) = item else {
         let empty = Rect::from_min_max(view.min, pos2(view.right(), transport_r.bottom()));
-        p.rect_filled(empty, 0.0, WELL);
+        p.rect_filled(empty, kit::CORNER, WELL);
         let why = if s.items.is_empty() { "Nothing saved yet: a clip, a recording or a screenshot shows here" } else { "No file matches the filters" };
         p.text(empty.center(), Align2::CENTER_CENTER, why, f(BODY), FAINT);
         return;
@@ -701,9 +701,9 @@ fn picture_view(ui: &Ui, view: Rect, s: &mut State, item: &Item) {
         glow(p, fit, tint);
     }
     match &texture {
-        Some(texture) => drop(p.add(epaint::RectShape::filled(fit, 0.0, Color32::WHITE).with_texture(texture.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))))),
+        Some(texture) => drop(p.add(epaint::RectShape::filled(fit, kit::CORNER, Color32::WHITE).with_texture(texture.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))))),
         None => {
-            p.rect_filled(fit, 0.0, WELL);
+            p.rect_filled(fit, kit::CORNER, WELL);
             p.text(fit.center(), Align2::CENTER_CENTER, if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO }, icon(28.0), FAINT);
         }
     }
@@ -716,7 +716,7 @@ fn picture_view(ui: &Ui, view: Rect, s: &mut State, item: &Item) {
     if s.favorites.contains(&item.path) {
         let w = text_w(ui, "Favourite", f(SMALL)) + 41.0;
         let chip = Rect::from_min_size(pos2(fit.right() - 12.0 - w, fit.top() + 12.0), vec2(w, 26.0));
-        p.rect_filled(chip, 0.0, Color32::from_rgba_unmultiplied(6, 6, 7, 199));
+        p.rect_filled(chip, kit::CORNER, Color32::from_rgba_unmultiplied(6, 6, 7, 199));
         p.text(pos2(chip.left() + 17.0, chip.center().y), Align2::CENTER_CENTER, ico::STAR_FILL, icon(13.0), TEXT);
         p.text(pos2(chip.left() + 31.0, chip.center().y - 1.0), Align2::LEFT_CENTER, "Favourite", f(SMALL), TEXT);
     }
@@ -724,13 +724,13 @@ fn picture_view(ui: &Ui, view: Rect, s: &mut State, item: &Item) {
         let words = "Windows cannot show this video here. Trimming still copies it exactly";
         let w = text_w(ui, words, f(SMALL)) + 20.0;
         let chip = Rect::from_min_size(pos2(fit.center().x - w / 2.0, fit.bottom() - 38.0), vec2(w, 26.0));
-        p.rect_filled(chip, 0.0, Color32::from_rgba_unmultiplied(6, 6, 7, 199));
+        p.rect_filled(chip, kit::CORNER, Color32::from_rgba_unmultiplied(6, 6, 7, 199));
         p.text(chip.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, words, f(SMALL), TEXT);
     }
 }
 
 fn trayline(p: &Painter, r: Rect) {
-    p.rect_filled(r, 0.0, SURFACE);
+    p.rect_filled(r, kit::CORNER, SURFACE);
     outline(p, r, 1.0, STROKE);
 }
 
@@ -941,18 +941,18 @@ fn scrub(ui: &Ui, r: Rect, s: &mut State, item: &Item, length: f32) {
     let p = ui.painter();
     let y = r.center().y;
     let line = |a: f32, b: f32| Rect::from_min_max(pos2(a, y - 3.0), pos2(b, y + 3.0));
-    p.rect_filled(line(r.left(), r.right()), 0.0, NESTED);
+    p.rect_filled(line(r.left(), r.right()), kit::CORNER, NESTED);
     if from > 0.0 || to < length {
-        p.rect_filled(line(x(from), x(to)), 0.0, PRESSED);
+        p.rect_filled(line(x(from), x(to)), kit::CORNER, PRESSED);
     }
-    p.rect_filled(line(x(from), x(at).max(x(from))), 0.0, TEXT);
+    p.rect_filled(line(x(from), x(at).max(x(from))), kit::CORNER, TEXT);
     for mark in marks {
-        p.rect_filled(Rect::from_center_size(pos2(x(mark), y), vec2(2.0, 24.0)), 0.0, CLIP);
+        p.rect_filled(Rect::from_center_size(pos2(x(mark), y), vec2(2.0, 24.0)), kit::CORNER, CLIP);
     }
     let stroke = Stroke::new(1.5, TEXT);
-    p.rect_stroke(Rect::from_min_max(pos2(x(from) - 8.0, y - 13.0), pos2(x(from), y + 13.0)), 0.0, stroke, StrokeKind::Inside);
-    p.rect_stroke(Rect::from_min_max(pos2(x(to), y - 13.0), pos2(x(to) + 8.0, y + 13.0)), 0.0, stroke, StrokeKind::Inside);
-    p.rect_filled(Rect::from_center_size(pos2(x(at), y), Vec2::splat(14.0)), 0.0, TEXT);
+    p.rect_stroke(Rect::from_min_max(pos2(x(from) - 8.0, y - 13.0), pos2(x(from), y + 13.0)), kit::CORNER, stroke, StrokeKind::Inside);
+    p.rect_stroke(Rect::from_min_max(pos2(x(to), y - 13.0), pos2(x(to) + 8.0, y + 13.0)), kit::CORNER, stroke, StrokeKind::Inside);
+    p.rect_filled(Rect::from_center_size(pos2(x(at), y), Vec2::splat(14.0)), kit::CORNER, TEXT);
 }
 
 fn strip(ui: &mut Ui, r: Rect, s: &mut State, shown: &[usize]) {
@@ -1035,9 +1035,9 @@ fn strip(ui: &mut Ui, r: Rect, s: &mut State, shown: &[usize]) {
 
 /// The file's thumbnail in `r`, or a glyph for its kind while Windows has none.
 fn thumbnail(ui: &Ui, r: Rect, s: &mut State, item: &Item) {
-    ui.painter().rect_filled(r, 0.0, WELL);
+    ui.painter().rect_filled(r, kit::CORNER, WELL);
     match s.thumbnail(&item.path) {
-        Some(texture) => drop(ui.painter().add(epaint::RectShape::filled(r, 0.0, Color32::WHITE).with_texture(texture.id(), crop(texture.size_vec2(), r.size())))),
+        Some(texture) => drop(ui.painter().add(epaint::RectShape::filled(r, kit::CORNER, Color32::WHITE).with_texture(texture.id(), crop(texture.size_vec2(), r.size())))),
         None => drop(ui.painter().text(r.center(), Align2::CENTER_CENTER, if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO }, icon(20.0), FAINT)),
     }
 }
@@ -1062,7 +1062,7 @@ fn card(ui: &Ui, r: Rect, s: &mut State, session: &Session) -> bool {
         s.selected.as_ref() == Some(path) || s.also.contains(path)
     });
     if picked || resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, if picked { NESTED } else { RAISED });
+        ui.painter().rect_filled(r, kit::CORNER, if picked { NESTED } else { RAISED });
     }
     let pic = Rect::from_min_size(r.min + vec2(4.0, 4.0), vec2(r.width() - 8.0, 80.0));
     let info = s.details.get(&item.path).and_then(|detail| detail.info.clone());
@@ -1087,27 +1087,27 @@ fn card(ui: &Ui, r: Rect, s: &mut State, session: &Session) -> bool {
     let p = ui.painter();
     match hover_texture {
         Some(texture) => {
-            p.rect_filled(pic, 0.0, WELL);
-            p.add(epaint::RectShape::filled(pic, 0.0, Color32::WHITE).with_texture(texture.id(), crop(texture.size_vec2(), pic.size())));
+            p.rect_filled(pic, kit::CORNER, WELL);
+            p.add(epaint::RectShape::filled(pic, kit::CORNER, Color32::WHITE).with_texture(texture.id(), crop(texture.size_vec2(), pic.size())));
         }
         None => thumbnail(ui, pic, s, &item),
     }
     if let Some((frac, _)) = scrubbing {
         let bar = Rect::from_min_max(pos2(pic.left() + 6.0, pic.bottom() - 6.0), pos2(pic.right() - 6.0, pic.bottom() - 3.0));
-        p.rect_filled(bar, 0.0, Color32::from_black_alpha(160));
-        p.rect_filled(Rect::from_min_max(bar.min, pos2(lerp(bar.left()..=bar.right(), frac), bar.bottom())), 0.0, TEXT);
+        p.rect_filled(bar, kit::CORNER, Color32::from_black_alpha(160));
+        p.rect_filled(Rect::from_min_max(bar.min, pos2(lerp(bar.left()..=bar.right(), frac), bar.bottom())), kit::CORNER, TEXT);
     }
     let tag = |p: &Painter, at: Pos2, anchor: Align2, words: &str| {
         let size = vec2(text_w(ui, words, din(11.0)) + 8.0, 17.0);
         let back = anchor.anchor_size(at, size);
-        p.rect_filled(back, 0.0, Color32::from_rgba_unmultiplied(6, 6, 7, 204));
+        p.rect_filled(back, kit::CORNER, Color32::from_rgba_unmultiplied(6, 6, 7, 204));
         num(p, back.center(), Align2::CENTER_CENTER, words, 11.0, TEXT);
     };
     if session.angles.len() > 1 {
         let words = format!("{} angles", session.angles.len());
         let size = vec2(text_w(ui, &words, f(11.0)) + 10.0, 17.0);
         let back = Rect::from_min_size(pic.min + vec2(4.0, 4.0), size);
-        p.rect_filled(back, 0.0, Color32::from_rgba_unmultiplied(6, 6, 7, 204));
+        p.rect_filled(back, kit::CORNER, Color32::from_rgba_unmultiplied(6, 6, 7, 204));
         p.text(back.center() - vec2(0.0, 0.5), Align2::CENTER_CENTER, words, f(11.0), TEXT);
     }
     if let Some(length) = info.as_ref().map(|info| info.length).filter(|length| !length.is_zero() && item.kind != FileKind::Screenshot) {
@@ -1122,7 +1122,7 @@ fn card(ui: &Ui, r: Rect, s: &mut State, session: &Session) -> bool {
         let star = Rect::from_min_size(pos2(pic.right() - 26.0, pic.top() + 4.0), vec2(22.0, 22.0));
         let hit = ui.interact(star, ui.scope_id().with(("star", &item.path)), Sense::click());
         if favourite || hit.hovered() || ui.rect_contains_pointer(r) {
-            p.rect_filled(star, 0.0, Color32::from_rgba_unmultiplied(6, 6, 7, 204));
+            p.rect_filled(star, kit::CORNER, Color32::from_rgba_unmultiplied(6, 6, 7, 204));
             p.text(star.center(), Align2::CENTER_CENTER, if favourite { ico::STAR_FILL } else { ico::STAR }, icon(12.0), if favourite || hit.hovered() { TEXT } else { MUTED });
         }
         if hit.on_hover_text(if favourite { "Remove from favourites" } else { "Add to favourites" }).clicked() {
@@ -1192,7 +1192,7 @@ fn chips(ui: &mut Ui, list: &[(Option<Color32>, String, bool)], salt: &str) -> O
         }
         let back = Rect::from_min_size(at, vec2(w, 23.0));
         let resp = ui.interact(back, ui.scope_id().with((salt, i)), Sense::click());
-        ui.painter().rect_filled(back, 0.0, if resp.hovered() { NESTED } else { RAISED });
+        ui.painter().rect_filled(back, kit::CORNER, if resp.hovered() { NESTED } else { RAISED });
         let mut x = back.left() + 8.0;
         if let Some(colour) = chip.0 {
             dot(ui.painter(), pos2(x + 3.5, back.center().y), colour);
@@ -1292,7 +1292,7 @@ fn details(ui: &mut Ui, r: Rect, s: &mut State, item: &Item) {
             let height = galley.size().y.min(6.0 * 18.5);
             let (well, _) = ui.allocate_exact_size(vec2(ui.available_width(), height + 16.0), Sense::hover());
             let well = well.shrink2(vec2(8.0, 0.0));
-            ui.painter().rect_filled(well, 0.0, WELL);
+            ui.painter().rect_filled(well, kit::CORNER, WELL);
             ui.painter().with_clip_rect(well.shrink(6.0)).galley(well.min + vec2(10.0, 8.0), galley, TEXT);
         }
         heading(ui, "Tags", "");

@@ -768,7 +768,7 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   (`kit::canvas`): one texture of dots laid a few times across the window, not a
   circle each.
 - **Trays.** What a page holds sits in trays on the canvas (`kit::tray`): one grey,
-  square-cornered, a 1 point edge, and a title line with a small dot and the title, and a
+  rounded 8, a 1 point edge, and a title line with a small dot and the title, and a
   quiet note or a small action (`kit::link`) on its right. `kit::Head` draws one whose
   note follows the title or that keeps room for its own buttons.
 - **Controls.** In trays: switches (`kit::switch`), sliders (`kit::slider`), options
@@ -786,16 +786,16 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   yellow, stream pink (`kit::CLIP`, `REC`, `SHOT`, `STREAM`, `kit::kind_colour`).
 - **One glow.** Behind a preview, the soft light of the picture's own colours
   (`kit::glow` with the picture's `kit::average`). No other glow, no glow for depth.
-- **Flat fills, sharp edges.** Surfaces are flat rects, which epaint snaps to pixels
-  like the outline on them. Outlines are never thinner than one screen pixel
-  (`kit::outline`).
-- **Square corners everywhere.** Trays, rows, chips, buttons (the white Save clip one
-  too), keycaps, switches and their knobs, sliders and their handles, menus and
-  tooltips (egui's own radii are zero, `kit::install`), pictures and their glow,
-  thumbnails, the replay ticks, the popped controls, the overlay and the switcher: no
-  shape has a rounded corner, and what was a circle (a knob, a handle, a round button,
-  a well) is a square. The one round thing is the small dot that marks a kind or a
-  state (`kit::dot`, and the hollow `kit::ring` of something off): a dot, not an edge.
+- **Flat fills, smooth edges.** Surfaces are flat rounded rects, which epaint smooths
+  and snaps to pixels like the outline on them. Outlines are never thinner than one
+  screen pixel (`kit::outline`).
+- **One corner, 8 points.** Trays, rows, chips, buttons (the white Save clip one too),
+  keycaps, switches and their knobs, sliders and their handles, menus and tooltips
+  (egui's own radii too, `kit::install`), pictures and their glow, thumbnails, the
+  popped controls, the overlay and the switcher all round their corners by
+  `kit::CORNER`. A shape smaller than 16 points across rounds to a pill or a circle.
+  Square stay what stands for the screen or a picture's pixels: the window itself,
+  backdrops, the canvas, a region being picked and marks drawn on a screenshot.
 - **Signs are drawn.** A + or − on a button is two lines or one (`kit::sign`), on whole
   pixels in the exact middle, never a glyph, whose ink sits off the middle of its line.
 - **Masked edges.** A row or list that goes on past what is shown fades out at that

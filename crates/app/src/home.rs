@@ -66,7 +66,7 @@ fn hit(ui: &Ui, r: Rect, salt: impl Salt) -> Response {
 fn hover_row(ui: &Ui, r: Rect, salt: impl Salt) -> Response {
     let resp = hit(ui, r, salt);
     if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, RAISED);
+        ui.painter().rect_filled(r, kit::CORNER, RAISED);
     }
     resp
 }
@@ -156,7 +156,7 @@ fn now(s: &State) -> String {
 
 fn running(ui: &Ui, r: Rect, s: &mut State) {
     let p = ui.painter().clone();
-    p.rect_filled(r, 0.0, SURFACE);
+    p.rect_filled(r, kit::CORNER, SURFACE);
     outline(&p, r, 1.0, STROKE);
     let inner = r.shrink(PAD);
     p.text(pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, "Home", sb(HEADING), TEXT);
@@ -289,7 +289,7 @@ fn profile_menu(ui: &Ui, resp: &Response, s: &mut State) {
 /// The quiet numbers of how capture is doing, from the same sources as the corner stats.
 fn perf(ui: &Ui, r: Rect, s: &State) {
     let p = ui.painter();
-    p.rect_filled(r, 0.0, WELL);
+    p.rect_filled(r, kit::CORNER, WELL);
     let percent = |load: Option<f32>| load.map_or_else(|| "–".to_owned(), |load| format!("{}%", load.round() as u32));
     let cells = [
         (format!("{:.1}", s.snap.encoded_fps), "fps"),
@@ -406,7 +406,7 @@ fn recent_captures(ui: &Ui, r: Rect, s: &mut State) {
             s.pick(&item.path, false);
         }
         let thumb = Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 18.0), vec2(64.0, 36.0));
-        p.rect_filled(thumb, 0.0, Color32::BLACK);
+        p.rect_filled(thumb, kit::CORNER, Color32::BLACK);
         match s.thumbnail(&item.path) {
             Some(texture) => drop(picture(ui, thumb, &texture)),
             None => drop(p.text(thumb.center(), Align2::CENTER_CENTER, if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO }, icon(16.0), FAINT)),

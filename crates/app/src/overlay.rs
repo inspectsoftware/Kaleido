@@ -17,7 +17,7 @@
 //! overlay does not open (taking the keyboard would knock the game out of
 //! fullscreen) and says why. Borderless and windowed games are fine.
 use crate::{
-    kit::{f, install, mmss, sb, bold},
+    kit::{f, install, mmss, sb, bold, CORNER},
     raster,
     switcher::Choice,
     wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, RED, SOFT, TXT, al, caps, dot, edge, glow, glyph, ico as w_ico, keys, keys_w, num, num_mid, num_w, put, rrect, text, vquad, wid},
@@ -256,8 +256,8 @@ fn glass(p: &egui::Painter, r: Rect, hot: bool) {
 /// A square well with an icon in it, `half` points from its centre to each side: the face of a big tile.
 fn medallion(p: &egui::Painter, c: Pos2, half: f32, g: &str, lit: bool) {
     let well = Rect::from_center_size(c, Vec2::splat(2.0 * half));
-    p.rect_filled(well, 0.0, if lit { al(Color32::WHITE, 0.1) } else { al(Color32::WHITE, 0.05) });
-    p.rect_stroke(well, 0.0, Stroke::new(1.0, al(Color32::WHITE, if lit { 0.32 } else { 0.14 })), StrokeKind::Middle);
+    p.rect_filled(well, CORNER, if lit { al(Color32::WHITE, 0.1) } else { al(Color32::WHITE, 0.05) });
+    p.rect_stroke(well, CORNER, Stroke::new(1.0, al(Color32::WHITE, if lit { 0.32 } else { 0.14 })), StrokeKind::Middle);
     glyph(p, c, Align2::CENTER_CENTER, g, half * 0.78, if lit { LIT } else { SOFT });
 }
 
@@ -396,8 +396,8 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
                 }
                 keys(&p, key_at, Align2::RIGHT_CENTER, key(2), 10.0, false);
                 let c = face(*r);
-                p.rect_filled(Rect::from_center_size(c, Vec2::splat(92.0)), 0.0, al(Color32::WHITE, 0.06));
-                p.rect_stroke(Rect::from_center_size(c, Vec2::splat(108.0)), 0.0, Stroke::new(2.0, al(Color32::WHITE, 0.1)), StrokeKind::Middle);
+                p.rect_filled(Rect::from_center_size(c, Vec2::splat(92.0)), CORNER, al(Color32::WHITE, 0.06));
+                p.rect_stroke(Rect::from_center_size(c, Vec2::splat(108.0)), CORNER, Stroke::new(2.0, al(Color32::WHITE, 0.1)), StrokeKind::Middle);
                 match view.recording {
                     Some(time) => {
                         ring(&p, c, 54.0, (time % 60) as f32 / 60.0, RED, 2.5);

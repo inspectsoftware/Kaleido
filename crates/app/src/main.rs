@@ -1670,7 +1670,7 @@ mod shots {
         let visible = fits(wide, count);
         let shot = painter.paint_with(size(wide, visible), Vec::new(), 1.5, &mut |ui| draw(ui, &model, visible, hint, &lookup));
         save(&shot, "switcher.png");
-        assert!(shot.pixels[0].a() > 200, "the corners are square");
+        assert_eq!(shot.pixels[0].a(), 0, "the corners are rounded off");
         // Discord marked with +, the pointer on Screen 1.
         model.marked = Some(3);
         let screen = cell(columns(wide), 6).center();

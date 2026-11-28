@@ -601,8 +601,8 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
                 };
                 match big {
                     Some(g) => {
-                        p.rect_filled(Rect::from_center_size(part.center(), Vec2::splat(60.0)), 0.0, al(Color32::WHITE, 0.05));
-                        p.rect_stroke(Rect::from_center_size(part.center(), Vec2::splat(60.0)), 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.14)), StrokeKind::Middle);
+                        p.rect_filled(Rect::from_center_size(part.center(), Vec2::splat(60.0)), kit::CORNER, al(Color32::WHITE, 0.05));
+                        p.rect_stroke(Rect::from_center_size(part.center(), Vec2::splat(60.0)), kit::CORNER, Stroke::new(1.0, al(Color32::WHITE, 0.14)), StrokeKind::Middle);
                         glyph(&p, part.center(), Align2::CENTER_CENTER, g, 24.0, SOFT);
                     }
                     None => drop(glyph(&p, part.center(), Align2::CENTER_CENTER, w_ico::WINDOW, 26.0, FNT)),
@@ -614,8 +614,8 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     if parts == 2 {
         let link = pos2(pic.center().x, pic.center().y);
         let link = Rect::from_center_size(link, Vec2::splat(24.0));
-        p.rect_filled(link, 0.0, Color32::from_rgb(22, 22, 24));
-        p.rect_stroke(link, 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.2)), StrokeKind::Middle);
+        p.rect_filled(link, kit::CORNER, Color32::from_rgb(22, 22, 24));
+        p.rect_stroke(link, kit::CORNER, Stroke::new(1.0, al(Color32::WHITE, 0.2)), StrokeKind::Middle);
         kit::sign(&p, link, true, TXT);
     }
     // The icons, overlapping the picture's bottom left.
@@ -688,7 +688,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
         let dots = Rect::from_center_size(pos2(r.right() - 24.0, pic.bottom() + 34.0), vec2(30.0, 30.0));
         let button = ui.interact(dots, Id::NULL.with(("switcher-mute", at)), Sense::click());
         if button.hovered() || muted {
-            p.rect_filled(Rect::from_center_size(dots.center(), Vec2::splat(30.0)), 0.0, if button.hovered() { CHIP } else { al(CHIP, 0.6) });
+            p.rect_filled(Rect::from_center_size(dots.center(), Vec2::splat(30.0)), kit::CORNER, if button.hovered() { CHIP } else { al(CHIP, 0.6) });
         }
         // A speaker: heard, or crossed out in red, muted for the stream.
         glyph(&p, dots.center(), Align2::CENTER_CENTER, if muted { "\u{E74F}" } else { "\u{E767}" }, 14.0, if muted { kit::ACCENT } else if button.hovered() { TXT } else { W_DIM });
@@ -700,15 +700,15 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     if chosen {
         edge(&p, r, LIT, 2.5);
         let tick = Rect::from_center_size(pos2(pic.left() + 20.0, pic.top() + 20.0), vec2(26.0, 26.0));
-        p.rect_filled(tick, 0.0, LIT);
+        p.rect_filled(tick, kit::CORNER, LIT);
         glyph(&p, tick.center(), Align2::CENTER_CENTER, "\u{E73E}", 13.0, INK);
     }
     // In the output's mode, a window's + puts it in the set to follow.
     if can_follow && (hot || chosen || ui.rect_contains_pointer(r)) {
         let plus = plus_at(r);
         let button = ui.interact(plus, Id::NULL.with(("switcher-choose", at)), Sense::click());
-        p.rect_filled(plus, 0.0, if chosen { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
-        p.rect_stroke(plus, 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)), StrokeKind::Middle);
+        p.rect_filled(plus, kit::CORNER, if chosen { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
+        p.rect_stroke(plus, kit::CORNER, Stroke::new(1.0, al(Color32::WHITE, 0.3)), StrokeKind::Middle);
         kit::sign(&p, plus, !chosen, if chosen { INK } else { TXT });
         if button.on_hover_text("Follow this with others: Discord sees the one you are in, a window or the screen it is on").clicked() {
             asked = Some(Click::Choose(at));
@@ -718,8 +718,8 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     if PAIRS_OFFERED && entry.half.is_some() && (hot || marked || ui.rect_contains_pointer(r)) {
         let plus = plus_at(r);
         let button = ui.interact(plus, Id::NULL.with(("switcher-pair", at)), Sense::click());
-        p.rect_filled(plus, 0.0, if marked { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
-        p.rect_stroke(plus, 0.0, Stroke::new(1.0, al(Color32::WHITE, 0.3)), StrokeKind::Middle);
+        p.rect_filled(plus, kit::CORNER, if marked { LIT } else if button.hovered() { CHIP } else { al(Color32::BLACK, 0.7) });
+        p.rect_stroke(plus, kit::CORNER, Stroke::new(1.0, al(Color32::WHITE, 0.3)), StrokeKind::Middle);
         kit::sign(&p, plus, true, if marked { INK } else { TXT });
         if button.on_hover_text("Show beside another: click this, then the other").clicked() {
             asked = Some(Click::Mark(at));
