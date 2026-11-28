@@ -204,6 +204,7 @@ pub const PAGES: &[(&str, &[Named])] = &[
     ]),
     ("Hotkeys", &[
         ("", &[
+            item("keys.off", "Turn off every hotkey", "None of Kaleido's hotkeys, nor the switcher's keys, does anything while this is on: each key goes to the game as it is. The buttons, the tray menu and the overlay still work", Ctl::Toggle, 0),
             item("key.clip", "Save clip", "How much it saves is set on the Replay page. To change a hotkey, click it and press the new keys", Ctl::Key("Alt + C"), 0),
             item("key.record", "Start or stop recording", "", Ctl::Key("Alt + R"), 0),
             item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + T"), 0),

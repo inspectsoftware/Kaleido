@@ -675,7 +675,7 @@ impl State {
     /// as its text, and as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4", "key.snip", "key.ocr"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4", "key.snip", "key.ocr"].map(|key| (text(key), crate::hotkey::parse(&text(key)).filter(|_| self.get("keys.off") == 0))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -723,7 +723,7 @@ impl State {
     pub fn switch_keys(&self) -> Option<crate::hook::Keys> {
         let code = |key: &str| self.keys.get(key).and_then(|text| crate::hotkey::single(text));
         let (left, right) = (code("key.switch.left")?, code("key.switch.right")?);
-        (left != right).then_some(crate::hook::Keys { hold: self.get("switch.hold"), left, right })
+        (left != right && self.get("keys.off") == 0).then_some(crate::hook::Keys { hold: self.get("switch.hold"), left, right })
     }
 
     /// The same as the user reads them: the modifier, and the two keys.
@@ -1815,6 +1815,10 @@ mod tests {
         assert_eq!(loaded.settings().left_out, ["spotify"], "left out whatever the tracks");
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
         assert_eq!(loaded.hotkeys()[1].0, "Alt + R", "a hotkey that was not changed keeps its default");
+        loaded.set("keys.off", 1);
+        assert!(loaded.hotkeys().iter().all(|(_, key)| key.is_none()), "none is registered while they are turned off");
+        assert_eq!(loaded.switch_keys(), None);
+        loaded.set("keys.off", 0);
         // No stream key, no stream. With one: the service's own address (including Kick RTMPS), or the user's.
         assert_eq!(loaded.stream_to(), None);
         loaded.words.insert("stream.key", " live_123 ".into());

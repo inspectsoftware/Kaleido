@@ -339,6 +339,8 @@ and shares the main encoder when settings match.
       1-4 and 0 the output window's programs, 5-8 pictures; sounds Ctrl + Alt + 5-8.
       None uses Shift, which with Alt switches the keyboard language. A settings file
       with the old F-key defaults takes the new ones; keys the user set stay
+- [x] One switch on the Hotkeys page turns off every hotkey and the switcher's
+      keys, so each key reaches the game; the buttons, tray menu and overlay still work
 - [x] Screenshot current monitor
 - [x] Screenshot active window
 - [x] Screenshot selected region: one-off drag-to-snip region screenshot (`Alt + A`
