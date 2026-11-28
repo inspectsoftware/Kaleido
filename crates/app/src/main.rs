@@ -231,6 +231,8 @@ struct App {
     refresh: Option<std::sync::mpsc::Receiver<Refresh>>,
     occluded: bool,
     occluded_checked: f64,
+    refresh_hz: u32,
+    refresh_checked: f64,
     /// A part of a display being marked on the display itself, and for which mode
     /// (0 instant replay, 1 recording, 2 one-off region screenshot, 3 OCR text snip).
     marking: Option<(region::Marking, usize)>,
@@ -295,7 +297,7 @@ impl App {
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, marking: None, annotate_next_shot: false, player: None, quitting: false, hide: if hidden { 2 } else { 0 }, controls: Controls::default(), icon };
+        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, refresh_hz: 60, refresh_checked: -1.0, marking: None, annotate_next_shot: false, player: None, quitting: false, hide: if hidden { 2 } else { 0 }, controls: Controls::default(), icon };
         app.sync_api();
         app
     }
@@ -502,12 +504,15 @@ impl App {
         }
         let hidden = state.popped && win::own_window(TITLE).is_some_and(|window| win::window_at(window).is_none());
         let occluded = self.occluded || hidden;
+        if self.refresh_checked < 0.0 || state.t - self.refresh_checked > 1.0 {
+            self.refresh_checked = state.t;
+            self.refresh_hz = win::own_window(TITLE).and_then(win::refresh_rate).unwrap_or(60);
+        }
+        let preview_fps = if state.snap.fps == 0 { 30 } else { state.snap.fps }.clamp(1, self.refresh_hz).min(if focused { u32::MAX } else { 30 });
         if state.page.shows_picture() && !occluded {
-            let preview_fps = if focused { 30 } else { 10 };
             if let Some(preview) = self.engine.preview_at(preview_fps).filter(|p| p.serial != self.shown) {
                 self.shown = preview.serial;
                 let image = ColorImage::from_rgba_premultiplied([preview.width as usize, preview.height as usize], &preview.rgba);
-                state.preview_tint = Some(kit::average(&image));
                 update_texture(&mut state.preview, ui.ctx(), "preview", image);
             }
         }
@@ -936,7 +941,7 @@ impl App {
         let wait = if occluded {
             Duration::from_millis(500)
         } else if self.state.page.shows_picture() {
-            if focused { Duration::from_millis(33) } else { Duration::from_millis(100) }
+            Duration::from_secs_f64(1.0 / preview_fps as f64)
         } else if focused {
             Duration::from_millis(33)
         } else {
@@ -1222,7 +1227,6 @@ mod shots {
         state.active_profile = Some("Starfall".into());
         state.free = Some(212 << 30);
         state.load = (Some(7.0), Some(31.0));
-        state.preview_tint = Some(kit::average(&gradient()));
         made_up_studio(&mut state);
         state.words.insert("profiles.rules", "starfall=Starfall, cs2=Counter-Strike 2".into());
         state.set("app.startup", 1);
@@ -1560,7 +1564,7 @@ mod shots {
                     let n = pick[0];
                     let image = landscape(n, 640, 360);
                     let mut still = library::Still::asked(&s.items[n].path);
-                    (still.tint, still.read, still.words) = (Some(kit::average(&image)), true, words.map(str::to_owned));
+                    (still.read, still.words) = (true, words.map(str::to_owned));
                     still.picture = Some(ui.ctx().load_texture("still", image, TextureOptions::LINEAR));
                     s.still = Some(still);
                 }

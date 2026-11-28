@@ -808,9 +808,6 @@ pub(crate) fn program(ui: &Ui, area: Rect, s: &mut State, peek: bool) -> Rect {
     let peeked = peeking(s).filter(|_| peek && !marking).map(|(texture, _)| texture);
     let texture = peeked.or_else(|| s.preview.clone());
     let pic = picture_in(area, texture.as_ref());
-    if let Some(tint) = s.preview_tint.filter(|_| s.snap.problem.is_none() && texture.is_some()) {
-        kit::glow(&p, pic, tint);
-    }
     p.rect_filled(pic, kit::CORNER, kit::WELL);
     match (&s.snap.problem, &texture) {
         (Some(problem), _) => {

@@ -1248,11 +1248,11 @@ impl Pipeline {
         }
         self.show_stage(stage, shared);
         let watched = shared.preview_asked.lock().unwrap().elapsed() < Duration::from_millis(500);
-        let want_fps = shared.preview_fps.load(Relaxed).clamp(1, 30);
+        let want_fps = shared.preview_fps.load(Relaxed).clamp(1, self.fps.max(1));
+        if let Some((width, height, rgba)) = self.preview_reader.collect(&self.capture.context)? {
+            *shared.preview.lock().unwrap() = Some(Arc::new(Preview { serial: self.tick, width, height, rgba }));
+        }
         if watched && self.tick % (self.fps / want_fps).max(1) as u64 == 0 {
-            if let Some((width, height, rgba)) = self.preview_reader.collect(&self.capture.context)? {
-                *shared.preview.lock().unwrap() = Some(Arc::new(Preview { serial: self.tick, width, height, rgba }));
-            }
             self.to_preview.convert(&self.preview.1)?;
             self.preview_reader.request(&self.capture.context, &self.preview.0);
         }

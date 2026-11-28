@@ -8,7 +8,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{FILETIME, GlobalFree, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, SYSTEMTIME},
-        Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDIBits, GetMonitorInfoW, GetObjectW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow},
+        Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDIBits, GetMonitorInfoW, GetObjectW, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromWindow},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
@@ -150,6 +150,18 @@ fn work_area(display: HMONITOR) -> [i32; 4] {
 /// The work area of the display most of a window is on: left, top, right, bottom.
 pub fn display_of(window: HWND) -> [i32; 4] {
     work_area(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// How many times a second the display most of a window is on shows a new picture.
+pub fn refresh_rate(window: HWND) -> Option<u32> {
+    let mut info = MONITORINFOEXW { monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, ..Default::default() }, ..Default::default() };
+    let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+    unsafe {
+        let display = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(display, &mut info.monitorInfo).as_bool().then_some(())?;
+        EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool().then_some(())?;
+    }
+    (mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
 }
 
 /// A window's edges on the screen, shown or not: left, top, right, bottom.

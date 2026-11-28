@@ -23,14 +23,14 @@ fn codec() -> Codec {
 }
 
 /// Lets the engine run for `time` the way a window would: asking for the preview
-/// all along. Returns how many different pictures came.
+/// at every frame it captures, all along. Returns how many different pictures came.
 fn watch(engine: &Engine, time: Duration) -> usize {
     let (until, mut last, mut pictures) = (Instant::now() + time, 0, 0);
     while Instant::now() < until {
-        if let Some(preview) = engine.preview().filter(|p| p.serial != last) {
+        if let Some(preview) = engine.preview_at(u32::MAX).filter(|p| p.serial != last) {
             (last, pictures) = (preview.serial, pictures + 1);
         }
-        std::thread::sleep(Duration::from_millis(8));
+        std::thread::sleep(Duration::from_millis(1));
     }
     pictures
 }

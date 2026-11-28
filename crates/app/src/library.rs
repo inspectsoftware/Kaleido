@@ -219,7 +219,6 @@ pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
                 let Some(still) = s.still.as_mut().filter(|still| still.path == path) else { continue };
                 if let Some((width, height, rgba)) = picture {
                     let image = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
-                    still.tint = Some(average(&image));
                     still.picture = Some(ctx.load_texture("still", image, TextureOptions::LINEAR));
                 }
                 (still.words, still.read) = (words, true);
@@ -239,7 +238,6 @@ pub fn take(reader: &Reader, s: &mut State, ctx: &Context) {
 pub struct Still {
     pub path: PathBuf,
     pub picture: Option<TextureHandle>,
-    pub tint: Option<Color32>,
     pub words: Option<String>,
     /// The reader has answered.
     pub read: bool,
@@ -247,7 +245,7 @@ pub struct Still {
 
 impl Still {
     pub fn asked(path: &Path) -> Self {
-        Self { path: path.to_owned(), picture: None, tint: None, words: None, read: false }
+        Self { path: path.to_owned(), picture: None, words: None, read: false }
     }
 }
 
@@ -696,10 +694,6 @@ fn picture_view(ui: &Ui, view: Rect, s: &mut State, item: &Item) {
     let texture = trim.and_then(|trim| trim.frame.clone()).or_else(|| still.and_then(|still| still.picture.clone())).or_else(|| s.thumbnail(&item.path));
     let shape = texture.as_ref().map_or(vec2(16.0, 9.0), |texture| texture.size_vec2());
     let fit = Rect::from_center_size(view.center(), shape * (view.width() / shape.x).min(view.height() / shape.y));
-    let tint = s.still.as_ref().filter(|still| still.path == item.path).and_then(|still| still.tint);
-    if let Some(tint) = tint {
-        glow(p, fit, tint);
-    }
     match &texture {
         Some(texture) => drop(p.add(epaint::RectShape::filled(fit, kit::CORNER, Color32::WHITE).with_texture(texture.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))))),
         None => {

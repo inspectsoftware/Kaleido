@@ -737,9 +737,9 @@ impl Engine {
     }
 
     /// The newest preview picture, asking the engine for at most `max_fps`
-    /// preview frames per second (capped at 30).
+    /// preview frames per second, and never more than it captures.
     pub fn preview_at(&self, max_fps: u32) -> Option<Arc<Preview>> {
-        self.shared.preview_fps.store(max_fps.clamp(1, 30), std::sync::atomic::Ordering::Relaxed);
+        self.shared.preview_fps.store(max_fps.max(1), std::sync::atomic::Ordering::Relaxed);
         *self.shared.preview_asked.lock().unwrap() = Instant::now();
         self.shared.preview.lock().unwrap().clone()
     }

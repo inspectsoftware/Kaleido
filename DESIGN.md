@@ -289,7 +289,7 @@ mix `audio.system` and `rec.system` together, for the microphone `audio.mic` and
 alike, and shows muted only while it is off in all of them; for a program its gain at
 nothing); the Live page's grid sets each place apart. The note opens the
 tracks setting. In the centre: the scene's name and where the program is kept, the
-program with its glow, the dashed outlines of the scene's layers and of where alerts
+program, the dashed outlines of the scene's layers and of where alerts
 show (`alert.place`, `alert.size`), and quiet tags for recording, a replay peek (a
 click goes back to live), Windows hiding the screen, the shield, protected video,
 going live and the sources recorded beside it. Under it, the tools: what is captured
@@ -476,7 +476,7 @@ favourites and tags are lines in the settings file.
   length and format pickers, and the collections the tags make. At its foot the
   folder, how much of its drive the library takes, the room left, and Open folder.
   Kaleido saves no stream files of their own, so there is no Streams row.
-- In the middle, the picked file as large as fits with the glow of its own colours,
+- In the middle, the picked file as large as fits,
   its name, program, time and format over it. Under it the transport: for a video
   the white Play button, where it is, the scrub bar (the part to keep between two
   handles, the bookmarks as blue marks), Trim (a menu: the part as a copy, a GIF,
@@ -784,14 +784,14 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   button. Red is a recording or a stream in progress and what went wrong, nothing else.
   Four quiet kind colours, only as small dots: clip blue, recording green, screenshot
   yellow, stream pink (`kit::CLIP`, `REC`, `SHOT`, `STREAM`, `kit::kind_colour`).
-- **One glow.** Behind a preview, the soft light of the picture's own colours
-  (`kit::glow` with the picture's `kit::average`). No other glow, no glow for depth.
+- **No glow.** Nothing lights the canvas behind a preview or a picture; depth is
+  only the steps of grey and a menu's shadow.
 - **Flat fills, smooth edges.** Surfaces are flat rounded rects, which epaint smooths
   and snaps to pixels like the outline on them. Outlines are never thinner than one
   screen pixel (`kit::outline`).
 - **One corner, 8 points.** Trays, rows, chips, buttons (the white Save clip one too),
   keycaps, switches and their knobs, sliders and their handles, menus and tooltips
-  (egui's own radii too, `kit::install`), pictures and their glow, thumbnails, the
+  (egui's own radii too, `kit::install`), pictures, thumbnails, the
   popped controls, the overlay and the switcher all round their corners by
   `kit::CORNER`. A shape smaller than 16 points across rounds to a pill or a circle.
   Square stay what stands for the screen or a picture's pixels: the window itself,

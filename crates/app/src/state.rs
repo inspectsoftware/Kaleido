@@ -302,8 +302,6 @@ pub struct State {
     pub popped_size: Option<[f32; 2]>,
     /// What the output window was last told to show, by the switcher, a hotkey or the overlay.
     pub on_show: Option<String>,
-    /// The average colour of the preview, for the glow behind it.
-    pub preview_tint: Option<eframe::egui::Color32>,
     /// How busy the processor and the graphics card are, in percent.
     pub load: (Option<f32>, Option<f32>),
     /// The step of the microphone's chain whose controls Studio shows; `None` shows the EQ's.
@@ -416,7 +414,6 @@ impl State {
             popped_at: None,
             popped_size: None,
             on_show: None,
-            preview_tint: None,
             load: (None, None),
             open: None,
             rec_target: None,

@@ -702,24 +702,6 @@ pub fn link(ui: &Ui, right: Pos2, salt: impl Salt, label: &str) -> Response {
     resp
 }
 
-/// The soft light of a picture's own colours round it, drawn before the picture
-/// at `r`: the one glow the look allows. `tint` is the picture's `average`.
-pub fn glow(p: &Painter, r: Rect, tint: Color32) {
-    let [red, green, blue, _] = tint.to_array().map(f32::from);
-    let grey = (red + green + blue) / 3.0;
-    let lift = |c: f32| ((grey + (c - grey) * 1.9) * 1.35).clamp(0.0, 255.0) as u8;
-    let color = Color32::from_rgb(lift(red), lift(green), lift(blue)).gamma_multiply(0.45);
-    let spread = (r.width() * 0.04).min(255.0) as u8;
-    p.add(epaint::Shadow { offset: [0, 0], blur: 72, spread, color }.as_shape(r, CORNER));
-}
-
-/// A picture's average colour, from every few pixels of it.
-pub fn average(image: &ColorImage) -> Color32 {
-    let (sum, n) = image.pixels.iter().step_by(97).fold(([0u32; 3], 0u32), |([r, g, b], n), c| ([r + c.r() as u32, g + c.g() as u32, b + c.b() as u32], n + 1));
-    let n = n.max(1);
-    Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8)
-}
-
 /// The colour of the dot that marks a kind of file.
 pub fn kind_colour(kind: crate::state::FileKind) -> Color32 {
     match kind {
