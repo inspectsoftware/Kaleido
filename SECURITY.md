@@ -24,9 +24,11 @@ updater.
   pressed on the PC. The hook only looks for the switcher's keys; anything that would let it leak
   or record other keys is a vulnerability.
 - **Files it reads.** Settings, alert pictures and sounds, and media imported into the
-  library and Suite are parsed by Kaleido or by Windows' decoders on its behalf.
+  library are parsed by Kaleido or by Windows' decoders on its behalf.
 - **Capture exclusion.** Kaleido's own mark, overlay and switcher are kept out of
   capture. A way round that matters.
-- **Stream keys.** Streaming is hidden in the app for now. Its settings keep a stream
-  key as plain text in `%APPDATA%\Kaleido\settings.txt`, and the connection is RTMP
-  without encryption.
+- **Stream keys and local API.** Stream keys, extra multistream destinations, and optional local automation API tokens
+  are stored in `%APPDATA%\Kaleido\settings.txt` (excluded from exported profiles).
+  `rtmps://` streams (YouTube, Kick, custom) use Windows Schannel TLS with system root
+  certificate validation; `rtmp://` and unencrypted `srt://` streams are not TLS-encrypted. The optional WebSocket/HTTP control
+  API binds strictly to `127.0.0.1` (loopback only) and supports an optional bearer/query token.

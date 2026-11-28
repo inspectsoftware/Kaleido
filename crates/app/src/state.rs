@@ -1,6 +1,6 @@
 //! What the window shows and what the user has set: plain data. The window draws
 //! it and queues `Action`s; `main` carries those out on the engine.
-use crate::{settings, suite_state::SuiteState, updater::{UpdateInfo, UpdateState}, win};
+use crate::{settings, updater::{UpdateInfo, UpdateState}, win};
 use eframe::egui::TextureHandle;
 use kaleido_engine::{AppTrack, Codec, Info, MICROPHONE, Quality, SYSTEM, Settings, Snapshot, Source, StreamTo, Target, Voice};
 use std::{
@@ -9,14 +9,71 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+/// The pages of the main window, in the order the top of the window lists them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Page {
+    Home,
+    Studio,
+    Live,
+    Library,
+    Settings,
+}
+
+impl Page {
+    pub const ALL: [Page; 5] = [Page::Home, Page::Studio, Page::Live, Page::Library, Page::Settings];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Page::Home => "Home",
+            Page::Studio => "Studio",
+            Page::Live => "Live",
+            Page::Library => "Library",
+            Page::Settings => "Settings",
+        }
+    }
+
+    /// A view as the overlay and the tray menu ask for it (`Shared::show_view` - 1).
+    pub fn of_view(view: usize) -> Page {
+        match view {
+            1 => Page::Library,
+            2 => Page::Settings,
+            _ => Page::Studio,
+        }
+    }
+
+    /// The page draws the live preview, so it is worth taking.
+    pub fn shows_picture(self) -> bool {
+        matches!(self, Page::Studio | Page::Live)
+    }
+}
+
 /// Something the user asked for that needs more than a change of settings.
 pub enum Action {
     Record,
     /// Hold the recording, or go on with it.
     Pause,
     Clip,
+    /// Peek a decoded frame `back` seconds ago inside the live instant-replay buffer.
+    PreviewReplay(Duration),
     /// Of the whole display, or of just the window in front.
     Screenshot { window: bool },
+    /// Drag a one-off rectangle on screen to save a region screenshot.
+    SnipRegion,
+    /// Drag a rectangle over text on screen to copy it to the clipboard via Windows OCR.
+    OcrRegion,
+    /// Open a saved screenshot in the quick annotation editor.
+    Annotate(PathBuf),
+    /// Save an annotated screenshot copy beside `source`.
+    SaveAnnotated { source: PathBuf, width: u32, height: u32, rgba: Vec<u8> },
+    /// Copy an annotated screenshot directly to the clipboard.
+    CopyAnnotated { width: u32, height: u32, rgba: Vec<u8> },
+    /// Copy file(s) or a single screenshot image to the Windows clipboard.
+    CopyClipboard(Vec<PathBuf>),
+    /// In-app media player controls for the Library / Trim view.
+    PlayToggle,
+    PlaySeek(Duration),
+    PlayTrack(usize),
+    PlayMute,
     PickFolder,
     /// Pick the picture or the sound for an alert, by its setting's key.
     PickFile(&'static str, settings::Media),
@@ -34,31 +91,31 @@ pub enum Action {
     DeleteMany(Vec<PathBuf>),
     CopyOut(Vec<PathBuf>),
     /// Mark this moment in the recording and in instant replay.
-    #[allow(dead_code)]
     Bookmark,
-    /// Go live, or end the stream. Nothing asks for it while the Stream page is hidden.
-    #[allow(dead_code)]
+    /// Open the overlay, or put it away.
+    Overlay,
+    /// Open the switcher, to choose what the output window shows Discord.
+    ChooseShown,
+    /// Export a file's bookmarks as a CMX 3600 `.edl` file beside it.
+    ExportEdl(PathBuf, f32, Vec<f32>),
+    /// Go live, or end the stream.
     Stream,
     /// Mark a part of this display on the display itself, for a mode: 0 instant replay, 1 recording.
     MarkPart(usize, usize),
     /// Work for the thread that reads saved files.
     Ask(Ask),
-    /// Add a Library or local file to Suite's Media bin (without leaving the current tab).
-    AddToSuite(PathBuf),
-    /// Open Windows file dialog to import videos/photos into Suite.
-    ImportSuiteMedia,
-    /// Open Windows folder dialog to pick the Suite export folder.
-    PickExportFolder,
-    /// Start or cancel background Suite timeline export.
-    StartSuiteExport,
-    CancelSuiteExport,
-    /// Export the current Suite preview frame as PNG.
-    SuiteExportFrame,
-    /// Start/stop WASAPI audio playback for Suite preview.
-    SuitePlayAudio,
-    SuiteStopAudio,
+    /// Save, load or delete a named capture/encoding profile.
+    SaveProfile(String),
+    LoadProfile(String),
+    DeleteProfile(String),
     /// Download and install a newer Kaleido release, then restart cleanly.
     InstallUpdate(UpdateInfo),
+    /// Look for a newer Kaleido now, and say what was found.
+    CheckUpdate,
+    /// Switch active multi-layer scene with GPU transition.
+    SwitchScene(usize),
+    /// Pick an image file to append as a layer to scene `usize`.
+    PickLayerImage(usize),
 }
 
 /// What the thread that reads saved files can be asked.
@@ -68,12 +125,22 @@ pub enum Ask {
     Thumbnail(PathBuf),
     /// The picture a video shows at a moment, for the trim view.
     Frame(PathBuf, Duration),
-    /// Save the part of a video between two moments as a new file beside it.
-    Trim(PathBuf, Duration, Duration),
+    /// Fast low-res scrub preview frame while hovering a video card in the library.
+    HoverFrame(PathBuf, Duration),
+    /// Save the part of a video between two moments as a new file beside it, preserving bookmarks.
+    Trim(PathBuf, Duration, Duration, Vec<Duration>),
     /// Read a video through, to see that it is whole.
     Verify(PathBuf),
     /// Save the part of a video between two moments as a GIF beside it.
     Gif(PathBuf, Duration, Duration),
+    /// Save the part of a video between two moments as an AV1 WebM beside it.
+    Webm(PathBuf, Duration, Duration),
+    /// Re-encode the part of a video to fit under a Discord target size in bytes.
+    Shrink(PathBuf, Duration, Duration, u64),
+    /// Extract text from a saved screenshot via Windows OCR and copy it to the clipboard.
+    Ocr(PathBuf),
+    /// A large picture of the file for the library's view and, for a screenshot, the words in it.
+    Still(PathBuf),
     /// The trim view has closed: let go of its file.
     Close,
 }
@@ -122,6 +189,11 @@ pub struct Trim {
     pub marks: Vec<f32>,
     /// The copy is being written.
     pub saving: bool,
+    /// In-app playback state (synced from `MediaPlayer`).
+    pub playing: bool,
+    pub track: usize,
+    pub track_names: Vec<String>,
+    pub muted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -218,22 +290,49 @@ pub struct State {
     /// first, as `switcher::pair_text` writes them.
     pub pairs: Vec<String>,
     pub tab: usize,
-    /// What the main window shows: 0 the wall of tiles, 1 the library, 2 every setting.
-    pub side: usize,
-    /// The tile of the wall that is open in place to its full options.
-    pub open: Option<crate::wall::T>,
-    /// The mode the wall shows: 0 instant replay, 1 recording, 2 the output for Discord.
-    pub mode: usize,
+    /// The page the main window shows.
+    pub page: Page,
+    /// The control bar is popped out of the main window into a small window of its own.
+    pub popped: bool,
+    /// That window stays on top of other windows, a game's included.
+    pub pinned: bool,
+    /// Where that window's top left corner was last, in screen pixels.
+    pub popped_at: Option<[i32; 2]>,
+    /// That window's size, in points, once it is resized.
+    pub popped_size: Option<[f32; 2]>,
+    /// What the output window was last told to show, by the switcher, a hotkey or the overlay.
+    pub on_show: Option<String>,
+    /// How busy the processor and the graphics card are, in percent.
+    pub load: (Option<f32>, Option<f32>),
+    /// The step of the microphone's chain whose controls Studio shows; `None` shows the EQ's.
+    pub open: Option<crate::wall::Step>,
     /// What recording captures, when it is not what instant replay captures.
     pub rec_target: Option<Target>,
     /// Where the sound for Discord is played, by the output's id; `None` picks a quiet one.
     pub stage_output: Option<String>,
     /// The sound outputs there are, looked at now and then.
     pub outputs: Vec<kaleido_engine::SoundOutput>,
-    /// A still of it, when it is another source than instant replay's: the preview is instant replay's.
-    pub rec_still: Option<eframe::egui::TextureHandle>,
+    /// The sound inputs (microphones, line-in) there are, looked at now and then.
+    pub inputs: Vec<kaleido_engine::SoundOutput>,
+    /// Connected cameras and UVC capture cards, refreshed in the background.
+    pub cameras: Vec<kaleido_engine::CameraInfo>,
+    /// Installed 64-bit VST3 audio plugins discovered on this PC.
+    pub vst3_plugins: Vec<kaleido_engine::Vst3Plugin>,
+    /// Chosen system output, microphone and optional second audio input device ids.
+    pub system_device: Option<String>,
+    pub mic_device: Option<String>,
+    pub extra_input: Option<String>,
+    /// Selected VST3 plugin binary path for the microphone chain, `None` for off.
+    pub vst3_plugin: Option<PathBuf>,
+    /// Selected webcam overlay camera (symbolic link or name), `None` for off.
+    pub pip_camera: Option<String>,
+    /// Per-application volume multipliers (lowercase program name -> gain 0.0..=2.0).
+    pub app_gains: HashMap<String, f32>,
     /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
     pub scrub: f32,
+    /// Decoded live replay-buffer preview frame `(texture, seconds_back, received_at)` and last request time.
+    pub replay_preview: Option<(TextureHandle, Duration, f64)>,
+    pub replay_preview_asked: f64,
     /// When the countdown ends and the recording starts, if one is running.
     pub countdown: Option<f64>,
     /// The newest message, when it appeared, and whether it is bad news.
@@ -241,11 +340,17 @@ pub struct State {
     /// Seconds since the window opened.
     pub t: f64,
     pub items: Vec<Item>,
-    /// What the library's search box holds, and its two filters: the kind of
-    /// file (all, clips, recordings, screenshots, favorites) and the length.
+    /// What the library's search box holds, and its filters: the kind of file
+    /// (all, clips, recordings, screenshots, favorites, with bookmarks), length, format/resolution/codec,
+    /// active collection tag, and duplicate-file mode.
     pub search: String,
     pub filter: usize,
     pub length: usize,
+    pub format_filter: usize,
+    pub collection: Option<String>,
+    pub duplicates_only: bool,
+    /// Cached duplicate groups `(file_paths)` updated whenever the library rescans.
+    pub duplicate_groups: Vec<Vec<PathBuf>>,
     /// The file whose details the library shows.
     pub selected: Option<PathBuf>,
     /// More files picked with it (Ctrl and a click), to act on together.
@@ -255,16 +360,25 @@ pub struct State {
     /// shared by several files is a collection.
     pub tags: HashMap<PathBuf, String>,
     pub details: HashMap<PathBuf, Detail>,
+    /// Active hover-scrub preview on a library video card: `(path, last_asked_t, frac, texture)`.
+    pub hover_scrub: Option<(PathBuf, f64, f32, Option<TextureHandle>)>,
     pub trim: Option<Trim>,
+    /// The large picture of the file the library shows, once read.
+    pub still: Option<crate::library::Still>,
+    /// Quick screenshot annotation modal when open.
+    pub annotate: Option<crate::annotate::Editor>,
     /// Where the engine keeps each file's thumbnail and bookmarks. `None`, as in tests: it keeps none.
     pub thumbs: Option<PathBuf>,
     /// Bytes free on the drive the output folder is on.
     pub free: Option<u64>,
     pub preview: Option<eframe::egui::TextureHandle>,
-    /// What the output window for Discord shows now, taken from it twice a
-    /// second: the window itself is out of sight, so this is where it is seen.
-    pub on_air: Option<eframe::egui::TextureHandle>,
-    pub suite: SuiteState,
+    pub active_profile: Option<String>,
+    pub profiles: Vec<String>,
+    pub profile_draft: String,
+    pub scenes: Vec<kaleido_engine::Scene>,
+    pub active_scene: usize,
+    pub scene_draft: String,
+    pub layer_draft: String,
     pub update: UpdateState,
     pub actions: Vec<Action>,
     /// A setting changed this frame: tell the engine and save.
@@ -294,14 +408,29 @@ impl State {
             pairs: Vec::new(),
             binding: None,
             tab: 0,
-            side: 0,
+            page: Page::Home,
+            popped: false,
+            pinned: true,
+            popped_at: None,
+            popped_size: None,
+            on_show: None,
+            load: (None, None),
             open: None,
-            mode: 0,
             rec_target: None,
-            rec_still: None,
             stage_output: None,
             outputs: Vec::new(),
+            inputs: Vec::new(),
+            cameras: Vec::new(),
+            vst3_plugins: Vec::new(),
+            system_device: None,
+            mic_device: None,
+            extra_input: None,
+            vst3_plugin: None,
+            pip_camera: None,
+            app_gains: HashMap::new(),
             scrub: 0.0,
+            replay_preview: None,
+            replay_preview_asked: -10.0,
             countdown: None,
             toast: None,
             t: 0.0,
@@ -309,17 +438,29 @@ impl State {
             search: String::new(),
             filter: 0,
             length: 0,
+            format_filter: 0,
+            collection: None,
+            duplicates_only: false,
+            duplicate_groups: Vec::new(),
             selected: None,
             also: BTreeSet::new(),
             favorites: BTreeSet::new(),
             tags: HashMap::new(),
             details: HashMap::new(),
+            hover_scrub: None,
             trim: None,
+            still: None,
+            annotate: None,
             thumbs: None,
             free: None,
             preview: None,
-            on_air: None,
-            suite: SuiteState::new(win::downloads()),
+            active_profile: None,
+            profiles: Vec::new(),
+            profile_draft: String::new(),
+            scenes: vec![kaleido_engine::Scene::default_main()],
+            active_scene: 0,
+            scene_draft: String::new(),
+            layer_draft: String::new(),
             update: UpdateState::default(),
             actions: Vec::new(),
             changed: false,
@@ -382,9 +523,9 @@ impl State {
             self.target = Target::Display(0);
             self.changed = true;
         }
-        // An extra display that has been unplugged is dropped; a window stays, as above.
+        // An extra display or camera that has been unplugged is dropped; a window stays, as above.
         for slot in &mut self.extras {
-            if slot.is_some_and(|also| matches!(also.target, Target::Display(_)) && !self.sources.iter().any(|source| source.target == also.target)) && !self.sources.is_empty() {
+            if slot.is_some_and(|also| matches!(also.target, Target::Display(_) | Target::Camera(_)) && !self.sources.iter().any(|source| source.target == also.target)) && !self.sources.is_empty() {
                 *slot = None;
                 self.changed = true;
             }
@@ -502,16 +643,30 @@ impl State {
         programs(self.words.get(list).map_or("", String::as_str))
     }
 
-    /// Where a live stream would go: the service's own address, or the user's
-    /// for a custom one, and the stream key. `None` while there is no key.
+    /// Where and how a live stream goes out: service address (or custom RTMP/RTMPS/SRT URL),
+    /// extra multistream destinations, adaptive bitrate, independent resolution/fps/CBR bitrate,
+    /// broadcast delay and VOD-safe muted apps. `None` while there is no stream key (except SRT).
     pub fn stream_to(&self) -> Option<StreamTo> {
         let typed = |key: &str| self.words.get(key).map_or("", |text| text.trim()).to_owned();
         let url = match self.get("stream.to") {
             0 => "rtmp://live.twitch.tv/app".to_owned(),
-            1 => "rtmp://a.rtmp.youtube.com/live2".to_owned(),
+            1 => "rtmps://a.rtmps.youtube.com/live2".to_owned(),
+            2 => "rtmps://fa723fc1b171.global-contribute.live-video.net/app".to_owned(),
             _ => typed("stream.url"),
         };
-        Some(StreamTo { url, key: typed("stream.key") }).filter(|to| !to.key.is_empty())
+        let key = typed("stream.key");
+        let is_srt = url.starts_with("srt://");
+        if url.is_empty() || (!is_srt && key.is_empty()) {
+            return None;
+        }
+        let extra_destinations = parse_extra_destinations(&typed("stream.extra"));
+        let adaptive_bitrate = self.get("stream.adapt") == 1;
+        let height = [None, Some(1080), Some(720)][self.get("stream.size")];
+        let fps = [30, 60][self.get("stream.rate")];
+        let bitrate = [4, 6, 8, 12, 20][self.get("stream.bitrate")] * 1_000_000;
+        let delay = Duration::from_secs([0, 5, 15, 30, 60][self.get("stream.delay")]);
+        let mute_apps = self.programs("apps.stream.mute");
+        Some(StreamTo { url, key, extra_destinations, adaptive_bitrate, height, fps, bitrate, delay, mute_apps })
     }
 
     /// The hotkeys in the order of what they set off (clip, record, screenshot,
@@ -520,7 +675,7 @@ impl State {
     /// as its text, and as Windows needs it.
     pub fn hotkeys(&self) -> Vec<(String, Option<(u32, u32)>)> {
         let text = |key: &str| self.keys.get(key).cloned().unwrap_or_default();
-        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4"].map(|key| (text(key), crate::hotkey::parse(&text(key)))).to_vec()
+        ["key.clip", "key.record", "key.shot", "key.pause", "key.window", "key.mark", "key.stage1", "key.stage2", "key.stage3", "key.stage4", "key.stage0", "key.overlay", "key.alert1", "key.alert2", "key.alert3", "key.alert4", "key.sound1", "key.sound2", "key.sound3", "key.sound4", "key.snip", "key.ocr"].map(|key| (text(key), crate::hotkey::parse(&text(key)).filter(|_| self.get("keys.off") == 0))).to_vec()
     }
 
     /// The length the replay buffer is set to.
@@ -541,13 +696,14 @@ impl State {
         Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
     }
 
-    /// The four alert pictures, as the engine takes them; `None` where no file is picked.
+    /// The four alert pictures/videos, as the engine takes them; `None` where no file is picked.
     pub fn alerts(&self) -> Vec<Option<kaleido_engine::Alert>> {
         use kaleido_engine::{Alert, Place};
         let seconds = [3.0, 5.0, 10.0][self.get("alert.time")];
         let place = [Place::Middle, Place::TopLeft, Place::TopRight, Place::BottomLeft, Place::BottomRight][self.get("alert.place")];
         let size = [0.2, 0.34, 0.6][self.get("alert.size")];
-        ALERTS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| Alert { file: PathBuf::from(file), seconds, place, size })).to_vec()
+        let chroma_key = self.get("alert.chroma") == 1;
+        ALERTS.map(|key| self.words.get(key).map(|file| file.trim()).filter(|file| !file.is_empty()).map(|file| Alert { file: PathBuf::from(file), seconds, place, size, chroma_key })).to_vec()
     }
 
     /// The four alert sounds, as the engine takes them; `None` where no file is picked.
@@ -567,7 +723,7 @@ impl State {
     pub fn switch_keys(&self) -> Option<crate::hook::Keys> {
         let code = |key: &str| self.keys.get(key).and_then(|text| crate::hotkey::single(text));
         let (left, right) = (code("key.switch.left")?, code("key.switch.right")?);
-        (left != right).then_some(crate::hook::Keys { hold: self.get("switch.hold"), left, right })
+        (left != right && self.get("keys.off") == 0).then_some(crate::hook::Keys { hold: self.get("switch.hold"), left, right })
     }
 
     /// The same as the user reads them: the modifier, and the two keys.
@@ -586,6 +742,31 @@ impl State {
         }
     }
 
+    /// Resolved GPU webcam picture-in-picture overlay config, if enabled and connected.
+    pub fn webcam_pip(&self) -> Option<kaleido_engine::WebcamPip> {
+        let wanted = self.pip_camera.as_deref().filter(|s| !s.is_empty())?;
+        let cam = self.cameras.iter().find(|c| c.link == wanted || c.name == wanted)?;
+        let place = [kaleido_engine::Place::TopLeft, kaleido_engine::Place::TopRight, kaleido_engine::Place::BottomLeft, kaleido_engine::Place::BottomRight][self.get("pip.place")];
+        let size = [0.16, 0.22, 0.30][self.get("pip.size")];
+        let shape = [kaleido_engine::PipShape::Rounded, kaleido_engine::PipShape::Rect, kaleido_engine::PipShape::Circle][self.get("pip.shape")];
+        Some(kaleido_engine::WebcamPip {
+            camera: cam.index,
+            place,
+            size,
+            shape,
+            mirror: self.get("pip.mirror") == 1,
+            chroma_key: self.get("pip.chroma") == 1,
+        })
+    }
+
+    /// Configured GPU scene transition effect and duration.
+    pub fn transition(&self) -> kaleido_engine::Transition {
+        use kaleido_engine::{Transition, TransitionKind};
+        let kind = [TransitionKind::Cut, TransitionKind::Fade, TransitionKind::SlideLeft, TransitionKind::Wipe][self.get("scene.transition")];
+        let duration = Duration::from_millis([150, 350, 600, 1000][self.get("scene.duration")]);
+        Transition { kind, duration }
+    }
+
     /// What the engine should be doing, from what the user has set.
     pub fn settings(&self) -> Settings {
         Settings {
@@ -593,13 +774,15 @@ impl State {
             height: SIZES[self.chosen("video.size")],
             fps: RATES[self.chosen("video.rate")],
             codec: CODECS[self.chosen("video.codec")],
-            quality: [Quality::Low, Quality::Medium, Quality::High][self.get("video.quality")],
+            quality: [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("video.quality")],
             cursor: self.get("video.cursor") == 1,
             clicks: self.get("video.clicks") == 1,
             replay: (self.get("replay.on") == 1).then(|| self.replay_length()),
             folder: self.folder.clone(),
             per_app_folders: self.get("out.games") == 1,
             jpeg_screenshots: self.get("shot.format") == 1,
+            hdr_screenshots: self.get("shot.hdr") == 1,
+            window_backdrop: [kaleido_engine::WindowBackdrop::Preserve, kaleido_engine::WindowBackdrop::Black, kaleido_engine::WindowBackdrop::ChromaGreen][self.get("video.backdrop")],
             library_data: self.thumbs.clone(),
             system_audio: self.get("audio.system") == 1,
             microphone: self.get("audio.mic") == 1,
@@ -608,10 +791,12 @@ impl State {
             program_tracks: if self.get("audio.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
             left_out: self.programs("apps.leave"),
             gain: [gain(self.knob[SYSTEM]), gain(self.knob[MICROPHONE])],
-            audio_kilobits: [128, 160, 192][self.get("audio.rate")],
+            audio_kilobits: [128, 160, 192, 192][self.get("audio.rate")],
+            pcm_audio: self.get("audio.rate") == 3,
             voice: Voice {
                 gate: [None, Some(-50.0), Some(-40.0), Some(-30.0)][self.get("mic.gate")],
-                suppress: [None, Some(9.0), Some(18.0)][self.get("mic.clean")],
+                suppress: [None, Some(9.0), Some(18.0), None][self.get("mic.clean")],
+                neural_suppress: self.get("mic.clean") == 3,
                 tone: ["mic.bass", "mic.mid", "mic.treble"].map(|band| [-6.0, -3.0, 0.0, 3.0, 6.0][self.get(band)]),
                 compressor: self.get("mic.even") == 1,
                 limiter: self.get("mic.limit") == 1,
@@ -621,12 +806,43 @@ impl State {
                     mode => Some((TALK_KEYS[self.get("mic.key")], mode == 2)),
                 },
             },
+            ducking_db: [None, Some(-6.0), Some(-12.0)][self.get("mic.duck")],
+            vst3_plugin: self.vst3_plugin.clone(),
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("video.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            rate_control: rate_control(self.get("video.rc"), [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("video.quality")]),
+            cfr: self.get("video.cfr") == 0,
+            hdr: self.get("video.hdr") == 1,
+            container: [kaleido_engine::Container::Mp4, kaleido_engine::Container::Mkv, kaleido_engine::Container::Mov][self.get("video.container")],
+            scale_filter: [kaleido_engine::ScaleFilter::Bilinear, kaleido_engine::ScaleFilter::Bicubic, kaleido_engine::ScaleFilter::Lanczos][self.get("video.scale")],
+            segment_duration: [None, Some(300), Some(900), Some(1800), Some(3600)][self.get("rec.split")].map(Duration::from_secs),
             resize: [kaleido_engine::Resize::Fit, kaleido_engine::Resize::Stretch, kaleido_engine::Resize::NewFile][self.get("video.resize")],
             extra_sources: self.engine_extras(),
             main_roles: kaleido_engine::Roles { replay: true, record: self.records_main() },
             record: self.record_profile(),
             stage_sound: (self.get("stage.sound") == 1).then(|| kaleido_engine::StageSound { shown: self.get("stage.sound.shown") == 1, always: self.programs("apps.stage.sound"), never: self.programs("apps.stage.mute"), output: self.stage_output.clone() }),
+            system_device: self.system_device.clone(),
+            mic_device: self.mic_device.clone(),
+            extra_input: self.extra_input.clone(),
+            mic_monitor: self.get("mic.monitor") == 1,
+            app_gains: {
+                let mut gains: Vec<(String, f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).map(|(k, v)| (k.clone(), *v)).collect();
+                gains.sort_by(|a, b| a.0.cmp(&b.0));
+                gains
+            },
+            webcam_pip: self.webcam_pip(),
+            auto_bookmark_db: [None, Some(-18.0), Some(-12.0), Some(-6.0)][self.get("mic.automark")],
+            filename_template: self.words.get("out.template").cloned().unwrap_or_default(),
+            privacy_apps: if self.get("privacy.on") == 1 { self.programs("privacy.apps") } else { Vec::new() },
+            keystroke_overlay: self.get("video.keys") == 1,
+            text_overlay: self.words.get("overlay.text").map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).map(|t| {
+                let place = [kaleido_engine::Place::TopLeft, kaleido_engine::Place::TopRight, kaleido_engine::Place::BottomLeft, kaleido_engine::Place::BottomRight][self.get("overlay.text.place")];
+                (t, place)
+            }),
+            virtual_camera: self.get("video.vcam") == 1,
+            cursor_telemetry: self.get("video.telemetry") == 1,
+            scenes: self.scenes.clone(),
+            active_scene: self.active_scene.min(self.scenes.len().saturating_sub(1)),
+            transition: self.transition(),
         }
     }
 
@@ -634,7 +850,7 @@ impl State {
     fn display_of(target: Target) -> Option<usize> {
         match target {
             Target::Display(display) | Target::Region(display, _) => Some(display),
-            Target::Window(_) => None,
+            Target::Window(_) | Target::Camera(_) => None,
         }
     }
 
@@ -672,16 +888,21 @@ impl State {
             height: SIZES[self.chosen("rec.size")],
             fps: RATES[self.chosen("rec.rate")],
             codec: CODECS[self.chosen("rec.codec")],
-            quality: [Quality::Low, Quality::Medium, Quality::High][self.get("rec.quality")],
+            quality: [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("rec.quality")],
             bitrate: [None, Some(6), Some(10), Some(16), Some(25), Some(40), Some(60), Some(100)][self.get("rec.bitrate")].map(|megabits: u32| megabits * 1_000_000),
+            rate_control: rate_control(self.get("rec.rc"), [Quality::Low, Quality::Medium, Quality::High, Quality::Lossless][self.get("rec.quality")]),
+            cfr: self.get("rec.cfr") == 0,
+            hdr: self.get("rec.hdr") == 1,
+            container: [kaleido_engine::Container::Mp4, kaleido_engine::Container::Mkv, kaleido_engine::Container::Mov][self.get("rec.container")],
             system_audio: self.get("rec.system") == 1,
             microphone: self.get("rec.mic") == 1,
             separate_audio: self.get("rec.tracks") != 0,
             program_tracks: if self.get("rec.tracks") == 2 { PROGRAM_TRACKS } else { 0 },
-            audio_kilobits: [128, 160, 192][self.get("rec.arate")],
+            audio_kilobits: [128, 160, 192, 192][self.get("rec.arate")],
+            pcm_audio: self.get("rec.arate") == 3,
         };
         // The same as instant replay's: one encoder serves both, and the card keeps one free.
-        let same = ["size", "rate", "codec", "quality", "bitrate"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
+        let same = ["size", "rate", "codec", "container", "quality", "rc", "bitrate", "cfr", "hdr"].iter().all(|k| self.get(&format!("rec.{k}")) == self.get(&format!("video.{k}")))
             && [("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")].iter().all(|(a, b)| self.get(a) == self.get(b));
         (!same || own_part).then_some(profile)
     }
@@ -708,6 +929,10 @@ impl State {
         let now = self.t;
         self.details.values_mut().filter(|detail| now - detail.seen > 10.0).for_each(|detail| (detail.thumb, detail.thumb_asked) = (None, false));
         self.items = items;
+        self.duplicate_groups = crate::library::find_duplicates(&self.items);
+        if self.duplicate_groups.is_empty() {
+            self.duplicates_only = false;
+        }
     }
 
     /// Asks for what each file holds, once per file. One still being written is
@@ -746,8 +971,13 @@ impl State {
     /// must be known, and worth cutting.
     pub fn start_trim(&mut self, path: &Path) {
         let Some(detail) = self.details.get(path) else { return };
-        let Some(length) = detail.info.as_ref().map(|info| info.length.as_secs_f32()).filter(|&length| length >= 1.0) else { return };
-        self.trim = Some(Trim { path: path.to_owned(), length, from: 0.0, to: length, at: 0.0, asked: -1.0, frame: None, viewable: true, marks: detail.marks.clone(), saving: false });
+        let Some(info) = detail.info.as_ref().filter(|info| info.length.as_secs_f32() >= 1.0) else { return };
+        let length = info.length.as_secs_f32();
+        let mut track_names = info.audio_track_names.clone();
+        while track_names.len() < info.audio_tracks as usize {
+            track_names.push(format!("Track {}", track_names.len() + 1));
+        }
+        self.trim = Some(Trim { path: path.to_owned(), length, from: 0.0, to: length, at: 0.0, asked: -1.0, frame: None, viewable: true, marks: detail.marks.clone(), saving: false, playing: false, track: 0, track_names, muted: false });
     }
 
     pub fn end_trim(&mut self) {
@@ -800,9 +1030,33 @@ impl State {
         self.changed = true;
     }
 
-    /// The files that pass the search box and the two filters, as places in `items`.
+    /// Distinct collection tags across library files, sorted by count descending then name.
+    pub fn collections(&self) -> Vec<(String, usize)> {
+        let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+        for item in &self.items {
+            let Some(raw) = self.tags.get(&item.path) else { continue };
+            let mut seen_in_item = std::collections::HashSet::new();
+            for token in raw.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()) {
+                let low = token.to_lowercase();
+                if seen_in_item.insert(low.clone()) {
+                    counts.entry(low).and_modify(|(_, c)| *c += 1).or_insert((token.to_owned(), 1));
+                }
+            }
+        }
+        let mut out: Vec<(String, usize)> = counts.into_values().collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        out
+    }
+
+    /// The files that pass the search box, kind, length, format, collection and duplicate filters.
     pub fn shown(&self) -> Vec<usize> {
         let words: Vec<String> = self.search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        let dup_paths: std::collections::HashSet<&Path> = if self.duplicates_only {
+            self.duplicate_groups.iter().flat_map(|g| g.iter().map(PathBuf::as_path)).collect()
+        } else {
+            Default::default()
+        };
+        let col_low = self.collection.as_ref().map(|c| c.to_lowercase());
         let passes = |item: &Item| {
             let info = self.details.get(&item.path).and_then(|detail| detail.info.as_ref());
             let kind = match self.filter {
@@ -810,7 +1064,8 @@ impl State {
                 1 => item.kind == FileKind::Clip,
                 2 => item.kind == FileKind::Recording,
                 3 => item.kind == FileKind::Screenshot,
-                _ => self.favorites.contains(&item.path),
+                4 => self.favorites.contains(&item.path),
+                _ => self.details.get(&item.path).is_some_and(|detail| !detail.marks.is_empty()),
             };
             // A length filter leaves out pictures, and videos not read yet.
             let seconds = info.map(|info| info.length.as_secs_f32()).filter(|&seconds| seconds > 0.0);
@@ -820,7 +1075,23 @@ impl State {
                 2 => seconds.is_some_and(|s| (30.0..300.0).contains(&s)),
                 _ => seconds.is_some_and(|s| s >= 300.0),
             };
-            kind && length && (words.is_empty() || {
+            let format_ok = match self.format_filter {
+                0 => true,
+                1 => info.is_some_and(|i| i.size.1 >= 2160),
+                2 => info.is_some_and(|i| i.size.1 == 1440),
+                3 => info.is_some_and(|i| i.size.1 == 1080),
+                4 => info.is_some_and(|i| i.size.1 <= 720 && i.size.1 > 0),
+                5 => info.is_some_and(|i| i.fps >= 59.0),
+                6 => info.is_some_and(|i| i.codec.eq_ignore_ascii_case("H.264") || i.codec.eq_ignore_ascii_case("H264")),
+                7 => info.is_some_and(|i| i.codec.eq_ignore_ascii_case("HEVC")),
+                _ => info.is_some_and(|i| i.codec.eq_ignore_ascii_case("AV1")),
+            };
+            let col_ok = match &col_low {
+                None => true,
+                Some(want) => self.tags.get(&item.path).is_some_and(|raw| raw.split([',', ';']).any(|t| t.trim().eq_ignore_ascii_case(want))),
+            };
+            let dup_ok = !self.duplicates_only || dup_paths.contains(item.path.as_path());
+            kind && length && format_ok && col_ok && dup_ok && (words.is_empty() || {
                 let text = item.words(info, self.tags.get(&item.path).map_or("", String::as_str));
                 words.iter().all(|word| text.contains(word))
             })
@@ -862,35 +1133,67 @@ impl State {
     pub fn save(&self, file: &Path) {
         let mut lines: Vec<String> = self.values.iter().map(|(key, value)| format!("{key}={value}")).collect();
         lines.sort();
-        // A window is only there for this run; the display last used is what is kept.
+        // A window is only there for this run; the display or camera last used is what is kept.
         match self.target {
             Target::Display(display) => lines.push(format!("source={display}")),
             Target::Region(display, [left, top, width, height]) => lines.push(format!("source=part:{display}:{left},{top},{width},{height}")),
+            Target::Camera(index) => lines.push(format!("source=cam:{index}")),
             Target::Window(_) => {}
         }
         // The same for recording's own source.
         match self.rec_target {
             Some(Target::Display(display)) => lines.push(format!("rec.source={display}")),
             Some(Target::Region(display, [left, top, width, height])) => lines.push(format!("rec.source=part:{display}:{left},{top},{width},{height}")),
+            Some(Target::Camera(index)) => lines.push(format!("rec.source=cam:{index}")),
             _ => {}
         }
-        // The same for the sources recorded beside it: a display, its size, its rate and its modes.
+        // The same for the sources recorded beside it: a display or camera, its size, its rate and its modes.
         for (slot, also) in self.extras.iter().enumerate() {
-            if let Some(Extra { target: Target::Display(display), size, rate, roles }) = also {
-                lines.push(format!("also{}={display}:{size}:{rate}:{roles}", slot + 1));
+            match also {
+                Some(Extra { target: Target::Display(display), size, rate, roles }) => lines.push(format!("also{}={display}:{size}:{rate}:{roles}", slot + 1)),
+                Some(Extra { target: Target::Camera(index), size, rate, roles }) => lines.push(format!("also{}=cam:{index}:{size}:{rate}:{roles}", slot + 1)),
+                _ => {}
             }
         }
         if let Some(output) = &self.stage_output {
             lines.push(format!("stage.sound.output={output}"));
         }
+        if let Some(id) = &self.system_device {
+            lines.push(format!("audio.system.device={id}"));
+        }
+        if let Some(id) = &self.mic_device {
+            lines.push(format!("audio.mic.device={id}"));
+        }
+        if let Some(id) = &self.extra_input {
+            lines.push(format!("audio.extra.input={id}"));
+        }
+        if let Some(cam) = &self.pip_camera {
+            lines.push(format!("pip.camera={cam}"));
+        }
+        if let Some(vst) = &self.vst3_plugin {
+            lines.push(format!("vst3.plugin={}", vst.display()));
+        }
+        let mut gains: Vec<(&String, &f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).collect();
+        gains.sort_by(|a, b| a.0.cmp(b.0));
+        lines.extend(gains.into_iter().map(|(name, gain)| format!("app.gain={name}|{gain:.4}")));
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
+        lines.push(format!("controls.popped={}", u8::from(self.popped)));
+        lines.push(format!("controls.pinned={}", u8::from(self.pinned)));
+        if let Some([x, y]) = self.popped_at {
+            lines.push(format!("controls.at={x},{y}"));
+        }
+        if let Some([w, h]) = self.popped_size {
+            lines.push(format!("controls.size={w:.0},{h:.0}"));
+        }
         // After the numbers, so that these are the lines that count for their keys.
         lines.extend(self.words.iter().chain(&self.keys).map(|(key, text)| format!("{key}={text}")));
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
         // In their order, the one used last first.
         lines.extend(self.pairs.iter().map(|pair| format!("stage.pair={pair}")));
+        lines.extend(self.scenes.iter().map(|sc| format!("scene={}", encode_scene(sc))));
+        lines.push(format!("scene.active={}", self.active_scene));
         // A path cannot hold a "|", so it parts the path from its tags.
         lines.extend(self.tags.iter().filter(|(_, tags)| !tags.trim().is_empty()).map(|(path, tags)| format!("tags={}|{}", path.display(), tags.trim())));
         if let Some(parent) = file.parent() {
@@ -903,6 +1206,9 @@ impl State {
     /// file from an older or newer version does no harm.
     pub fn load(&mut self, file: &Path) {
         let read = |value: &str| {
+            if let Some(cam) = value.strip_prefix("cam:") {
+                return cam.parse().map(Target::Camera).unwrap_or(Target::Display(0));
+            }
             let part = value.strip_prefix("part:").and_then(|rest| rest.split_once(':')).map(|(display, part)| (display.parse(), part.split(',').filter_map(|number| number.parse().ok()).collect::<Vec<u32>>()));
             match part {
                 Some((Ok(display), numbers)) if numbers.len() == 4 => Target::Region(display, [numbers[0], numbers[1], numbers[2], numbers[3]]),
@@ -911,22 +1217,43 @@ impl State {
             }
         };
         let text = std::fs::read_to_string(file).unwrap_or_default();
+        let mut loaded_scenes: Vec<kaleido_engine::Scene> = Vec::new();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key {
                 "source" => self.target = read(value),
                 "rec.source" => self.rec_target = Some(read(value)),
                 "stage.sound.output" if !value.is_empty() => self.stage_output = Some(value.to_owned()),
+                "audio.system.device" if !value.is_empty() => self.system_device = Some(value.to_owned()),
+                "audio.mic.device" if !value.is_empty() => self.mic_device = Some(value.to_owned()),
+                "audio.extra.input" if !value.is_empty() => self.extra_input = Some(value.to_owned()),
+                "pip.camera" if !value.is_empty() => self.pip_camera = Some(value.to_owned()),
+                "vst3.plugin" if !value.is_empty() => self.vst3_plugin = Some(PathBuf::from(value)),
+                "app.gain" => {
+                    if let Some((name, val)) = value.split_once('|') {
+                        if let Ok(gain) = val.parse::<f32>() {
+                            let name = name.trim().to_lowercase();
+                            if !name.is_empty() && gain.is_finite() {
+                                self.app_gains.insert(name, gain.clamp(0.0, 2.0));
+                            }
+                        }
+                    }
+                }
                 "also1" | "also2" | "also3" | "also4" => {
-                    let numbers: Vec<usize> = value.split(':').filter_map(|number| number.parse().ok()).collect();
+                    let (is_cam, rest) = match value.strip_prefix("cam:") {
+                        Some(rest) => (true, rest),
+                        None => (false, value),
+                    };
+                    let numbers: Vec<usize> = rest.split(':').filter_map(|number| number.parse().ok()).collect();
                     let slot = key[4..].parse::<usize>().unwrap_or(1) - 1;
                     // Before 0.29 an extra source was in both modes.
-                    let (display, size, rate, roles) = match numbers[..] {
-                        [display, size, rate] => (display, size, rate, (REPLAY | RECORD) as usize),
-                        [display, size, rate, roles] => (display, size, rate, roles),
+                    let (index, size, rate, roles) = match numbers[..] {
+                        [index, size, rate] => (index, size, rate, (REPLAY | RECORD) as usize),
+                        [index, size, rate, roles] => (index, size, rate, roles),
                         _ => continue,
                     };
-                    self.extras[slot] = Some(Extra { target: Target::Display(display), size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1), roles: (roles as u8 & (REPLAY | RECORD)).max(1) });
+                    let target = if is_cam { Target::Camera(index) } else { Target::Display(index) };
+                    self.extras[slot] = Some(Extra { target, size: size.min(SIZES.len() - 1), rate: rate.min(RATES.len() - 1), roles: (roles as u8 & (REPLAY | RECORD)).max(1) });
                 }
                 "folder" if !value.is_empty() => self.folder = PathBuf::from(value),
                 "knob.system" => self.knob[SYSTEM] = value.parse().unwrap_or(self.knob[SYSTEM]).clamp(0.0, 1.0),
@@ -939,8 +1266,34 @@ impl State {
                         self.values.insert("replay.length", at);
                     }
                 }
+                "controls.popped" => self.popped = value == "1",
+                "controls.pinned" => self.pinned = value != "0",
+                "controls.at" => {
+                    if let Some((x, y)) = value.split_once(',') {
+                        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
+                            self.popped_at = Some([x, y]);
+                        }
+                    }
+                }
+                "controls.size" => {
+                    if let Some((w, h)) = value.split_once(',') {
+                        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
+                            self.popped_size = Some([w, h]);
+                        }
+                    }
+                }
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
                 "stage.pair" if crate::switcher::pair_from(value).is_some() && self.pairs.len() < crate::switcher::PAIRS => self.pairs.push(value.to_owned()),
+                "scene" => {
+                    if let Some(sc) = decode_scene(value) {
+                        loaded_scenes.push(sc);
+                    }
+                }
+                "scene.active" => {
+                    if let Ok(idx) = value.parse::<usize>() {
+                        self.active_scene = idx;
+                    }
+                }
                 "tags" => {
                     if let Some((path, tags)) = value.split_once('|') {
                         self.tags.insert(PathBuf::from(path), tags.to_owned());
@@ -973,14 +1326,247 @@ impl State {
             }
         }
         if !text.contains("rec.size=") {
-            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.quality", "video.quality"), ("rec.bitrate", "video.bitrate"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
+            for (own, shared) in [("rec.size", "video.size"), ("rec.rate", "video.rate"), ("rec.codec", "video.codec"), ("rec.container", "video.container"), ("rec.quality", "video.quality"), ("rec.rc", "video.rc"), ("rec.bitrate", "video.bitrate"), ("rec.cfr", "video.cfr"), ("rec.hdr", "video.hdr"), ("rec.system", "audio.system"), ("rec.mic", "audio.mic"), ("rec.tracks", "audio.tracks"), ("rec.arate", "audio.rate")] {
                 self.values.insert(own, self.values[shared]);
             }
+        }
+        if !loaded_scenes.is_empty() {
+            self.scenes = loaded_scenes;
+            self.active_scene = self.active_scene.min(self.scenes.len().saturating_sub(1));
         }
         if self.rec_target == Some(self.target) {
             self.rec_target = None;
         }
     }
+
+    /// Per-game automatic profile rules parsed from `profiles.rules` (`program=ProfileName`).
+    pub fn profile_rules(&self) -> Vec<(String, String)> {
+        parse_profile_rules(self.words.get("profiles.rules").map_or("", String::as_str))
+    }
+
+    /// Saves capture, encoding, replay and audio settings as a named profile under `dir`,
+    /// excluding favorites, tags, hotkeys, output folder, stream keys and per-game rules.
+    pub fn save_profile(&self, dir: &Path, name: &str) -> std::io::Result<String> {
+        let clean = clean_profile_name(name);
+        if clean.is_empty() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Profile name is empty"));
+        }
+        std::fs::create_dir_all(dir)?;
+        let mut lines: Vec<String> = self.values.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        lines.sort();
+        match self.target {
+            Target::Display(d) => lines.push(format!("source={d}")),
+            Target::Region(d, [l, t, w, h]) => lines.push(format!("source=part:{d}:{l},{t},{w},{h}")),
+            Target::Camera(i) => lines.push(format!("source=cam:{i}")),
+            Target::Window(_) => {}
+        }
+        match self.rec_target {
+            Some(Target::Display(d)) => lines.push(format!("rec.source={d}")),
+            Some(Target::Region(d, [l, t, w, h])) => lines.push(format!("rec.source=part:{d}:{l},{t},{w},{h}")),
+            Some(Target::Camera(i)) => lines.push(format!("rec.source=cam:{i}")),
+            _ => {}
+        }
+        for (slot, also) in self.extras.iter().enumerate() {
+            match also {
+                Some(Extra { target: Target::Display(d), size, rate, roles }) => lines.push(format!("also{}={d}:{size}:{rate}:{roles}", slot + 1)),
+                Some(Extra { target: Target::Camera(i), size, rate, roles }) => lines.push(format!("also{}=cam:{i}:{size}:{rate}:{roles}", slot + 1)),
+                _ => {}
+            }
+        }
+        for (k, v) in [("audio.system.device", &self.system_device), ("audio.mic.device", &self.mic_device), ("audio.extra.input", &self.extra_input), ("pip.camera", &self.pip_camera)] {
+            if let Some(val) = v {
+                lines.push(format!("{k}={val}"));
+            }
+        }
+        if let Some(vst) = &self.vst3_plugin {
+            lines.push(format!("vst3.plugin={}", vst.display()));
+        }
+        let mut gains: Vec<(&String, &f32)> = self.app_gains.iter().filter(|(_, g)| (**g - 1.0).abs() > 1e-3).collect();
+        gains.sort_by(|a, b| a.0.cmp(b.0));
+        lines.extend(gains.into_iter().map(|(n, g)| format!("app.gain={n}|{g:.4}")));
+        lines.push(format!("knob.system={}", self.knob[SYSTEM]));
+        lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
+        for (k, v) in &self.words {
+            if !matches!(*k, "profiles.rules" | "stream.key" | "stream.extra" | "api.token") {
+                lines.push(format!("{k}={v}"));
+            }
+        }
+        std::fs::write(dir.join(format!("{clean}.profile")), lines.join("\n"))?;
+        Ok(clean)
+    }
+
+    /// Loads a named profile from `dir` without modifying library favorites, tags, hotkeys or rules.
+    pub fn load_profile(&mut self, dir: &Path, name: &str) -> bool {
+        let clean = clean_profile_name(name);
+        let path = dir.join(format!("{clean}.profile"));
+        if !path.is_file() {
+            return false;
+        }
+        let keep_folder = self.folder.clone();
+        let keep_keys = self.keys.clone();
+        let keep_favs = self.favorites.clone();
+        let keep_tags = self.tags.clone();
+        let keep_pairs = self.pairs.clone();
+        let keep_rules = self.words.get("profiles.rules").cloned().unwrap_or_default();
+        let keep_stream_key = self.words.get("stream.key").cloned().unwrap_or_default();
+        let keep_stream_extra = self.words.get("stream.extra").cloned().unwrap_or_default();
+        let keep_api_token = self.words.get("api.token").cloned().unwrap_or_default();
+        self.app_gains.clear();
+        self.rec_target = None;
+        self.extras = [None; EXTRAS];
+        self.system_device = None;
+        self.mic_device = None;
+        self.extra_input = None;
+        self.pip_camera = None;
+        self.vst3_plugin = None;
+        self.load(&path);
+        self.folder = keep_folder;
+        self.keys = keep_keys;
+        self.favorites = keep_favs;
+        self.tags = keep_tags;
+        self.pairs = keep_pairs;
+        self.words.insert("profiles.rules", keep_rules);
+        self.words.insert("stream.key", keep_stream_key);
+        self.words.insert("stream.extra", keep_stream_extra);
+        self.words.insert("api.token", keep_api_token);
+        self.active_profile = Some(clean);
+        self.changed = true;
+        true
+    }
+}
+
+pub fn clean_profile_name(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { ' ' } else { c }).collect();
+    clean.split_whitespace().collect::<Vec<_>>().join(" ").trim_end_matches(['.', ' ']).chars().take(48).collect()
+}
+
+pub fn list_profiles(dir: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            (p.extension().and_then(|ext| ext.to_str()) == Some("profile")).then(|| p.file_stem()?.to_str().map(str::to_owned)).flatten()
+        })
+        .collect();
+    out.sort_by_key(|s| s.to_lowercase());
+    out
+}
+
+pub fn delete_profile(dir: &Path, name: &str) -> bool {
+    let clean = clean_profile_name(name);
+    !clean.is_empty() && std::fs::remove_file(dir.join(format!("{clean}.profile"))).is_ok()
+}
+
+/// Serializes one `Scene` into a single-line pipe/semicolon settings record.
+pub fn encode_scene(scene: &kaleido_engine::Scene) -> String {
+    use kaleido_engine::LayerKind;
+    let esc = |s: &str| s.replace('%', "%25").replace('|', "%7C").replace(';', "%3B").replace('\n', " ");
+    let mut parts = vec![esc(&scene.name)];
+    for l in &scene.layers {
+        let (kind_tag, payload) = match &l.kind {
+            LayerKind::MainCapture => ("cap", String::new()),
+            LayerKind::Color([r, g, b, a]) => ("col", format!("{r},{g},{b},{a}")),
+            LayerKind::Image(p) => ("img", esc(&p.display().to_string())),
+            LayerKind::Text(t) => ("txt", esc(t)),
+            LayerKind::Web { url, refresh_secs } => ("web", format!("{refresh_secs},{}", esc(url))),
+        };
+        parts.push(format!(
+            "{};{};{:.4},{:.4},{:.4},{:.4};{:.3};{};{}",
+            esc(&l.name),
+            l.visible as u8,
+            l.rect[0], l.rect[1], l.rect[2], l.rect[3],
+            l.opacity,
+            kind_tag,
+            payload
+        ));
+    }
+    parts.join("|")
+}
+
+/// Parses a `scene=...` settings record written by [`encode_scene`].
+pub fn decode_scene(line: &str) -> Option<kaleido_engine::Scene> {
+    use kaleido_engine::{LayerKind, Scene, SceneLayer};
+    let unesc = |s: &str| s.replace("%3B", ";").replace("%7C", "|").replace("%25", "%");
+    let mut parts = line.split('|');
+    let name = unesc(parts.next()?.trim());
+    if name.is_empty() {
+        return None;
+    }
+    let mut layers = Vec::new();
+    for raw in parts {
+        let fields: Vec<&str> = raw.splitn(6, ';').collect();
+        if fields.len() < 6 {
+            continue;
+        }
+        let lname = unesc(fields[0]);
+        let visible = fields[1] != "0";
+        let r: Vec<f32> = fields[2].split(',').filter_map(|v| v.parse().ok()).collect();
+        if r.len() != 4 {
+            continue;
+        }
+        let opacity = fields[3].parse::<f32>().unwrap_or(1.0).clamp(0.0, 1.0);
+        let kind = match fields[4] {
+            "cap" => LayerKind::MainCapture,
+            "col" => {
+                let c: Vec<u8> = fields[5].split(',').filter_map(|v| v.parse().ok()).collect();
+                if c.len() != 4 { continue; }
+                LayerKind::Color([c[0], c[1], c[2], c[3]])
+            }
+            "img" => LayerKind::Image(PathBuf::from(unesc(fields[5]))),
+            "txt" => LayerKind::Text(unesc(fields[5])),
+            "web" => {
+                let (secs, url) = fields[5].split_once(',')?;
+                LayerKind::Web { url: unesc(url), refresh_secs: secs.parse().unwrap_or(5).clamp(2, 60) }
+            }
+            _ => continue,
+        };
+        layers.push(SceneLayer { name: lname, visible, rect: [r[0], r[1], r[2], r[3]], opacity, kind });
+    }
+    Some(Scene { name, layers })
+}
+
+/// Parses comma/newline-separated extra multistream destinations (`url|key` or `srt://host:port?...`).
+/// One that starts with `#` is turned off, and left out.
+pub fn parse_extra_destinations(text: &str) -> Vec<(String, String)> {
+    text.split([',', '\n'])
+        .filter_map(|entry| {
+            let entry = entry.trim();
+            if entry.is_empty() || entry.starts_with('#') {
+                return None;
+            }
+            if let Some((url, key)) = entry.split_once('|') {
+                let (u, k) = (url.trim(), key.trim());
+                (!u.is_empty() && (!k.is_empty() || u.starts_with("srt://"))).then(|| (u.to_owned(), k.to_owned()))
+            } else if entry.starts_with("srt://") {
+                Some((entry.to_owned(), String::new()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Parses `"cs2=FPS, blender=4K"` into normalized `(program, profile_name)` rules.
+pub fn parse_profile_rules(text: &str) -> Vec<(String, String)> {
+    text.split(',')
+        .filter_map(|entry| {
+            let (prog, prof) = entry.split_once('=')?;
+            let prog = prog.trim().trim_end_matches(".exe").to_lowercase();
+            let prof = clean_profile_name(prof);
+            (!prog.is_empty() && !prof.is_empty()).then_some((prog, prof))
+        })
+        .collect()
+}
+
+/// Returns the first profile name whose program rule matches `program` (case-insensitive).
+pub fn match_profile_rule<'a>(rules: &'a [(String, String)], program: &str) -> Option<&'a str> {
+    let low = program.trim().trim_end_matches(".exe").to_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    rules.iter().find(|(p, _)| low == *p || low.starts_with(p.as_str())).map(|(_, prof)| prof.as_str())
 }
 
 /// The lengths instant replay can keep, in seconds, as the owner asked for them
@@ -997,6 +1583,19 @@ pub const PROGRAM_TRACKS: usize = 4;
 const RATES: [u32; 8] = [24, 30, 60, 90, 120, 144, 165, 240];
 const SIZES: [Option<u32>; 5] = [None, Some(2160), Some(1440), Some(1080), Some(720)];
 const CODECS: [Codec; 3] = [Codec::H264, Codec::Hevc, Codec::Av1];
+
+fn rate_control(mode: usize, quality: Quality) -> kaleido_engine::RateControl {
+    match mode {
+        1 => kaleido_engine::RateControl::Quality(match quality {
+            Quality::Low => 55,
+            Quality::Medium => 72,
+            Quality::High => 85,
+            Quality::Lossless => 96,
+        }),
+        2 => kaleido_engine::RateControl::Cbr,
+        _ => kaleido_engine::RateControl::Vbr,
+    }
+}
 
 /// The keys offered for push to talk, as Windows numbers them: the two side
 /// buttons of a mouse, right Ctrl, right Alt, Caps Lock, V, and the key left of 1.
@@ -1024,14 +1623,15 @@ pub fn scan_folder(folder: &Path) -> Vec<Item> {
         .chain(below)
         .filter_map(|path| {
             let meta = path.metadata().ok()?;
-            let ending = path.extension()?.to_str()?.to_owned();
-            let known = matches!(ending.as_str(), "mp4" | "png" | "jpg" | "gif");
+            let ending = path.extension()?.to_str()?.to_ascii_lowercase();
+            let video = matches!(ending.as_str(), "mp4" | "mkv" | "mov" | "webm");
+            let known = video || matches!(ending.as_str(), "png" | "jpg" | "gif");
             let stem = path.file_stem()?.to_str()?;
             // Files made before 0.25, when Kaleido was called Glassview, carry the old name.
             let name = stem.strip_prefix("Kaleido ").or(stem.strip_prefix("Glassview ")).unwrap_or(stem).to_owned();
             let app = path.parent().filter(|dir| *dir != folder).and_then(|dir| dir.file_name()).map_or(String::new(), |dir| dir.to_string_lossy().into_owned());
             let kind = match stamp(&name) {
-                _ if ending != "mp4" => FileKind::Screenshot,
+                _ if !video => FileKind::Screenshot,
                 Some(at) if name[..at].trim_end().ends_with("Clip") => FileKind::Clip,
                 _ => FileKind::Recording,
             };
@@ -1051,10 +1651,13 @@ pub fn stamped(name: &str) -> bool {
 const STAMP: &str = "dddd-dd-dd dd-dd-dd";
 
 /// Where in a name the time stamp starts.
-fn stamp(name: &str) -> Option<usize> {
+pub(crate) fn stamp(name: &str) -> Option<usize> {
     let shape = STAMP.as_bytes();
     name.as_bytes().windows(shape.len()).position(|part| part.iter().zip(shape).all(|(have, want)| if *want == b'd' { have.is_ascii_digit() } else { have == want }))
 }
+
+/// The length of Kaleido's file timestamp (`YYYY-MM-DD HH-MM-SS`).
+pub(crate) const STAMP_LEN: usize = STAMP.len();
 
 /// A gain knob covers -30 dB to +6 dB.
 pub fn decibels(knob: f32) -> f32 {
@@ -1077,6 +1680,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profiles_save_load_preserve_favorites_and_match_game_rules() {
+        let dir = std::env::temp_dir().join(format!("kaleido-profiles-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("video.rate", 4); // 120 fps
+        s.set("video.quality", 2); // High
+        s.words.insert("out.template", "{date}_{app}_{fps}fps".into());
+        s.words.insert("profiles.rules", "cs2.exe=FPS 120, blender=4K".into());
+        let saved = s.save_profile(&dir, "FPS 120").unwrap();
+        assert_eq!(saved, "FPS 120");
+        assert_eq!(list_profiles(&dir), ["FPS 120"]);
+
+        let mut other = State::new(PathBuf::from("D:\\MyVideos"));
+        other.favor(Path::new("D:\\MyVideos\\keep.mp4"));
+        other.keys.insert("key.clip", "Ctrl + Alt + F9".into());
+        other.words.insert("profiles.rules", "cs2=FPS 120, blender=4K".into());
+        assert!(other.load_profile(&dir, "FPS 120"));
+        assert_eq!(other.active_profile.as_deref(), Some("FPS 120"));
+        assert_eq!(other.settings().fps, 120);
+        assert_eq!(other.settings().filename_template, "{date}_{app}_{fps}fps");
+        assert_eq!(other.folder, PathBuf::from("D:\\MyVideos"), "folder is preserved");
+        assert!(other.favorites.contains(Path::new("D:\\MyVideos\\keep.mp4")), "favorites are preserved");
+        assert_eq!(other.keys["key.clip"], "Ctrl + Alt + F9", "hotkeys are preserved");
+
+        let rules = other.profile_rules();
+        assert_eq!(match_profile_rule(&rules, "CS2"), Some("FPS 120"));
+        assert_eq!(match_profile_rule(&rules, "blender.exe"), Some("4K"));
+        assert_eq!(match_profile_rule(&rules, "notepad"), None);
+
+        assert!(delete_profile(&dir, "FPS 120"));
+        assert!(list_profiles(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_pro_pcm_ducking_and_vst3_survive_save_and_load() {
+        let file = std::env::temp_dir().join(format!("kaleido-audiopro-test-{}.txt", std::process::id()));
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("audio.rate", 3); // Lossless PCM
+        s.set("rec.arate", 3);
+        s.set("mic.duck", 2); // -12 dB
+        s.vst3_plugin = Some(PathBuf::from(r"C:\Program Files\Common Files\VST3\Nova.vst3"));
+        s.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let cfg = loaded.settings();
+        assert!(cfg.pcm_audio);
+        assert_eq!(cfg.ducking_db, Some(-12.0));
+        assert_eq!(cfg.vst3_plugin, Some(PathBuf::from(r"C:\Program Files\Common Files\VST3\Nova.vst3")));
+    }
+
+    #[test]
     fn protected_video_is_told_once_when_it_starts() {
         let mut state = State::new(PathBuf::from("C:\\Clips"));
         let masked = |by: Option<&str>| Snapshot { protected: by.map(str::to_owned), ..Default::default() };
@@ -1092,6 +1749,18 @@ mod tests {
         state.follow(masked(None));
         state.follow(masked(Some("")));
         assert_eq!(state.toast.as_ref().map(|(text, ..)| text.as_str()), Some("Protected video is black in the recording. Recording and replay go on"), "said again when it comes back");
+    }
+
+    #[test]
+    fn the_popped_controls_come_back_where_they_were() {
+        let file = std::env::temp_dir().join(format!("kaleido-popped-test-{}.txt", std::process::id()));
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        (state.popped, state.pinned, state.popped_at, state.popped_size) = (true, false, Some([-1910, 640]), Some([1100.0, 48.0]));
+        state.save(&file);
+        let mut loaded = State::new(PathBuf::from("C:\\Clips"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at, loaded.popped_size), (true, false, Some([-1910, 640]), Some([1100.0, 48.0])));
     }
 
     #[test]
@@ -1119,6 +1788,7 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(loaded.settings(), state.settings());
         assert_eq!(loaded.pairs, state.pairs, "the pairs in their order, the one used last first");
+        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at), (false, true, None), "docked and pinned until changed");
         assert_eq!(loaded.switch_keys(), Some(crate::hook::Keys { hold: 1, left: 0x76, right: 0x50 }));
         assert_eq!(loaded.settings().fps, 30);
         assert_eq!(loaded.settings().replay, None);
@@ -1145,13 +1815,33 @@ mod tests {
         assert_eq!(loaded.settings().left_out, ["spotify"], "left out whatever the tracks");
         assert_eq!(loaded.hotkeys()[0], ("Ctrl + Shift + F10".to_owned(), Some((2 | 4, 0x79))));
         assert_eq!(loaded.hotkeys()[1].0, "Alt + R", "a hotkey that was not changed keeps its default");
-        // No stream key, no stream. With one: the service's own address, or the user's.
+        loaded.set("keys.off", 1);
+        assert!(loaded.hotkeys().iter().all(|(_, key)| key.is_none()), "none is registered while they are turned off");
+        assert_eq!(loaded.switch_keys(), None);
+        loaded.set("keys.off", 0);
+        // No stream key, no stream. With one: the service's own address (including Kick RTMPS), or the user's.
         assert_eq!(loaded.stream_to(), None);
         loaded.words.insert("stream.key", " live_123 ".into());
-        assert_eq!(loaded.stream_to(), Some(StreamTo { url: "rtmp://live.twitch.tv/app".into(), key: "live_123".into() }));
+        let twitch = loaded.stream_to().unwrap();
+        assert_eq!((twitch.url.as_str(), twitch.key.as_str(), twitch.height, twitch.fps, twitch.bitrate, twitch.delay), ("rtmp://live.twitch.tv/app", "live_123", Some(1080), 60, 6_000_000, Duration::ZERO));
+        assert_eq!(twitch.mute_apps, ["spotify"]);
         loaded.set("stream.to", 2);
-        loaded.words.insert("stream.url", "rtmp://10.0.0.2/live".into());
-        assert_eq!(loaded.stream_to().unwrap().url, "rtmp://10.0.0.2/live");
+        loaded.set("stream.delay", 3);
+        let kick = loaded.stream_to().unwrap();
+        assert!(kick.url.starts_with("rtmps://") && kick.delay == Duration::from_secs(30));
+        loaded.set("stream.to", 3);
+        loaded.words.insert("stream.url", "rtmps://10.0.0.2/live".into());
+        loaded.words.insert("stream.extra", "rtmps://yt.example/live2|yt_key, srt://10.0.0.3:9000?latency=150".into());
+        let custom = loaded.stream_to().unwrap();
+        assert_eq!(custom.url, "rtmps://10.0.0.2/live");
+        assert!(custom.adaptive_bitrate);
+        assert_eq!(custom.extra_destinations, vec![("rtmps://yt.example/live2".into(), "yt_key".into()), ("srt://10.0.0.3:9000?latency=150".into(), String::new())]);
+        // SRT works as primary destination without a separate RTMP stream key.
+        loaded.words.insert("stream.key", String::new());
+        loaded.words.insert("stream.url", "srt://127.0.0.1:9000?streamid=live".into());
+        assert_eq!(loaded.stream_to().unwrap().url, "srt://127.0.0.1:9000?streamid=live");
+        loaded.words.insert("overlay.text", " @kaleido ".into());
+        assert_eq!(loaded.settings().text_overlay, Some(("@kaleido".into(), kaleido_engine::Place::TopRight)));
     }
 
     #[test]
@@ -1161,10 +1851,12 @@ mod tests {
         state.words.insert("sound.p2", " C:\\Sounds\\horn.mp3 ".into());
         state.set("sound.volume", 1);
         assert_eq!(state.sounds()[1], Some(kaleido_engine::Sound { file: PathBuf::from("C:\\Sounds\\horn.mp3"), volume: 0.5 }));
-        // Hotkey numbers count from 1: the sounds' four come after the pictures' four.
+        // Hotkey numbers count from 1: the sounds' four come after the pictures' four, then region snip and OCR.
         let keys = state.hotkeys();
-        assert_eq!(keys.len(), 20);
-        assert_eq!(keys[16..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Alt + 5", "Ctrl + Alt + 6", "Ctrl + Alt + 7", "Ctrl + Alt + 8"]);
+        assert_eq!(keys.len(), 22);
+        assert_eq!(keys[16..20].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Ctrl + Alt + 5", "Ctrl + Alt + 6", "Ctrl + Alt + 7", "Ctrl + Alt + 8"]);
+        assert_eq!(keys[20].0, "Alt + A");
+        assert_eq!(keys[21].0, "Alt + O");
         assert!(keys.iter().all(|(_, key)| key.is_some()));
         let distinct: std::collections::HashSet<&String> = keys.iter().map(|(text, _)| text).collect();
         assert_eq!(distinct.len(), keys.len(), "no two hotkeys share their keys by default");
@@ -1282,7 +1974,7 @@ mod tests {
         state.read_new(); // nothing asked for: the files are seconds old, perhaps still being written
         assert!(state.actions.is_empty());
         let clip = state.items.iter().find(|item| item.kind == FileKind::Clip).unwrap().clone();
-        let read = Info { length: Duration::from_secs(20), size: (2560, 1440), fps: 60.0, codec: "HEVC".into(), audio_tracks: 1 };
+        let read = Info { length: Duration::from_secs(20), size: (2560, 1440), fps: 60.0, codec: "HEVC".into(), audio_tracks: 1, audio_track_names: vec!["Everything".into()] };
         state.details.insert(clip.path.clone(), Detail { stamp: (clip.modified, clip.bytes), info: Some(read), marks: vec![4.0], thumb: None, thumb_asked: false, seen: 0.0 });
         assert_eq!(titles(&state), ["Starfall Clip"]);
         state.search = "60 fps".into();
@@ -1445,5 +2137,133 @@ mod tests {
     fn the_middle_of_the_knob_range_is_unity_gain() {
         assert!((gain(knob_for(1.0)) - 1.0).abs() < 1e-4);
         assert!((decibels(knob_for(1.0))).abs() < 1e-3);
+    }
+
+    #[test]
+    fn audio_devices_neural_suppress_monitor_and_app_gains_survive_save_and_load() {
+        let file = std::env::temp_dir().join(format!("kaleido-audio-settings-{}.txt", std::process::id()));
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.system_device = Some("{0.0.0.00000000}.{sys-id}".into());
+        state.mic_device = Some("{0.0.1.00000000}.{mic-id}".into());
+        state.extra_input = Some("{0.0.1.00000000}.{aux-id}".into());
+        state.set("mic.clean", 3);
+        state.set("mic.monitor", 1);
+        state.app_gains.insert("discord".into(), 0.65);
+        state.app_gains.insert("spotify".into(), 1.0);
+        state.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let s = loaded.settings();
+        assert_eq!(s.system_device.as_deref(), Some("{0.0.0.00000000}.{sys-id}"));
+        assert_eq!(s.mic_device.as_deref(), Some("{0.0.1.00000000}.{mic-id}"));
+        assert_eq!(s.extra_input.as_deref(), Some("{0.0.1.00000000}.{aux-id}"));
+        assert!(s.voice.neural_suppress && s.voice.suppress.is_none());
+        assert!(s.mic_monitor);
+        assert_eq!(s.app_gains.len(), 1);
+        assert_eq!(s.app_gains[0].0, "discord");
+        assert!((s.app_gains[0].1 - 0.65).abs() < 1e-3);
+    }
+
+    #[test]
+    fn camera_source_and_webcam_pip_survive_save_and_load() {
+        let file = std::env::temp_dir().join(format!("kaleido-cam-settings-{}.txt", std::process::id()));
+        let mut state = State::new(PathBuf::from("C:\\Clips"));
+        state.cameras = vec![kaleido_engine::CameraInfo { index: 0, name: "Cam Link 4K".into(), link: "\\\\?\\usb#cam0".into() }];
+        state.sources = vec![
+            Source { name: "Display 1 · 1920×1080".into(), width: 1920, height: 1080, refresh: 60, target: Target::Display(0) },
+            Source { name: "Cam Link 4K".into(), width: 1920, height: 1080, refresh: 60, target: Target::Camera(0) },
+        ];
+        state.set_extra(0, Some(Target::Camera(0)));
+        state.pip_camera = Some("\\\\?\\usb#cam0".into());
+        state.set("pip.place", 0);
+        state.set("pip.shape", 2);
+        state.set("pip.chroma", 1);
+        state.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.cameras = state.cameras.clone();
+        loaded.sources = state.sources.clone();
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(loaded.extras[0].map(|e| e.target), Some(Target::Camera(0)));
+        let pip = loaded.settings().webcam_pip.expect("webcam pip resolved");
+        assert_eq!(pip.camera, 0);
+        assert_eq!(pip.place, kaleido_engine::Place::TopLeft);
+        assert_eq!(pip.shape, kaleido_engine::PipShape::Circle);
+        assert!(pip.chroma_key);
+    }
+
+    #[test]
+    fn containers_lossless_scaling_split_and_library_formats_work() {
+        let file = std::env::temp_dir().join(format!("kaleido-m42-settings-{}.txt", std::process::id()));
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("video.container", 1); // MKV
+        s.set("rec.container", 2); // MOV
+        s.set("video.quality", 3); // Lossless
+        s.set("video.rc", 1); // CQP
+        s.set("video.scale", 2); // Lanczos
+        s.set("rec.split", 2); // 15 min
+        s.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        let cfg = loaded.settings();
+        assert_eq!(cfg.container, kaleido_engine::Container::Mkv);
+        assert_eq!(cfg.quality, Quality::Lossless);
+        assert_eq!(cfg.rate_control, kaleido_engine::RateControl::Quality(96));
+        assert_eq!(cfg.scale_filter, kaleido_engine::ScaleFilter::Lanczos);
+        assert_eq!(cfg.segment_duration, Some(Duration::from_secs(900)));
+        assert_eq!(cfg.record.as_ref().map(|r| r.container), Some(kaleido_engine::Container::Mov));
+
+        let dir = std::env::temp_dir().join(format!("kaleido-m42-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["Game Clip 2026-11-20 10-00-00.mkv", "Game 2026-11-20 11-00-00.mov", "Clip 2026-11-20 12-00-00.webm", "Shot 2026-11-20 12-00-01.png"] {
+            std::fs::write(dir.join(name), b"test").unwrap();
+        }
+        let items = scan_folder(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(items.len(), 4);
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("mkv") && i.kind == FileKind::Clip));
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("mov") && i.kind == FileKind::Recording));
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("webm") && i.kind == FileKind::Clip));
+        assert!(items.iter().any(|i| i.path.extension().and_then(|e| e.to_str()) == Some("png") && i.kind == FileKind::Screenshot));
+    }
+
+    #[test]
+    fn scenes_layers_and_transitions_roundtrip_in_settings() {
+        use kaleido_engine::{LayerKind, Scene, SceneLayer, TransitionKind};
+        let file = std::env::temp_dir().join(format!("kaleido-scenes-test-{}.txt", std::process::id()));
+        let mut s = State::new(PathBuf::from("C:\\Clips"));
+        s.set("scene.transition", 2); // Slide
+        s.set("scene.duration", 2); // 600 ms
+        s.scenes = vec![
+            Scene::default_main(),
+            Scene {
+                name: "BRB".into(),
+                layers: vec![
+                    SceneLayer { name: "Bg".into(), visible: true, rect: [0.0, 0.0, 1.0, 1.0], opacity: 0.9, kind: LayerKind::Color([12, 14, 20, 255]) },
+                    SceneLayer { name: "Title".into(), visible: true, rect: [0.2, 0.4, 0.6, 0.15], opacity: 1.0, kind: LayerKind::Text("Be Right Back".into()) },
+                    SceneLayer { name: "Chat".into(), visible: true, rect: [0.7, 0.1, 0.25, 0.6], opacity: 1.0, kind: LayerKind::Web { url: "https://chat.example/box".into(), refresh_secs: 5 } },
+                ],
+            },
+        ];
+        s.active_scene = 1;
+        s.save(&file);
+
+        let mut loaded = State::new(PathBuf::from("C:\\Elsewhere"));
+        loaded.load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(loaded.scenes.len(), 2);
+        assert_eq!(loaded.active_scene, 1);
+        assert_eq!(loaded.scenes[1].name, "BRB");
+        assert_eq!(loaded.scenes[1].layers.len(), 3);
+        assert_eq!(loaded.scenes[1].layers[2].kind, LayerKind::Web { url: "https://chat.example/box".into(), refresh_secs: 5 });
+        let cfg = loaded.settings();
+        assert_eq!(cfg.transition.kind, TransitionKind::SlideLeft);
+        assert_eq!(cfg.transition.duration, Duration::from_millis(600));
     }
 }

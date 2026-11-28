@@ -178,6 +178,7 @@ pub(crate) fn programs_of(target: crate::Target) -> Vec<String> {
     match target {
         crate::Target::Window(handle) => program_of(handle).into_iter().collect(),
         crate::Target::Display(at) | crate::Target::Region(at, _) => crate::capture::displays().ok().and_then(|all| all.get(at).map(|display| display.area)).map(programs_on).unwrap_or_default(),
+        crate::Target::Camera(_) => Vec::new(),
     }
 }
 
@@ -222,6 +223,23 @@ pub fn open_windows() -> Vec<OpenWindow> {
 /// Whether a window is still there.
 pub(crate) fn is_window(handle: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(handle as _))).as_bool() }
+}
+
+/// Reads a saved image (PNG, JPEG, BMP, GIF) to tightly packed BGRA32 rows using WIC.
+pub fn read_picture_bgra(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = factory.CreateDecoderFromFilename(&HSTRING::from(path.as_os_str()), None, windows::Win32::Foundation::GENERIC_READ, WICDecodeMetadataCacheOnLoad).ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let conv = factory.CreateFormatConverter().ok()?;
+        conv.Initialize(&frame, &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        let (mut w, mut h) = (0, 0);
+        conv.GetSize(&mut w, &mut h).ok()?;
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), w * 4, &mut bgra).ok()?;
+        Some((w, h, bgra))
+    }
 }
 
 /// The program in front, unless that is the desktop itself or Kaleido.
@@ -462,10 +480,48 @@ pub fn keep_marks(folder: &Path, of: &Path, marks: &[i64]) {
     let _ = std::fs::write(marks_file(folder, of), lines.join("\n"));
 }
 
-/// The bookmarks set while a file was made, as times in the file.
+/// The bookmarks set while a file was made, as times in the file. Reads Kaleido's
+/// sidecar `.marks` file first and falls back to embedded MP4 `udta/chpl` chapters
+/// so bookmarks survive moving the video to another folder or PC.
 pub fn marks(folder: &Path, of: &Path) -> Vec<Duration> {
     let kept = std::fs::read_to_string(marks_file(folder, of)).unwrap_or_default();
-    kept.lines().filter_map(|line| line.trim().parse().ok()).map(Duration::from_millis).collect()
+    let sidecar: Vec<Duration> = kept.lines().filter_map(|line| line.trim().parse().ok()).map(Duration::from_millis).collect();
+    if !sidecar.is_empty() {
+        return sidecar;
+    }
+    if of.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mkv") || e.eq_ignore_ascii_case("webm")) {
+        return crate::probe::read_mkv_chapters(of);
+    }
+    crate::probe::read_mp4_chapters(of)
+}
+
+/// Formats bookmarks as a CMX 3600 EDL with Resolve/Premiere marker comments.
+pub fn format_edl(title: &str, fps: f32, marks: &[Duration]) -> String {
+    let rate = if fps >= 1.0 && fps.is_finite() { fps.round() as u64 } else { 60 };
+    let tc = |frames: u64| {
+        let f = frames % rate;
+        let total_s = frames / rate;
+        let s = total_s % 60;
+        let m = (total_s / 60) % 60;
+        let h = total_s / 3600;
+        format!("{h:02}:{m:02}:{s:02}:{f:02}")
+    };
+    let clean_title: String = title.chars().filter(|c| !c.is_control()).collect();
+    let mut out = format!("TITLE: {}\nFCM: NON-DROP FRAME\n\n", if clean_title.is_empty() { "Kaleido" } else { clean_title.as_str() });
+    for (i, mark) in marks.iter().enumerate() {
+        let start = (mark.as_secs_f64() * rate as f64).round() as u64;
+        let end = start + 1;
+        let a = tc(start);
+        let b = tc(end);
+        let n = i + 1;
+        out.push_str(&format!("{n:03}  001      V     C        {a} {b} {a} {b}\n|C:ResolveColorBlue |M:Bookmark {n} |D:1\n\n"));
+    }
+    out
+}
+
+/// Writes bookmarks to a CMX 3600 `.edl` file importable by DaVinci Resolve and Premiere Pro.
+pub fn export_edl(path: &Path, title: &str, fps: f32, marks: &[Duration]) -> std::io::Result<()> {
+    std::fs::write(path, format_edl(title, fps, marks))
 }
 
 /// Writes tightly packed RGBA pixels as a PNG or a JPEG, with Windows' own codecs.
@@ -490,6 +546,32 @@ pub fn save_picture(path: &Path, width: u32, height: u32, rgba: &[u8], jpeg: boo
             return Err(E_FAIL.into());
         }
         frame.WritePixels(height, width * 3, &bgr)?;
+        frame.Commit()?;
+        encoder.Commit()
+    }
+}
+
+/// Writes tightly packed 16-bit-per-channel RGBA pixels (`[R, G, B, A]` in 0..=65535)
+/// as a lossless 64-bit PNG, preserving full 10-bit HDR10 PQ precision.
+pub fn save_picture_hdr16(path: &Path, width: u32, height: u32, rgba16: &[u16]) -> Result<()> {
+    let bytes = unsafe { std::slice::from_raw_parts(rgba16.as_ptr() as *const u8, rgba16.len() * 2) };
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = factory.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0)?;
+        let encoder = factory.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or(E_FAIL)?;
+        frame.Initialize(None)?;
+        frame.SetSize(width, height)?;
+        let mut format = GUID_WICPixelFormat64bppRGBA;
+        frame.SetPixelFormat(&mut format)?;
+        if format != GUID_WICPixelFormat64bppRGBA {
+            return Err(E_FAIL.into());
+        }
+        frame.WritePixels(height, width * 8, bytes)?;
         frame.Commit()?;
         encoder.Commit()
     }
@@ -550,5 +632,15 @@ mod tests {
         assert_eq!(super::file_name("Ends with dots..."), "Ends with dots");
         assert_eq!(super::file_name("<>|"), "Unnamed");
         assert_eq!(super::file_name(&"x".repeat(100)).len(), 60);
+    }
+
+    #[test]
+    fn edl_formats_cmx3600_markers_with_smpte_timecodes() {
+        let edl = super::format_edl("Starfall Match", 60.0, &[std::time::Duration::from_millis(12_500), std::time::Duration::from_secs(3661)]);
+        assert!(edl.starts_with("TITLE: Starfall Match\nFCM: NON-DROP FRAME\n"));
+        assert!(edl.contains("001  001      V     C        00:00:12:30 00:00:12:31 00:00:12:30 00:00:12:31"));
+        assert!(edl.contains("|C:ResolveColorBlue |M:Bookmark 1 |D:1"));
+        assert!(edl.contains("002  001      V     C        01:01:01:00 01:01:01:01 01:01:01:00 01:01:01:01"));
+        assert!(edl.contains("|C:ResolveColorBlue |M:Bookmark 2 |D:1"));
     }
 }

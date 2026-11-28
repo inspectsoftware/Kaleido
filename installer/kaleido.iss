@@ -19,7 +19,7 @@
 AppId={{61153D10-6CA5-4898-A245-204B50D515D6}
 AppName=Kaleido
 AppVersion={#AppVersion}
-AppPublisher=Kaleido Suite
+AppPublisher=Atoma Labs
 DefaultDirName={autopf}\Kaleido
 ; Before 0.25 Kaleido was Glassview, in {autopf}\Glassview: an update moves it here.
 UsePreviousAppDir=no

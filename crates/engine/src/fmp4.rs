@@ -21,6 +21,9 @@ const PIECE: i64 = SECOND;
 /// Video time is counted in 1/90000 s, audio in samples.
 const VIDEO_SCALE: u64 = 90_000;
 const AUDIO_SCALE: u64 = 48_000;
+/// Space reserved as a `free` box inside `moov` so `finish` can patch in
+/// `udta/chpl` chapter markers in place without rewriting the file.
+const CHPL_RESERVE: usize = 4096;
 
 /// What the writer must know about the video before the first packet.
 #[derive(Clone)]
@@ -29,6 +32,8 @@ pub struct VideoFormat {
     pub size: (u32, u32),
     /// The parameter sets in Annex B form, as `Encoder` finds them.
     pub header: Vec<u8>,
+    /// 10-bit HDR10 (BT.2020 primaries, SMPTE ST.2084 PQ transfer).
+    pub hdr: bool,
 }
 
 struct Sample {
@@ -53,35 +58,44 @@ pub struct Fmp4 {
     /// Where in the file its length is to be written at the end, and how far
     /// the video has got.
     length_at: u64,
+    /// Where the reserved `free` box inside `moov` begins, for patching in `udta/chpl` chapters.
+    chpl_at: u64,
+    /// File-relative bookmark timestamps in 100 ns units to embed as MP4 chapters on `finish`.
+    marks: Vec<i64>,
     end: i64,
     codec: Codec,
-}
-
-/// Output container brand for ISO BMFF files.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Container {
-    #[default]
-    Mp4,
-    Mov,
+    pcm: bool,
 }
 
 impl Fmp4 {
     /// Creates the file and writes its header. Audio is AAC, 48 kHz stereo: one
     /// track for each name in `audio`, which players and editors show.
     pub fn create(path: &Path, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
-        Self::create_container(path, Container::Mp4, video, audio)
+        Self::start_with_pcm(File::create(path)?, video, audio, false)
     }
 
-    /// Creates an MP4 or QuickTime MOV file with its header.
-    pub fn create_container(path: &Path, container: Container, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
+    /// Creates an MP4 (`mov == false`) or QuickTime MOV (`mov == true`) file.
+    pub fn create_with_options(path: &Path, video: &VideoFormat, audio: &[String], pcm: bool, mov: bool) -> io::Result<Self> {
+        Self::start_with_options(File::create(path)?, video, audio, pcm, mov)
+    }
+
+    /// Writes the header into `file`, which must be open for writing and empty,
+    /// and goes on writing pieces into it.
+    pub fn start(file: File, video: &VideoFormat, audio: &[String]) -> io::Result<Self> {
+        Self::start_with_options(file, video, audio, false, false)
+    }
+
+    pub fn start_with_pcm(file: File, video: &VideoFormat, audio: &[String], pcm: bool) -> io::Result<Self> {
+        Self::start_with_options(file, video, audio, pcm, false)
+    }
+
+    pub fn start_with_options(mut file: File, video: &VideoFormat, audio: &[String], pcm: bool, mov: bool) -> io::Result<Self> {
         let audio_tracks = audio.len();
         let mut head = Vec::new();
         let mut length_at = 0;
-        let ftyp: &[u8] = match container {
-            Container::Mp4 => b"iso5\0\0\0\x01iso5iso6mp41",
-            Container::Mov => b"qt  \x00\x00\x02\x00qt  ",
-        };
-        boxed(&mut head, b"ftyp", |b| b.extend_from_slice(ftyp));
+        let mut chpl_at = 0;
+        let brand: &[u8] = if mov { b"qt  \0\0\0\0qt  iso5" } else { b"iso5\0\0\0\x01iso5iso6mp41" };
+        boxed(&mut head, b"ftyp", |b| b.extend_from_slice(brand));
         boxed(&mut head, b"moov", |b| {
             full(b, b"mvhd", 0, 0, |b| {
                 put(b, &[0u32, 0, 1000, 0, 0x0001_0000]);
@@ -90,9 +104,9 @@ impl Fmp4 {
                 put(b, &[0u32; 6]);
                 put(b, &[audio_tracks as u32 + 2]);
             });
-            track(b, 1, VIDEO_SCALE as u32, Some(video), "Picture");
+            track(b, 1, VIDEO_SCALE as u32, Some(video), "Picture", false);
             for (n, name) in audio.iter().enumerate() {
-                track(b, n as u32 + 2, AUDIO_SCALE as u32, None, name);
+                track(b, n as u32 + 2, AUDIO_SCALE as u32, None, name, pcm);
             }
             boxed(b, b"mvex", |b| {
                 // The length of the whole film, in milliseconds. Unknown now: a
@@ -106,10 +120,19 @@ impl Fmp4 {
                     full(b, b"trex", 0, 0, |b| put(b, &[id, 1, 0, 0, 0]));
                 }
             });
+            chpl_at = b.len() as u64;
+            boxed(b, b"free", |b| b.resize(b.len() + CHPL_RESERVE - 8, 0));
         });
-        let mut file = File::create(path)?;
         file.write_all(&head)?;
-        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, end: 0, codec: video.codec })
+        Ok(Self { file, waiting: (0..=audio_tracks).map(|_| Vec::new()).collect(), start: None, piece_start: 0, pieces: 0, written: head.len() as u64, index: Vec::new(), length_at, chpl_at, marks: Vec::new(), end: 0, codec: video.codec, pcm })
+    }
+
+    /// Sets file-relative bookmark timestamps (100 ns units) to embed as MP4
+    /// `udta/chpl` chapter markers when `finish` is called.
+    pub fn set_marks(&mut self, marks: &[i64]) {
+        self.marks = marks.iter().copied().filter(|&m| m >= 0).collect();
+        self.marks.sort_unstable();
+        self.marks.dedup();
     }
 
     /// Adds a packet. Packets before the first video keyframe are skipped: a file
@@ -158,21 +181,34 @@ impl Fmp4 {
                 let scale = if slot == 0 { VIDEO_SCALE } else { AUDIO_SCALE };
                 let ticks = |time: i64| (time.max(0) as u64 * scale + SECOND as u64 / 2) / SECOND as u64;
                 boxed(b, b"traf", |b| {
-                    // 0x020000: offsets are counted from the start of this moof.
-                    full(b, b"tfhd", 0, 0x02_0000, |b| put(b, &[slot as u32 + 1]));
-                    full(b, b"tfdt", 1, 0, |b| b.extend_from_slice(&ticks(samples[0].pts).to_be_bytes()));
-                    // Flags: data offset, and for each sample its duration, size and flags.
-                    full(b, b"trun", 0, 0x0701, |b| {
-                        put(b, &[samples.len() as u32]);
-                        offsets.push((b.len(), slot));
-                        put(b, &[0u32]);
-                        for (n, sample) in samples.iter().enumerate() {
-                            // A sample lasts until the next one starts; the last, as long as it says.
-                            let ends = samples.get(n + 1).map_or(sample.pts + sample.duration, |next| next.pts);
-                            let depends = if sample.key { 0x0200_0000u32 } else { 0x0101_0000 };
-                            put(b, &[(ticks(ends) - ticks(sample.pts)) as u32, sample.data.len() as u32, depends]);
-                        }
-                    });
+                    if slot > 0 && self.pcm {
+                        // Uncompressed 16-bit stereo PCM (`sowt`): 1 MP4 sample = 1 stereo frame (4 bytes, 1 tick at 48 kHz).
+                        // Using `tfhd` default sample duration/size/flags keeps `trun` to 20 bytes instead of per-frame entries.
+                        let total_frames: usize = samples.iter().map(|s| s.data.len() / 4).sum();
+                        full(b, b"tfhd", 0, 0x02_0038, |b| put(b, &[slot as u32 + 1, 1, 4, 0x0200_0000]));
+                        full(b, b"tfdt", 1, 0, |b| b.extend_from_slice(&ticks(samples[0].pts).to_be_bytes()));
+                        full(b, b"trun", 0, 0x0001, |b| {
+                            put(b, &[total_frames as u32]);
+                            offsets.push((b.len(), slot));
+                            put(b, &[0u32]);
+                        });
+                    } else {
+                        // 0x020000: offsets are counted from the start of this moof.
+                        full(b, b"tfhd", 0, 0x02_0000, |b| put(b, &[slot as u32 + 1]));
+                        full(b, b"tfdt", 1, 0, |b| b.extend_from_slice(&ticks(samples[0].pts).to_be_bytes()));
+                        // Flags: data offset, and for each sample its duration, size and flags.
+                        full(b, b"trun", 0, 0x0701, |b| {
+                            put(b, &[samples.len() as u32]);
+                            offsets.push((b.len(), slot));
+                            put(b, &[0u32]);
+                            for (n, sample) in samples.iter().enumerate() {
+                                // A sample lasts until the next one starts; the last, as long as it says.
+                                let ends = samples.get(n + 1).map_or(sample.pts + sample.duration, |next| next.pts);
+                                let depends = if sample.key { 0x0200_0000u32 } else { 0x0101_0000 };
+                                put(b, &[(ticks(ends) - ticks(sample.pts)) as u32, sample.data.len() as u32, depends]);
+                            }
+                        });
+                    }
                 });
             }
         });
@@ -223,6 +259,41 @@ impl Fmp4 {
         self.file.write_all(&tail)?;
         let milliseconds = (self.end.max(0) as u64 * 1000) / SECOND as u64;
         self.file.seek_write(&milliseconds.to_be_bytes(), self.length_at)?;
+        if !self.marks.is_empty() {
+            let mut udta = Vec::new();
+            let mut entries = Vec::new();
+            // Overhead: udta(8) + chpl(8) + ver/flags(4) + reserved(4) + count(1) = 25 bytes.
+            // Leave either 0 or >= 8 bytes for the trailing `free` padding box.
+            let mut used = 25usize;
+            for (i, &pts) in self.marks.iter().take(255).enumerate() {
+                let label = format!("Bookmark {}", i + 1);
+                let need = 9 + label.len();
+                if used + need > CHPL_RESERVE || (CHPL_RESERVE - (used + need) > 0 && CHPL_RESERVE - (used + need) < 8) {
+                    break;
+                }
+                used += need;
+                entries.push((pts.max(0) as u64, label));
+            }
+            if !entries.is_empty() {
+                boxed(&mut udta, b"udta", |b| {
+                    full(b, b"chpl", 1, 0, |b| {
+                        put(b, &[0u32]);
+                        b.push(entries.len() as u8);
+                        for (ticks, label) in &entries {
+                            b.extend_from_slice(&ticks.to_be_bytes());
+                            b.push(label.len() as u8);
+                            b.extend_from_slice(label.as_bytes());
+                        }
+                    });
+                });
+                let rem = CHPL_RESERVE - udta.len();
+                if rem >= 8 {
+                    boxed(&mut udta, b"free", |b| b.resize(b.len() + rem - 8, 0));
+                }
+                debug_assert_eq!(udta.len(), CHPL_RESERVE);
+                self.file.seek_write(&udta, self.chpl_at)?;
+            }
+        }
         self.file.sync_all()
     }
 }
@@ -256,7 +327,7 @@ fn full(b: &mut Vec<u8>, name: &[u8; 4], version: u8, flags: u32, body: impl FnO
 }
 
 /// One track's description. `video` is `None` for an audio track.
-fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>, name: &str) {
+fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>, name: &str, pcm: bool) {
     boxed(b, b"trak", |b| {
         // Flags 7: enabled, in the movie, in the preview.
         full(b, b"tkhd", 0, 7, |b| {
@@ -297,6 +368,7 @@ fn track(b: &mut Vec<u8>, id: u32, scale: u32, video: Option<&VideoFormat>, name
                         put(b, &[1]);
                         match video {
                             Some(video) => picture_entry(b, video),
+                            None if pcm => pcm_sound_entry(b),
                             None => sound_entry(b),
                         }
                     });
@@ -327,31 +399,20 @@ fn picture_entry(b: &mut Vec<u8>, video: &VideoFormat) {
         b.extend_from_slice(&[0, 1]);
         b.extend_from_slice(&[0; 32]);
         b.extend_from_slice(&[0, 0x18, 0xFF, 0xFF]);
-        let sets = |kind: u8| units(&video.header).filter(move |unit| unit_kind(unit, video.codec) == kind).collect::<Vec<_>>();
         match video.codec {
             Codec::H264 => boxed(b, b"avcC", |b| b.extend_from_slice(&avc_config(&video.header))),
-            Codec::Av1 => boxed(b, b"av1C", |b| {
-                b.extend_from_slice(&av1_summary(&video.header));
-                b.extend_from_slice(&video.header);
-            }),
-            Codec::Hevc => boxed(b, b"hvcC", |b| {
-                // Profile, tier and level: twelve bytes that sit right after the
-                // SPS's two-byte unit header and its first byte.
-                let level = sets(33).first().map(|sps| unescaped(&sps[2..])).filter(|sps| sps.len() >= 13).map_or(vec![1; 12], |sps| sps[1..13].to_vec());
-                b.push(1);
-                b.extend_from_slice(&level);
-                // No tiles to speak of, 4:2:0, 8 bits, one layer, lengths are 4 bytes.
-                b.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, 0xF8, 0xF8, 0, 0, 0x0F, 3]);
-                for kind in [32, 33, 34] {
-                    let units = sets(kind);
-                    b.push(0x80 | kind);
-                    b.extend_from_slice(&(units.len() as u16).to_be_bytes());
-                    for unit in units {
-                        b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
-                        b.extend_from_slice(unit);
-                    }
-                }
-            }),
+            Codec::Av1 => boxed(b, b"av1C", |b| b.extend_from_slice(&av1_config(&video.header, video.hdr))),
+            Codec::Hevc => boxed(b, b"hvcC", |b| b.extend_from_slice(&hevc_config(&video.header, video.hdr))),
+        }
+        if video.hdr {
+            // ISO/IEC 14496-12 `colr` (nclx): BT.2020 primaries (9), ST.2084 PQ (16), BT.2020 NCL matrix (9), studio range.
+            boxed(b, b"colr", |b| {
+                b.extend_from_slice(b"nclx");
+                b.extend_from_slice(&9u16.to_be_bytes());
+                b.extend_from_slice(&16u16.to_be_bytes());
+                b.extend_from_slice(&9u16.to_be_bytes());
+                b.push(0);
+            });
         }
     });
 }
@@ -375,6 +436,15 @@ fn sound_entry(b: &mut Vec<u8>) {
     });
 }
 
+fn pcm_sound_entry(b: &mut Vec<u8>) {
+    boxed(b, b"sowt", |b| {
+        b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1]);
+        put(b, &[0, 0]);
+        b.extend_from_slice(&[0, 2, 0, 16, 0, 0, 0, 0]);
+        put(b, &[(AUDIO_SCALE as u32) << 16]);
+    });
+}
+
 /// How to decode an H.264 stream, from its parameter sets: what MP4 keeps in its
 /// "avcC" box, and what a live stream sends before its first picture.
 pub(crate) fn avc_config(header: &[u8]) -> Vec<u8> {
@@ -393,6 +463,39 @@ pub(crate) fn avc_config(header: &[u8]) -> Vec<u8> {
         b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
         b.extend_from_slice(unit);
     }
+    b
+}
+
+/// Builds the ISO/IEC 14496-15 `hvcC` configuration payload from Annex B VPS/SPS/PPS units.
+pub(crate) fn hevc_config(header: &[u8], hdr: bool) -> Vec<u8> {
+    let sets = |kind: u8| units(header).filter(move |unit| unit_kind(unit, Codec::Hevc) == kind).collect::<Vec<_>>();
+    let level = sets(33).first().map(|sps| unescaped(&sps[2..])).filter(|sps| sps.len() >= 13).map_or(vec![1; 12], |sps| sps[1..13].to_vec());
+    let mut b = Vec::with_capacity(64 + header.len());
+    b.push(1);
+    b.extend_from_slice(&level);
+    let depth = if hdr { 0xFA } else { 0xF8 };
+    b.extend_from_slice(&[0xF0, 0, 0xFC, 0xFD, depth, depth, 0, 0, 0x0F, 3]);
+    for kind in [32, 33, 34] {
+        let found = sets(kind);
+        b.push(0x80 | kind);
+        b.extend_from_slice(&(found.len() as u16).to_be_bytes());
+        for unit in found {
+            b.extend_from_slice(&(unit.len() as u16).to_be_bytes());
+            b.extend_from_slice(unit);
+        }
+    }
+    b
+}
+
+/// Builds the AV1 `av1C` configuration record from the sequence header OBU.
+pub(crate) fn av1_config(header: &[u8], hdr: bool) -> Vec<u8> {
+    let mut summary = av1_summary(header);
+    if hdr {
+        summary[2] |= 0x40;
+    }
+    let mut b = Vec::with_capacity(4 + header.len());
+    b.extend_from_slice(&summary);
+    b.extend_from_slice(header);
     b
 }
 
@@ -446,7 +549,7 @@ fn av1_summary(sequence_header: &[u8]) -> [u8; 4] {
     [0x81, (profile << 5 | level) as u8, (tier << 7) as u8 | 0x0C, 0]
 }
 
-fn annex_b_to_avcc(stream: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn annex_b_to_avcc(stream: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     let mut i = 0;
     let mut unit_start: Option<usize> = None;
@@ -524,7 +627,7 @@ mod tests {
     fn a_recording_is_a_header_then_pieces_then_an_index() {
         let path = std::env::temp_dir().join(format!("kaleido-fmp4-test-{}.mp4", std::process::id()));
         // A made-up H.264 header: one SPS (type 7), one PPS (type 8).
-        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE] };
+        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
         let mut file = Fmp4::create(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()]).unwrap();
         // Three and a half seconds at 10 fps, a keyframe each second, with sound on both tracks.
         for frame in 0..35i64 {
@@ -569,7 +672,7 @@ mod tests {
         assert_eq!(av1_summary(&header), [0x81, 0x08, 0x0C, 0]);
 
         let path = std::env::temp_dir().join(format!("kaleido-av1-test-{}.mp4", std::process::id()));
-        let video = VideoFormat { codec: Codec::Av1, size: (1280, 720), header: header.to_vec() };
+        let video = VideoFormat { codec: Codec::Av1, size: (1280, 720), header: header.to_vec(), hdr: false };
         let mut file = Fmp4::create(&path, &video, &[]).unwrap();
         file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: picture.into() }).unwrap();
         file.finish().unwrap();
@@ -591,5 +694,58 @@ mod tests {
         assert_eq!(annex_b_to_avcc(&stream).unwrap(), [0, 0, 0, 2, 9, 0xF0, 0, 0, 0, 3, 0x67, 1, 2, 0, 0, 0, 1, 0x65]);
         assert_eq!(annex_b_to_avcc(&[0, 0, 0, 2, 0x65, 1]), None);
         assert_eq!(unescaped(&[1, 0, 0, 3, 0, 0, 3, 1]), [1, 0, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn hdr10_video_writes_colr_nclx_and_10bit_hvcc() {
+        let path = std::env::temp_dir().join(format!("kaleido-hdr10-test-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::Hevc, size: (1920, 1080), header: vec![0, 0, 0, 1, 64, 1, 0, 0, 0, 1, 66, 1, 0, 0, 0, 1, 68, 1], hdr: true };
+        let mut file = Fmp4::create(&path, &video, &[]).unwrap();
+        file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 60, key: true, data: vec![0, 0, 0, 1, 38, 1, 9].into() }).unwrap();
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let colr = bytes.windows(8).position(|w| w == b"colrnclx").expect("HDR10 colr nclx box");
+        assert_eq!(&bytes[colr + 8..colr + 15], &[0, 9, 0, 16, 0, 9, 0]);
+        let hvcc = bytes.windows(4).position(|w| w == b"hvcC").expect("hvcC box");
+        assert_eq!(&bytes[hvcc + 21..hvcc + 23], &[0xFA, 0xFA], "10-bit luma/chroma flags");
+    }
+
+    #[test]
+    fn chapters_are_embedded_in_moov_udta_chpl_and_read_back() {
+        let path = std::env::temp_dir().join(format!("kaleido-chpl-test-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
+        let mut file = Fmp4::create(&path, &video, &[]).unwrap();
+        file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND, key: true, data: vec![0, 0, 0, 1, 0x65, 1].into() }).unwrap();
+        file.set_marks(&[25_000_000, 120_000_000]);
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        // Box boundaries must still sum exactly to the file size.
+        let names: Vec<String> = boxes(&bytes).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["ftyp", "moov", "moof", "mdat", "mfra"]);
+        let chapters = crate::probe::parse_mp4_chapters(&bytes);
+        assert_eq!(chapters, [std::time::Duration::from_millis(2500), std::time::Duration::from_secs(12)]);
+    }
+
+    #[test]
+    fn pcm_lossless_audio_writes_sowt_and_compact_trun() {
+        let path = std::env::temp_dir().join(format!("kaleido-pcm-test-{}.mp4", std::process::id()));
+        let video = VideoFormat { codec: Codec::H264, size: (1280, 720), header: vec![0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xEE], hdr: false };
+        let mut file = Fmp4::create_with_options(&path, &video, &["Everything".to_owned(), "Microphone".to_owned()], true, false).unwrap();
+        file.write(&Packet { track: Track::Video, pts: 0, duration: SECOND / 10, key: true, data: vec![0, 0, 0, 1, 0x65, 1].into() }).unwrap();
+        // 480 stereo 16-bit frames = 1920 bytes (10 ms at 48 kHz).
+        file.write(&Packet { track: Track::Audio(0), pts: 0, duration: SECOND / 100, key: true, data: vec![0x12u8; 1920].into() }).unwrap();
+        file.write(&Packet { track: Track::Audio(1), pts: 0, duration: SECOND / 100, key: true, data: vec![0x34u8; 1920].into() }).unwrap();
+        file.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(boxes(&bytes).into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["ftyp", "moov", "moof", "mdat", "mfra"]);
+        assert!(bytes.windows(4).any(|w| w == b"sowt"), "PCM sample entry must use sowt");
+        assert!(!bytes.windows(4).any(|w| w == b"mp4a"), "PCM file must not write mp4a");
+        // Audio track tfhd sets default duration=1, size=4, flags=0x02000000 (tfhd flags 0x020038).
+        let audio_tfhd = bytes.windows(16).position(|w| &w[0..4] == b"tfhd" && u32::from_be_bytes(w[4..8].try_into().unwrap()) == 0x02_0038).expect("PCM tfhd");
+        assert_eq!(u32::from_be_bytes(bytes[audio_tfhd + 12..audio_tfhd + 16].try_into().unwrap()), 1);
+        assert_eq!(u32::from_be_bytes(bytes[audio_tfhd + 16..audio_tfhd + 20].try_into().unwrap()), 4);
     }
 }

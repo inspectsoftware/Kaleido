@@ -23,6 +23,9 @@ pub struct Voice {
     /// goes on: by how many dB at most. 9 is light, 18 strong. `None`: off.
     /// It delays the microphone by 11 ms.
     pub suppress: Option<f32>,
+    /// Neural noise suppression (RNNoise): removes both steady noise and
+    /// transients such as keyboard clicks and mouse taps. Delays by 10 ms.
+    pub neural_suppress: bool,
     /// Tone: dB added to the bass (under about 200 Hz), to the voice's middle
     /// (around 1.5 kHz) and to the treble (over about 6 kHz).
     pub tone: [f32; 3],
@@ -58,13 +61,14 @@ pub struct Processor {
     /// The sound being held back by the delay.
     held: VecDeque<[f32; 2]>,
     cleaner: Cleaner,
+    neural: Option<NeuralCleaner>,
     tone: Tone,
 }
 
 impl Default for Processor {
     fn default() -> Self {
         // The gate starts shut: the first thing recorded should not be a burst of room noise.
-        Self { loudness: 0.0, gate: 0.0, squeeze: 1.0, limit: 1.0, talk: 1.0, quiet_for: u32::MAX / 2, held: VecDeque::new(), cleaner: Cleaner::default(), tone: Tone::default() }
+        Self { loudness: 0.0, gate: 0.0, squeeze: 1.0, limit: 1.0, talk: 1.0, quiet_for: u32::MAX / 2, held: VecDeque::new(), cleaner: Cleaner::default(), neural: None, tone: Tone::default() }
     }
 }
 
@@ -73,7 +77,9 @@ impl Processor {
     /// talk key says right now.
     pub fn run(&mut self, voice: &Voice, open: bool, frames: &mut [[f32; 2]]) {
         let delay = (voice.delay.as_secs_f32() * RATE) as usize;
-        if let Some(most) = voice.suppress {
+        if voice.neural_suppress {
+            self.neural.get_or_insert_with(NeuralCleaner::new).run(frames);
+        } else if let Some(most) = voice.suppress {
             self.cleaner.run(most, frames);
         }
         self.tone.run(voice.tone, frames);
@@ -349,6 +355,158 @@ fn filter(kind: usize, hertz: f32, db: f32) -> [f32; 5] {
     };
     [b[0] / a[0], b[1] / a[0], b[2] / a[0], a[1] / a[0], a[2] / a[0]]
 }
+
+struct NeuralCleaner {
+    states: [Box<nnnoiseless::DenoiseState<'static>>; 2],
+    coming: Vec<[f32; 2]>,
+    going: VecDeque<[f32; 2]>,
+}
+
+impl NeuralCleaner {
+    fn new() -> Self {
+        let frame = nnnoiseless::DenoiseState::FRAME_SIZE;
+        Self {
+            states: [nnnoiseless::DenoiseState::new(), nnnoiseless::DenoiseState::new()],
+            coming: Vec::with_capacity(frame * 2),
+            going: vec![[0.0; 2]; frame].into(),
+        }
+    }
+
+    fn run(&mut self, frames: &mut [[f32; 2]]) {
+        let size = nnnoiseless::DenoiseState::FRAME_SIZE;
+        self.coming.extend_from_slice(frames);
+        while self.coming.len() >= size {
+            let (mut in_l, mut in_r) = ([0f32; nnnoiseless::DenoiseState::FRAME_SIZE], [0f32; nnnoiseless::DenoiseState::FRAME_SIZE]);
+            let (mut out_l, mut out_r) = ([0f32; nnnoiseless::DenoiseState::FRAME_SIZE], [0f32; nnnoiseless::DenoiseState::FRAME_SIZE]);
+            for i in 0..size {
+                // RNNoise operates on 16-bit PCM scale floats (-32768..32767).
+                in_l[i] = self.coming[i][0] * 32767.0;
+                in_r[i] = self.coming[i][1] * 32767.0;
+            }
+            self.states[0].process_frame(&mut out_l, &in_l);
+            self.states[1].process_frame(&mut out_r, &in_r);
+            for i in 0..size {
+                self.going.push_back([(out_l[i] / 32767.0).clamp(-1.0, 1.0), (out_r[i] / 32767.0).clamp(-1.0, 1.0)]);
+            }
+            self.coming.drain(..size);
+        }
+        for frame in frames {
+            *frame = self.going.pop_front().unwrap_or_default();
+        }
+    }
+}
+
+/// Detects sustained microphone loudness spikes (shouts, laughter, hype moments)
+/// to trigger automatic bookmarks while ignoring short transients like coughs or
+/// keyboard taps.
+pub struct SpikeDetector {
+    held: usize,
+    cooldown: usize,
+}
+
+impl Default for SpikeDetector {
+    fn default() -> Self {
+        Self { held: 0, cooldown: 0 }
+    }
+}
+
+impl SpikeDetector {
+    /// Feeds processed stereo 48 kHz frames and returns `true` when loudness stays
+    /// at or above `threshold_db` for at least 350 ms outside the 15 s cooldown.
+    pub fn feed(&mut self, threshold_db: Option<f32>, frames: &[[f32; 2]]) -> bool {
+        let Some(threshold) = threshold_db else {
+            self.held = 0;
+            self.cooldown = self.cooldown.saturating_sub(frames.len());
+            return false;
+        };
+        const HOLD_SAMPLES: usize = (0.35 * RATE) as usize;
+        const COOLDOWN_SAMPLES: usize = (15.0 * RATE) as usize;
+        let mut triggered = false;
+        for chunk in frames.chunks(480) {
+            let n = chunk.len();
+            if self.cooldown > 0 {
+                self.cooldown = self.cooldown.saturating_sub(n);
+                self.held = 0;
+                continue;
+            }
+            let sum_sq: f32 = chunk.iter().map(|f| f[0] * f[0] + f[1] * f[1]).sum();
+            let rms = (sum_sq / (2 * n) as f32).sqrt();
+            if db(rms) >= threshold {
+                self.held += n;
+                if self.held >= HOLD_SAMPLES {
+                    self.held = 0;
+                    self.cooldown = COOLDOWN_SAMPLES;
+                    triggered = true;
+                }
+            } else {
+                self.held = self.held.saturating_sub(n * 2);
+            }
+        }
+        triggered
+    }
+}
+
+/// Smoothly attenuates system/game/music audio while speech is active on the
+/// microphone, then restores full gain after a short hold.
+pub struct Ducker {
+    env: f32,
+    gain: f32,
+    hold: u32,
+}
+
+impl Default for Ducker {
+    fn default() -> Self {
+        Self { env: 0.0, gain: 1.0, hold: 0 }
+    }
+}
+
+impl Ducker {
+    /// Applies smooth sidechain attenuation driven by processed microphone `mic`
+    /// frames to every buffer in `targets`. `duck_db` is negative dB (`-6.0`, `-12.0`);
+    /// `None` disables ducking and smoothly releases back to unity.
+    pub fn apply(&mut self, duck_db: Option<f32>, mic: &[[f32; 2]], targets: &mut [&mut [[f32; 2]]]) {
+        let Some(reduction) = duck_db.filter(|d| d.is_finite() && *d < -0.1) else {
+            self.hold = 0;
+            self.env = 0.0;
+            if (self.gain - 1.0).abs() < 1e-4 {
+                self.gain = 1.0;
+                return;
+            }
+            let s_rel = step(150.0);
+            for i in 0..mic.len() {
+                self.gain += (1.0 - self.gain) * s_rel;
+                for buf in targets.iter_mut() {
+                    if let Some(f) = buf.get_mut(i) {
+                        f[0] *= self.gain;
+                        f[1] *= self.gain;
+                    }
+                }
+            }
+            return;
+        };
+        let threshold = level(-32.0);
+        let floor = level(reduction.clamp(-24.0, 0.0));
+        let (s_env, s_att, s_rel) = (step(30.0), step(25.0), step(400.0));
+        let hold_samples = (0.25 * RATE) as u32;
+        for (i, frame) in mic.iter().enumerate() {
+            let peak = frame[0].abs().max(frame[1].abs());
+            self.env = peak.max(self.env * (1.0 - s_env));
+            if self.env >= threshold {
+                self.hold = hold_samples;
+            } else {
+                self.hold = self.hold.saturating_sub(1);
+            }
+            let wanted = if self.hold > 0 { floor } else { 1.0 };
+            self.gain += (wanted - self.gain) * if wanted < self.gain { s_att } else { s_rel };
+            for buf in targets.iter_mut() {
+                if let Some(f) = buf.get_mut(i) {
+                    f[0] *= self.gain;
+                    f[1] *= self.gain;
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +657,63 @@ mod tests {
         assert!((level_of(1500.0, [0.0, 3.0, 0.0]) - 3.0).abs() < 0.4);
         assert!(level_of(100.0, [0.0, 3.0, 0.0]).abs() < 0.3 && level_of(12_000.0, [0.0, 3.0, 0.0]).abs() < 0.3);
         assert!(level_of(1000.0, [0.0; 3]).abs() < 0.01, "with nothing set, nothing is touched");
+    }
+
+    #[test]
+    fn neural_suppression_removes_broadband_noise_and_keeps_finite() {
+        let voice = Voice { neural_suppress: true, ..Default::default() };
+        let mut processor = Processor::default();
+        let mut noisy = hiss(2.0);
+        let before = rms(&noisy[48_000..]);
+        noisy.chunks_mut(480).for_each(|piece| processor.run(&voice, true, piece));
+        let after = rms(&noisy[48_000..]);
+        assert!(noisy.iter().all(|f| f[0].is_finite() && f[1].is_finite()));
+        assert!(db(after) < db(before) - 10.0, "noise went from {:.1} to {:.1} dB", db(before), db(after));
+    }
+
+    #[test]
+    fn spike_detector_ignores_brief_pops_triggers_on_sustained_shout_and_cools_down() {
+        let mut det = SpikeDetector::default();
+        let tone = |amp: f32, ms: usize| -> Vec<[f32; 2]> {
+            let n = (RATE as usize * ms) / 1000;
+            (0..n).map(|i| [amp * (i as f32 * 0.13).sin(); 2]).collect()
+        };
+        // Quiet speech (-30 dB) never triggers at -12 dB.
+        assert!(!det.feed(Some(-12.0), &tone(0.03, 1000)));
+        // Brief loud pop (120 ms at -3 dB) is ignored.
+        assert!(!det.feed(Some(-12.0), &tone(0.7, 120)));
+        assert!(!det.feed(Some(-12.0), &tone(0.0, 500)));
+        // Sustained loud shout (450 ms) triggers once.
+        assert!(det.feed(Some(-12.0), &tone(0.7, 450)));
+        // Inside 15 s cooldown: does not re-trigger.
+        assert!(!det.feed(Some(-12.0), &tone(0.7, 500)));
+        // Advance 15.5 s of silence, then shout again: triggers again.
+        assert!(!det.feed(Some(-12.0), &tone(0.0, 15_500)));
+        assert!(det.feed(Some(-12.0), &tone(0.7, 450)));
+    }
+
+    #[test]
+    fn ducker_attenuates_during_speech_and_releases_after_pause() {
+        let mut ducker = Ducker::default();
+        let mut game = vec![[0.5f32; 2]; 48_000];
+        let silent = vec![[0.0f32; 2]; 48_000];
+        ducker.apply(Some(-12.0), &silent, &mut [&mut game[..]]);
+        assert!((peak(&game) - 0.5).abs() < 0.01, "silence must not duck game audio");
+
+        let speech: Vec<[f32; 2]> = (0..48_000).map(|i| [0.3 * (i as f32 * 0.13).sin(); 2]).collect();
+        let mut game = vec![[0.5f32; 2]; 48_000];
+        for (m, g) in speech.chunks(480).zip(game.chunks_mut(480)) {
+            ducker.apply(Some(-12.0), m, &mut [g]);
+        }
+        let ducked_db = db(peak(&game[24_000..]) / 0.5);
+        assert!((ducked_db + 12.0).abs() < 0.6, "expected ~-12 dB ducking, got {ducked_db:.2} dB");
+
+        let mut after = vec![[0.5f32; 2]; 96_000];
+        let pause = vec![[0.0f32; 2]; 96_000];
+        for (m, g) in pause.chunks(480).zip(after.chunks_mut(480)) {
+            ducker.apply(Some(-12.0), m, &mut [g]);
+        }
+        assert!(peak(&after[..4800]) < 0.25, "hold should prevent instant pumping");
+        assert!(peak(&after[80_000..]) > 0.46, "should release back near unity");
     }
 }

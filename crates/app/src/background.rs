@@ -13,7 +13,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
-        System::LibraryLoader::GetModuleHandleW,
+        System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
         UI::{
             Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey},
             Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW},
@@ -43,6 +43,9 @@ const TRAY_CALLBACK: u32 = WM_APP + 5;
 /// Windows is shutting down, or an installer asked us to close. Set from the
 /// hidden window's own message handler, which has nowhere else to put it.
 static ENDING: AtomicBool = AtomicBool::new(false);
+/// `WM_COPYDATA` tag for CLI `--cmd <action>` messages forwarded by a second instance.
+const COPYDATA_CMD: usize = 0x4B44_0001;
+static CLI_COMMANDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// What the window shares with the background thread.
 #[derive(Clone, Default)]
@@ -55,9 +58,13 @@ pub struct Shared {
     pub clip: Arc<AtomicU64>,
     /// The user asked for the window, from the tray or by starting Kaleido again.
     pub show: Arc<AtomicBool>,
-    /// The view the window should open on when it shows, as `State::side` + 1;
+    /// The view the window should open on when it shows, as `Page::of_view` + 1;
     /// 0 leaves it as it was. Set by the overlay's Gallery and Settings.
     pub show_view: Arc<AtomicUsize>,
+    /// The window's Overlay button: open the overlay, or put it away.
+    pub overlay_asked: Arc<AtomicBool>,
+    /// The window's "Discord sees": open the switcher for the mouse.
+    pub choose_asked: Arc<AtomicBool>,
     /// The programs muted for the stream, for the switcher.
     pub stage_muted: Arc<Mutex<Vec<String>>>,
     /// How long instant replay keeps, in seconds, for the overlay.
@@ -97,15 +104,25 @@ pub struct Shared {
     pub switch_keys: Arc<Mutex<[String; 3]>>,
     /// The pairs the switcher offers, the one used last first.
     pub stage_pairs: Arc<Mutex<Vec<String>>>,
-    /// Optional tab to switch to when showing the window (0 Studio, 1 Suite, 2 Library).
-    pub open_tab: Arc<Mutex<Option<usize>>>,
     /// Current output folder, for "Open recordings folder" in the tray menu.
     pub folder: Arc<Mutex<std::path::PathBuf>>,
+    /// One-off drag-to-snip region screenshot requested from hotkey or tray menu.
+    pub snip: Arc<AtomicBool>,
+    /// One-off drag-to-OCR text capture requested from hotkey, tray menu or API.
+    pub ocr: Arc<AtomicBool>,
+    /// Live stream toggle requested via remote API or CLI `--cmd`.
+    pub stream_toggle: Arc<AtomicBool>,
+    /// Per-game automatic profile switching rules `(program, profile_name)`.
+    pub profile_rules: Arc<Mutex<Vec<(String, String)>>>,
+    /// Profile name requested by automatic per-game switching for the UI thread to load.
+    pub switch_profile: Arc<Mutex<Option<String>>>,
+    /// Scene name requested via remote API or CLI `--cmd scene:<name>` for the UI thread to switch.
+    pub switch_scene: Arc<Mutex<Option<String>>>,
 }
 
 /// The action number that opens the output window's switcher for the mouse:
 /// in the overlay and the tray menu. Not a hotkey: the switcher has keys of its own.
-pub const CHOOSE: usize = 21;
+pub const CHOOSE: usize = 23;
 
 /// A program's name for a message: its open window's, or its file's.
 fn program_name(program: &str) -> String {
@@ -129,9 +146,30 @@ pub fn hand_over_to_running() -> bool {
     }
 }
 
+/// Forwards a `--cmd <action>` CLI string to a running Kaleido instance via `WM_COPYDATA`.
+pub fn send_cli_command(cmd: &str) -> bool {
+    unsafe {
+        let Ok(running) = FindWindowW(class(), None) else { return false };
+        let bytes = cmd.as_bytes();
+        let copy = COPYDATASTRUCT { dwData: COPYDATA_CMD, cbData: bytes.len() as u32, lpData: bytes.as_ptr() as *mut _ };
+        SendMessageTimeoutW(running, WM_COPYDATA, WPARAM(0), LPARAM(&copy as *const _ as isize), SMTO_ABORTIFHUNG, 2000, None).0 != 0
+    }
+}
+
 unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if message == WM_CLOSE || (message == WM_ENDSESSION && wparam.0 != 0) {
         ENDING.store(true, Relaxed);
+        return LRESULT(0);
+    }
+    if message == WM_COPYDATA {
+        let copy = unsafe { &*(lparam.0 as *const COPYDATASTRUCT) };
+        if copy.dwData == COPYDATA_CMD && copy.cbData > 0 && copy.cbData <= 4096 && !copy.lpData.is_null() {
+            let bytes = unsafe { std::slice::from_raw_parts(copy.lpData as *const u8, copy.cbData as usize) };
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                CLI_COMMANDS.lock().unwrap().push(text.to_owned());
+                return LRESULT(1);
+            }
+        }
         return LRESULT(0);
     }
     if message == TRAY {
@@ -167,6 +205,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
         // The keys as they are registered now; empty while none are.
         let mut registered: Vec<(String, Option<(u32, u32)>)> = Vec::new();
         let mut auto = crate::auto::Auto::default();
+        let mut last_profile: Option<String> = None;
         let mut looked = Instant::now();
         let mut mark = crate::mark::Mark::new();
         let mut overlay = crate::overlay::Overlay::new();
@@ -199,6 +238,13 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             }
         };
 
+        let toggle_overlay = |overlay: &mut Option<crate::overlay::Overlay>| {
+            let failed = match overlay {
+                Some(overlay) => overlay.toggle().err(),
+                None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
+            };
+            shared.events.lock().unwrap().extend(failed.map(Event::Failed));
+        };
         let act = |action: usize| match action {
             1 => engine.send(Command::SaveClip { last: Duration::from_secs(shared.clip.load(Relaxed)) }),
             2 => engine.send(Command::Record(engine.snapshot().recording.is_none())),
@@ -226,6 +272,8 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                 Some(sound) => engine.send(Command::Sound(sound)),
                 None => shared.events.lock().unwrap().push(Event::Failed(format!("Sound {} has no file yet (Alerts page)", action - 16))),
             },
+            21 => shared.snip.store(true, Relaxed),
+            22 => shared.ocr.store(true, Relaxed),
             _ => {}
         };
         while !shared.stop.load(Relaxed) {
@@ -264,26 +312,37 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             if looked.elapsed() >= Duration::from_secs(1) {
                 looked = Instant::now();
                 let mode = shared.auto.load(Relaxed);
+                let rules = shared.profile_rules.lock().unwrap().clone();
+                let need_front = mode != 0 || auto.active() || !rules.is_empty();
+                let front = need_front.then(kaleido_engine::foreground).flatten();
                 if mode != 0 || auto.active() {
                     let listed = shared.auto_list.lock().unwrap().clone();
-                    let front = kaleido_engine::foreground();
                     if let Some(on) = auto.step(mode, &listed, front.as_ref(), engine.snapshot().recording.is_some(), kaleido_engine::running) {
                         engine.send(Command::Record(on));
                     }
                 }
+                if let Some(front) = &front {
+                    if let Some(prof) = crate::state::match_profile_rule(&rules, &front.program) {
+                        if last_profile.as_deref() != Some(prof) {
+                            last_profile = Some(prof.to_owned());
+                            *shared.switch_profile.lock().unwrap() = Some(prof.to_owned());
+                            wake();
+                        }
+                    }
+                }
+            }
+            if shared.overlay_asked.swap(false, Relaxed) {
+                toggle_overlay(&mut overlay);
+            }
+            if shared.choose_asked.swap(false, Relaxed) {
+                choose_open = true;
             }
             let mut message = MSG::default();
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 // The low word of lParam says what happened to the icon.
                 let click = message.lParam.0 as u32 & 0xFFFF;
                 match message.message {
-                    WM_HOTKEY if message.wParam.0 == 12 => {
-                        let failed = match &mut overlay {
-                            Some(overlay) => overlay.toggle().err(),
-                            None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
-                        };
-                        shared.events.lock().unwrap().extend(failed.map(Event::Failed));
-                    }
+                    WM_HOTKEY if message.wParam.0 == 12 => toggle_overlay(&mut overlay),
                     WM_HOTKEY => act(message.wParam.0),
                     TRAY | TRAY_CALLBACK if matches!(click, WM_LBUTTONUP | WM_LBUTTONDBLCLK) => {
                         shared.show.store(true, Relaxed);
@@ -297,12 +356,8 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                         let clip_secs = shared.clip.load(Relaxed);
                         match menu(window, &snap, replay_on, mic_on, clip_secs, &registered, &switch_text(&shared)) {
                             MENU_OPEN => shared.show.store(true, Relaxed),
-                            MENU_SUITE => {
-                                *shared.open_tab.lock().unwrap() = Some(1);
-                                shared.show.store(true, Relaxed);
-                            }
                             MENU_LIBRARY => {
-                                *shared.open_tab.lock().unwrap() = Some(2);
+                                shared.show_view.store(2, Relaxed);
                                 shared.show.store(true, Relaxed);
                             }
                             MENU_TOGGLE_REPLAY => {
@@ -311,13 +366,7 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                             MENU_TOGGLE_MIC => {
                                 shared.switches.lock().unwrap().flipped.push("audio.mic");
                             }
-                            MENU_OVERLAY => {
-                                let failed = match &mut overlay {
-                                    Some(overlay) => overlay.toggle().err(),
-                                    None => Some("This Windows cannot keep the overlay out of recordings, so it is not shown: that needs Windows 10 version 2004 or later".to_owned()),
-                                };
-                                shared.events.lock().unwrap().extend(failed.map(Event::Failed));
-                            }
+                            MENU_OVERLAY => toggle_overlay(&mut overlay),
                             MENU_FOLDER => {
                                 let folder = shared.folder.lock().unwrap().clone();
                                 if !folder.as_os_str().is_empty() {
@@ -362,6 +411,12 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
             if ENDING.swap(false, Relaxed) {
                 shared.quit.store(true, Relaxed);
                 wake();
+            }
+            let cli_cmds = std::mem::take(&mut *CLI_COMMANDS.lock().unwrap());
+            for raw in cli_cmds {
+                if let Some(cmd) = crate::api::parse_command(&raw) {
+                    crate::api::dispatch(&cmd, &engine, &shared, &wake);
+                }
             }
             let events = engine.events();
             if !events.is_empty() {
@@ -469,7 +524,6 @@ fn keys_hint(shared: &Shared) -> String {
 // Above every hotkey number.
 const MENU_OPEN: usize = 100;
 const MENU_QUIT: usize = 101;
-const MENU_SUITE: usize = 102;
 const MENU_LIBRARY: usize = 103;
 const MENU_TOGGLE_REPLAY: usize = 104;
 const MENU_TOGGLE_MIC: usize = 105;
@@ -497,7 +551,6 @@ unsafe fn menu(
         let Ok(menu) = CreatePopupMenu() else { return 0 };
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open Kaleido"));
         let _ = SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SUITE, w!("Open Suite"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_LIBRARY, w!("Open Library"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
@@ -512,6 +565,8 @@ unsafe fn menu(
         }
         let _ = AppendMenuW(menu, MF_STRING, 3, &label("Screenshot", key_of(3)));
         let _ = AppendMenuW(menu, MF_STRING, 5, &label("Screenshot window", key_of(5)));
+        let _ = AppendMenuW(menu, MF_STRING, 21, &label("Screenshot region", key_of(21)));
+        let _ = AppendMenuW(menu, MF_STRING, 22, &label("Copy text from screen (OCR)", key_of(22)));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
         let _ = AppendMenuW(menu, MF_STRING | if replay_on { MF_CHECKED } else { MF_UNCHECKED }, MENU_TOGGLE_REPLAY, w!("Instant Replay"));

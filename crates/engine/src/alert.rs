@@ -41,22 +41,27 @@ pub enum Place {
     BottomRight,
 }
 
-/// A picture to show: which file, for how long, where, and how large.
+/// A picture or short video stinger to show: which file, for how long, where,
+/// how large, and whether to remove a green-screen background.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Alert {
-    /// A PNG, JPEG, BMP or GIF file. An animated GIF plays, over and over.
+    /// A PNG, JPEG, BMP, GIF, or MP4/MOV/WebM video stinger. Animations loop.
     pub file: PathBuf,
     pub seconds: f32,
     pub place: Place,
     /// The picture's height as a share of the video's height: 0.3 is a third.
     pub size: f32,
+    /// Remove bright green backgrounds with spill suppression.
+    pub chroma_key: bool,
 }
 
 /// The longest side a picture is kept at. Larger ones are scaled down as they
-/// are read: a long GIF at full size would take hundreds of megabytes.
+/// are read: a long GIF or video stinger at full size would take hundreds of megabytes.
 const LARGEST: u32 = 1080;
 /// The most GIF frames kept.
 const MOST_FRAMES: usize = 400;
+/// The most video stinger frames kept (~10 seconds at 30 fps).
+const MOST_VIDEO_FRAMES: usize = 300;
 /// The gap between a picture and the edge, as a share of the video's height.
 const MARGIN: f32 = 0.04;
 
@@ -85,7 +90,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// reading it is said through `fail`.
 pub fn show(board: &Board, alert: Alert, fail: impl Fn(String) + Send + 'static) {
     let board = board.clone();
-    let _ = std::thread::Builder::new().name("kaleido-alert".into()).spawn(move || match read(&alert.file) {
+    let _ = std::thread::Builder::new().name("kaleido-alert".into()).spawn(move || match read(&alert.file, alert.chroma_key) {
         Ok(picture) if !picture.frames.is_empty() => {
             *board.lock().unwrap() = Some(Arc::new(Showing { id: NEXT.fetch_add(1, Relaxed), picture, alert, since: Instant::now() }));
         }
@@ -216,8 +221,115 @@ unsafe fn fitted(factory: &IWICImagingFactory, size: (u32, u32), bgra: Vec<u8>) 
     }
 }
 
-/// Reads a picture file, every frame of a GIF put together as a browser shows it.
-fn read(file: &Path) -> Result<Picture> {
+/// Whether `file` is a video stinger format decoded via Media Foundation instead of WIC.
+fn is_video_path(file: &Path) -> bool {
+    file.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "webm" | "mkv" | "wmv" | "avi"))
+}
+
+/// Removes bright green backgrounds from premultiplied BGRA pixels with smooth
+/// edge feathering and green spill suppression.
+fn apply_green_chroma_key(bgra: &mut [u8]) {
+    for px in bgra.chunks_exact_mut(4) {
+        let a = px[3] as f32 / 255.0;
+        if a <= 0.001 {
+            continue;
+        }
+        let inv = 1.0 / a;
+        let b = (px[0] as f32 / 255.0 * inv).min(1.0);
+        let g = (px[1] as f32 / 255.0 * inv).min(1.0);
+        let r = (px[2] as f32 / 255.0 * inv).min(1.0);
+        let rb_max = r.max(b);
+        let excess = g - rb_max;
+        if excess <= 0.06 || g < 0.25 {
+            continue;
+        }
+        let key = ((excess - 0.08) / 0.20).clamp(0.0, 1.0);
+        let new_a = a * (1.0 - key);
+        let clean_g = g.min(rb_max + (g - rb_max) * (1.0 - key).min(0.5));
+        px[0] = (b * new_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[1] = (clean_g * new_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[2] = (r * new_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        px[3] = (new_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+}
+
+/// Decodes a short MP4/MOV/WebM video stinger into premultiplied BGRA frames via
+/// Media Foundation's `IMFSourceReader`, capped at `LARGEST` px and `MOST_VIDEO_FRAMES`.
+fn read_video(file: &Path, chroma_key: bool) -> Result<Picture> {
+    use windows::Win32::Media::MediaFoundation::*;
+    crate::reader::media_foundation();
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let mut attrs = None;
+        MFCreateAttributes(&mut attrs, 1)?;
+        let attrs = attrs.unwrap();
+        attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file.as_os_str()), &attrs)?;
+        let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+        let out_type = MFCreateMediaType()?;
+        out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+        reader.SetCurrentMediaType(stream, None, &out_type)?;
+        let cur = reader.GetCurrentMediaType(stream)?;
+        let packed = cur.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let (src_w, src_h) = ((packed >> 32) as u32, (packed & 0xFFFF_FFFF) as u32);
+        if src_w == 0 || src_h == 0 {
+            return Ok(Picture { width: 0, height: 0, frames: Vec::new() });
+        }
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let mut kept = (src_w, src_h);
+        let mut frames: Vec<(Vec<u8>, Duration)> = Vec::new();
+        let mut prev_ts: Option<i64> = None;
+
+        while frames.len() < MOST_VIDEO_FRAMES {
+            let (mut flags, mut ts, mut sample) = (0u32, 0i64, None);
+            reader.ReadSample(stream, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample))?;
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                break;
+            }
+            let Some(sample) = sample else { continue };
+            let buffer = sample.ConvertToContiguousBuffer()?;
+            let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+            buffer.Lock(&mut ptr, None, Some(&mut len))?;
+            let need = (src_w * src_h * 4) as usize;
+            let raw = if (len as usize) >= need {
+                std::slice::from_raw_parts(ptr as *const u8, need).to_vec()
+            } else {
+                Vec::new()
+            };
+            let _ = buffer.Unlock();
+            if raw.len() != need {
+                continue;
+            }
+            let mut bgra = raw;
+            for px in bgra.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+            let (size_kept, mut bgra) = fitted(&factory, (src_w, src_h), bgra)?;
+            kept = size_kept;
+            if chroma_key {
+                apply_green_chroma_key(&mut bgra);
+            }
+            if let Some(prev) = prev_ts {
+                let delta_ms = ((ts - prev).max(160_000) / 10_000).min(1000) as u64;
+                if let Some(last) = frames.last_mut() {
+                    last.1 = Duration::from_millis(delta_ms);
+                }
+            }
+            prev_ts = Some(ts);
+            frames.push((bgra, Duration::from_millis(33)));
+        }
+        Ok(Picture { width: kept.0, height: kept.1, frames })
+    }
+}
+
+/// Reads a picture, GIF, or video stinger file, optionally applying green-screen chroma key.
+fn read(file: &Path, chroma_key: bool) -> Result<Picture> {
+    if is_video_path(file) {
+        return read_video(file, chroma_key);
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -226,7 +338,10 @@ fn read(file: &Path) -> Result<Picture> {
         let gif = decoder.GetContainerFormat()? == GUID_ContainerFormatGif;
         if !gif || count <= 1 {
             let (size, bgra) = pixels(&factory, &decoder.GetFrame(0)?.cast()?)?;
-            let (size, bgra) = fitted(&factory, size, bgra)?;
+            let (size, mut bgra) = fitted(&factory, size, bgra)?;
+            if chroma_key {
+                apply_green_chroma_key(&mut bgra);
+            }
             return Ok(Picture { width: size.0, height: size.1, frames: vec![(bgra, Duration::from_secs(3600))] });
         }
         // A GIF's frames are pieces laid onto a canvas, each saying what becomes
@@ -239,7 +354,7 @@ fn read(file: &Path) -> Result<Picture> {
             height = number(&whole, w!("/logscrdesc/Height")).unwrap_or(height);
         }
         let mut canvas = vec![0u8; (width * height * 4) as usize];
-        let mut frames = Vec::new();
+        let mut frames: Vec<(Vec<u8>, Duration)> = Vec::new();
         // The size the frames are kept at, once scaled to fit.
         let mut kept = (width, height);
         let mut after: Option<(u32, (u32, u32), (u32, u32), Vec<u8>)> = None;
@@ -257,7 +372,10 @@ fn read(file: &Path) -> Result<Picture> {
             let before = if disposal == 3 { canvas.clone() } else { Vec::new() };
             let (size, part) = pixels(&factory, &frame.cast()?)?;
             lay(&mut canvas, width, height, &part, size, at);
-            let (size_kept, bgra) = fitted(&factory, (width, height), canvas.clone())?;
+            let (size_kept, mut bgra) = fitted(&factory, (width, height), canvas.clone())?;
+            if chroma_key {
+                apply_green_chroma_key(&mut bgra);
+            }
             kept = size_kept;
             frames.push((bgra, delay));
             after = Some((disposal, size, at, before));
@@ -448,5 +566,20 @@ mod tests {
         clear(&mut canvas, 3, 2, (2, 1), (1, 1));
         assert_eq!(&canvas[16..24], &[0; 8]);
         assert_eq!(&canvas[0..4], &[9, 9, 9, 9], "outside the piece nothing changed");
+    }
+
+    #[test]
+    fn video_extensions_and_chroma_key_work() {
+        assert!(is_video_path(Path::new("stinger.mp4")));
+        assert!(is_video_path(Path::new("intro.WEBM")));
+        assert!(is_video_path(Path::new("alert.mov")));
+        assert!(!is_video_path(Path::new("logo.png")));
+        assert!(!is_video_path(Path::new("anim.gif")));
+
+        let mut px = vec![0, 255, 0, 255, 20, 30, 240, 255, 255, 255, 255, 255];
+        apply_green_chroma_key(&mut px);
+        assert_eq!(px[3], 0, "pure green screen pixel becomes transparent");
+        assert_eq!(&px[4..8], &[20, 30, 240, 255], "red foreground stays opaque");
+        assert_eq!(&px[8..12], &[255, 255, 255, 255], "white foreground stays untouched");
     }
 }

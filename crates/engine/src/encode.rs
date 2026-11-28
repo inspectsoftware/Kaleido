@@ -5,16 +5,16 @@ use std::{
     collections::VecDeque,
     mem::ManuallyDrop,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}},
         mpsc::{Receiver, Sender, channel},
     },
     thread::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use windows::{
     Win32::{
-        Foundation::E_OUTOFMEMORY,
+        Foundation::{E_OUTOFMEMORY, ERROR_TIMEOUT},
         Graphics::Direct3D11::ID3D11Texture2D,
         Media::MediaFoundation::*,
         System::{
@@ -56,7 +56,11 @@ impl Codec {
 
 /// The hardware encoders Windows offers for a codec, on any GPU.
 unsafe fn candidates(codec: Codec) -> Result<Vec<IMFActivate>> {
-    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
+    unsafe { candidates_for(codec, false) }
+}
+
+unsafe fn candidates_for(codec: Codec, hdr: bool) -> Result<Vec<IMFActivate>> {
+    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: if hdr { MFVideoFormat_P010 } else { MFVideoFormat_NV12 } };
     let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: codec.format() };
     unsafe {
         let (mut list, mut count) = (std::ptr::null_mut(), 0);
@@ -87,12 +91,16 @@ pub fn codecs() -> Vec<Codec> {
 /// in 20 s beside a game and a build). A few in line cost nothing but a moment.
 const WAITING: usize = 3;
 
+const DRAIN_LIMIT: Duration = Duration::from_secs(10);
+const DROP_DRAIN_LIMIT: Duration = Duration::from_millis(500);
+
 struct State {
     wanted: u32,
     waiting: VecDeque<(IMFSample, i64)>,
     sent: VecDeque<(i64, Instant)>,
     header: Option<Vec<u8>>,
     failed: Option<Error>,
+    drained: bool,
 }
 
 struct Core {
@@ -139,6 +147,7 @@ pub struct Encoder {
     size: (u32, u32),
     fps: u32,
     bitrate: u32,
+    hdr: bool,
 }
 
 /// Rate control mode for video encoding.
@@ -147,24 +156,32 @@ pub enum RateControl {
     #[default]
     Cbr,
     Vbr,
+    /// Constant quality (CQP/ICQ), 1 to 100 (higher is better quality).
+    Quality(u32),
 }
 
 impl Encoder {
     /// Finds a hardware encoder that works with the capture device. Each one only
     /// accepts a device on its own GPU, so on a two-GPU laptop the first few can fail.
+    #[allow(dead_code)]
     pub fn new(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32) -> Result<Self> {
         Self::new_with_mode(manager, codec, size, fps, bitrate, RateControl::Cbr)
     }
 
-    /// Same as `new`, with explicit CBR or VBR rate control (used by Suite export).
+    /// Same as `new`, with explicit CBR or VBR rate control (used by offline export).
     pub fn new_with_mode(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl) -> Result<Self> {
+        Self::new_with_hdr(manager, codec, size, fps, bitrate, rate_control, false)
+    }
+
+    /// Same as `new_with_mode`, optionally encoding 10-bit P010 HDR10 (BT.2020 PQ).
+    pub fn new_with_hdr(manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl, hdr: bool) -> Result<Self> {
         let mut last_error = Error::from(MF_E_TOPO_CODEC_NOT_FOUND);
         if RUNNING.load(Relaxed) >= LIMIT.load(Relaxed) {
             return Err(E_OUTOFMEMORY.into());
         }
         unsafe {
-            for candidate in candidates(codec)? {
-                match Self::start(&candidate, manager, codec, size, fps, bitrate, rate_control) {
+            for candidate in candidates_for(codec, hdr)? {
+                match Self::start(&candidate, manager, codec, size, fps, bitrate, rate_control, hdr) {
                     Ok(encoder) => return Ok(encoder),
                     Err(e) => {
                         last_error = e;
@@ -176,7 +193,8 @@ impl Encoder {
         Err(last_error)
     }
 
-    unsafe fn start(candidate: &IMFActivate, manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl) -> Result<Self> {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn start(candidate: &IMFActivate, manager: &IMFDXGIDeviceManager, codec: Codec, size: (u32, u32), fps: u32, bitrate: u32, rate_control: RateControl, hdr: bool) -> Result<Self> {
         unsafe {
             let (mut text, mut length) = (PWSTR::null(), 0);
             candidate.GetAllocatedString(&MFT_FRIENDLY_NAME_Attribute, &mut text, &mut length)?;
@@ -193,16 +211,26 @@ impl Encoder {
                 let mode = match rate_control {
                     RateControl::Cbr => eAVEncCommonRateControlMode_CBR.0 as u32,
                     RateControl::Vbr => eAVEncCommonRateControlMode_UnconstrainedVBR.0 as u32,
+                    RateControl::Quality(_) => eAVEncCommonRateControlMode_Quality.0 as u32,
                 };
                 let _ = options.SetValue(&CODECAPI_AVEncCommonRateControlMode, &number(mode));
                 let _ = options.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &number(bitrate));
+                match rate_control {
+                    RateControl::Vbr => {
+                        let _ = options.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &number(bitrate.saturating_add(bitrate / 2)));
+                    }
+                    RateControl::Quality(q) => {
+                        let _ = options.SetValue(&CODECAPI_AVEncCommonQuality, &number(q.clamp(1, 100)));
+                    }
+                    RateControl::Cbr => {}
+                }
                 // A keyframe every two seconds: the grain at which a clip can start.
                 let _ = options.SetValue(&CODECAPI_AVEncMPVGOPSize, &number(fps * 2));
                 // No B-frames, so packets leave in the order they are shown.
                 let _ = options.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &number(0));
                 let _ = options.SetValue(&CODECAPI_AVLowLatencyMode, &flag(true));
                 // Above 120 fps there are under 8 ms for a frame: ask for the fastest preset.
-                // For real-time CBR capture at lower rates, avoid heavy driver default presets.
+                // For real-time capture at lower rates, avoid heavy driver default presets.
                 if fps > 120 {
                     let _ = options.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &number(0));
                 } else if rate_control == RateControl::Cbr {
@@ -210,23 +238,22 @@ impl Encoder {
                 }
             }
 
-            let output = video_type(codec.format(), size, fps)?;
+            let output = video_type_hdr(codec.format(), size, fps, hdr)?;
             output.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
             match codec {
                 Codec::H264 => output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?,
-                Codec::Hevc => output.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?,
-                // Its one 8-bit profile is what an encoder gives unasked.
+                Codec::Hevc => output.SetUINT32(&MF_MT_MPEG2_PROFILE, if hdr { eAVEncH265VProfile_Main_420_10.0 } else { eAVEncH265VProfile_Main_420_8.0 } as u32)?,
                 Codec::Av1 => {}
             }
             transform.SetOutputType(0, &output, 0)?;
-            transform.SetInputType(0, &video_type(MFVideoFormat_NV12, size, fps)?, 0)?;
+            transform.SetInputType(0, &video_type_hdr(if hdr { MFVideoFormat_P010 } else { MFVideoFormat_NV12 }, size, fps, hdr)?, 0)?;
 
             let info = transform.GetOutputStreamInfo(0)?;
             let provides = (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32;
             let events = Events(transform.cast()?);
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
-            let state = State { wanted: 0, waiting: VecDeque::new(), sent: VecDeque::new(), header: None, failed: None };
+            let state = State { wanted: 0, waiting: VecDeque::new(), sent: VecDeque::new(), header: None, failed: None, drained: false };
             let core = Arc::new(Core {
                 transform,
                 transform_lock: Mutex::new(()),
@@ -243,7 +270,7 @@ impl Encoder {
             let for_thread = core.clone();
             let thread = std::thread::Builder::new().name("kaleido-encoder".into()).spawn(move || listen(for_thread, events, sender)).ok();
             RUNNING.fetch_add(1, Relaxed);
-            Ok(Self { core, packets, thread, name, codec, size, fps, bitrate })
+            Ok(Self { core, packets, thread, name, codec, size, fps, bitrate, hdr })
         }
     }
 
@@ -298,7 +325,7 @@ impl Encoder {
             sample.SetSampleDuration(duration)?;
             sample
         };
-        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             let queued = {
                 let mut state = self.core.state.lock().unwrap();
@@ -322,32 +349,50 @@ impl Encoder {
             if Instant::now() >= deadline {
                 return Err(Error::from(E_OUTOFMEMORY));
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
-    /// Drains remaining packets after all offline frames have been pushed.
+    /// Finishes every frame handed in so far and collects the packets: waits for
+    /// the frames still in line to go in, tells the encoder the stream has ended,
+    /// and waits until it says it has drained. Err if the encoder fails, or has
+    /// not drained within ten seconds.
     pub fn drain(&mut self, packets: &mut Vec<Packet>) -> Result<()> {
-        let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while !self.core.state.lock().unwrap().waiting.is_empty() && Instant::now() < deadline {
-            packets.extend(self.packets.try_iter());
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        unsafe {
-            let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-            let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
-        }
-        let mut quiet = Instant::now();
-        while quiet.elapsed() < std::time::Duration::from_millis(120) && Instant::now() < deadline {
-            let before = packets.len();
-            packets.extend(self.packets.try_iter());
-            if packets.len() > before {
-                quiet = Instant::now();
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(5));
+        self.drain_within(packets, DRAIN_LIMIT)
+    }
+
+    fn drain_within(&mut self, packets: &mut Vec<Packet>, limit: Duration) -> Result<()> {
+        let deadline = Instant::now() + limit;
+        self.collect_until(packets, deadline, limit, |state| state.waiting.is_empty())?;
+        {
+            let _guard = self.core.transform_lock.lock().unwrap();
+            unsafe {
+                let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+                self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
             }
         }
-        self.core.state.lock().unwrap().failed.take().map_or(Ok(()), Err)
+        self.collect_until(packets, deadline, limit, |state| state.drained)
+    }
+
+    fn collect_until(&mut self, packets: &mut Vec<Packet>, deadline: Instant, limit: Duration, done: impl Fn(&State) -> bool) -> Result<()> {
+        loop {
+            let finished = {
+                let mut state = self.core.state.lock().unwrap();
+                if let Some(why) = state.failed.take() {
+                    self.core.has_failed.store(false, Release);
+                    return Err(why);
+                }
+                done(&state)
+            };
+            packets.extend(self.packets.try_iter());
+            if finished {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::new(ERROR_TIMEOUT.to_hresult(), format!("The encoder did not finish its last frames within {} s.", limit.as_secs_f32())));
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     /// Asks for a keyframe soon, so that a paused recording can go on without
@@ -359,6 +404,22 @@ impl Encoder {
                 let _ = options.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &number(1));
             }
         }
+    }
+
+    /// Dynamically updates target video bitrate on the fly via `ICodecAPI` (best effort),
+    /// used by adaptive stream bitrate control during congestion or recovery.
+    pub fn set_bitrate(&mut self, bitrate: u32) -> bool {
+        let clamped = bitrate.clamp(500_000, 100_000_000);
+        if let Ok(options) = self.core.transform.cast::<ICodecAPI>() {
+            let _guard = self.core.transform_lock.lock().unwrap();
+            unsafe {
+                if options.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &number(clamped)).is_ok() {
+                    self.bitrate = clamped;
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Collects the packets finished since the last call. Never waits.
@@ -387,14 +448,14 @@ impl Encoder {
     /// first keyframe has come out, because the header is only known then.
     pub fn format(&self) -> Option<crate::fmp4::VideoFormat> {
         let header = self.core.state.lock().unwrap().header.clone()?;
-        Some(crate::fmp4::VideoFormat { codec: self.codec, size: self.size, header })
+        Some(crate::fmp4::VideoFormat { codec: self.codec, size: self.size, header, hdr: self.hdr })
     }
 
     /// The same for Windows' file writer.
     pub fn stream_type(&self) -> Option<IMFMediaType> {
         let header = self.core.state.lock().unwrap().header.clone()?;
         unsafe {
-            let kind = video_type(self.codec.format(), self.size, self.fps).ok()?;
+            let kind = video_type_hdr(self.codec.format(), self.size, self.fps, self.hdr).ok()?;
             kind.SetUINT32(&MF_MT_AVG_BITRATE, self.bitrate).ok()?;
             if !header.is_empty() {
                 kind.SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &header).ok()?;
@@ -406,6 +467,12 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
+        // Shutdown leaves the frames in flight queued on Media Foundation's work
+        // queue, and NVIDIA's encoder runs them on its freed self once released.
+        let listening = self.thread.as_ref().is_some_and(|thread| !thread.is_finished());
+        if listening && !self.core.state.lock().unwrap_or_else(PoisonError::into_inner).drained {
+            let _ = self.drain_within(&mut Vec::new(), DROP_DRAIN_LIMIT);
+        }
         unsafe {
             let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
             let _ = self.core.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -557,6 +624,9 @@ fn listen(core: Arc<Core>, events: Events, packets: Sender<Packet>) {
             if need_feed { core.feed() } else { Ok(()) }
         } else if kind == METransformHaveOutput.0 as u32 {
             core.output(&mut reusable).map(|packet| drop(packet.map(|packet| packets.send(packet))))
+        } else if kind == METransformDrainComplete.0 as u32 {
+            core.state.lock().unwrap().drained = true;
+            Ok(())
         } else {
             Ok(())
         };
@@ -622,7 +692,13 @@ pub fn parameter_sets(stream: &[u8], codec: Codec) -> Vec<u8> {
 }
 
 /// A progressive, square-pixel, BT.709 video format.
+#[allow(dead_code)]
 pub fn video_type(subtype: GUID, size: (u32, u32), fps: u32) -> Result<IMFMediaType> {
+    video_type_hdr(subtype, size, fps, false)
+}
+
+/// A progressive, square-pixel, BT.709 (SDR) or BT.2020 PQ (HDR10) video format.
+pub fn video_type_hdr(subtype: GUID, size: (u32, u32), fps: u32, hdr: bool) -> Result<IMFMediaType> {
     unsafe {
         let kind = MFCreateMediaType()?;
         kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -631,9 +707,15 @@ pub fn video_type(subtype: GUID, size: (u32, u32), fps: u32) -> Result<IMFMediaT
         kind.SetUINT64(&MF_MT_FRAME_RATE, (fps as u64) << 32 | 1)?;
         kind.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
         kind.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
-        kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
-        kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
-        kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        if hdr {
+            kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT2020_10.0 as u32)?;
+            kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT2020.0 as u32)?;
+            kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_2084.0 as u32)?;
+        } else {
+            kind.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32)?;
+            kind.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32)?;
+            kind.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32)?;
+        }
         kind.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32)?;
         Ok(kind)
     }

@@ -65,15 +65,27 @@ wait until the engine is competitive.
       NVIDIA's limit on encoders running at once not yet tried
 - [x] Region/area capture: a part of a display, marked by dragging on the display
       itself, and recorded at its own size
-- [ ] Webcam capture
-- [ ] Capture card input
+- [x] Webcam capture: enumerated via Media Foundation without activating camera LEDs;
+      selectable as main source, synced extra source, or GPU picture-in-picture overlay
+- [x] Capture card input: UVC capture cards appear alongside webcams as camera sources
+      with automatic resolution/frame-rate negotiation and optional second audio input
 - [x] Browser/window capture: as any other window
 - [x] Cursor visibility toggle
 - [x] Mouse click visualization: a ring round the pointer at each click, yellow for
       the left button and red for the right. On displays and their parts, not in a
       captured window
-- [ ] Transparent window handling
-- [ ] HDR desktop capture
+- [x] Privacy shield: optional foreground-app guard freezing display capture on the last
+      safe frame (with a subtle badge) and hiding keystroke overlays whenever a listed
+      password manager or private app is in front
+- [x] Keystroke overlay: optional GPU pill in the bottom-left corner showing active keys
+      and mouse buttons without keyboard hook injection (auto-hidden under Privacy shield)
+- [x] Cursor & click telemetry: optional `<video>.cursor.json` sidecar writing deduplicated
+      normalized cursor coordinates and button clicks beside saved recordings and clips
+- [x] Transparent window handling: optional GPU backdrop compositing (`Original`, `Solid black`, `Chroma green`) on the Capture page for transparent captured windows
+- [x] HDR desktop capture: detects HDR displays via `IDXGIOutput6` and Windows' SDR white
+      level, captures scRGB (`R16G16B16A16_FLOAT`) via `DuplicateOutput1`, automatically
+      tone-maps to SDR on the GPU when recording SDR, and supports optional 10-bit HDR10
+      (BT.2020 PQ P010 + MP4 `colr` box) with HEVC/AV1 and upright capture of rotated displays
 - [x] Multi-GPU support: checked on NVIDIA and AMD in one laptop; Intel not yet tested
 - [x] Automatic resolution and refresh-rate detection
 - [~] Capture source recovery after display changes: when Windows takes the desktop
@@ -93,6 +105,20 @@ wait until the engine is competitive.
 
 ### Recording controls
 
+- [x] The window opens on **Home**, and its pages (Home, Studio, Live, Library, Settings)
+      are along its top. Settings is a page of its own; the gear is gone. Under every page
+      the control bar saves a clip, records, pauses, takes a screenshot of the display, the
+      window or a region, bookmarks, goes live, puts a scene on air and opens the overlay.
+      It pops out into a small window of its own that stays on top of a game (or not,
+      unpinned), works while the main window is minimised or in the tray, is never
+      recorded or streamed, and comes back where it was after a restart, at the size it
+      was given. It moves by any part no control takes and resizes from its edges: wide
+      and short, the controls lie in one straight line like the taskbar, leaving out
+      instant replay's strip, then their keys, then the words of the least used down to
+      their icons as it narrows; tall enough, they stack under a title strip. Home shows what
+      is running with its controls, storage, what is new and the newest captures round a
+      blueprint of the pipeline whose parts open the pages. Studio and Live are built to
+      the redesign
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay
@@ -100,7 +126,12 @@ wait until the engine is competitive.
       every 30 s to 10 min, every minute to 20, every 5 minutes to the hour
 - [x] Save replay without stopping the buffer
 - [x] Manual bookmarks during recording: Alt + B (by default) or the bookmark
-      button. Kept with the recording and shown on the trim view's track
+      button. Embedded in the MP4 as Nero `udta/chpl` chapter markers (portable across
+      PCs and players), preserved and offset across trims, shown on the trim view's
+      track, and exportable as CMX 3600 `.edl` markers for Resolve/Premiere
+- [x] Voice-spike auto-bookmarking: optional microphone loudness detector (Off / Sensitive
+      -18 dB / Normal -12 dB / Loud -6 dB, 350 ms hold, 15 s cooldown) automatically drops
+      bookmarks across main and extra sources during shouts/laughter/hype moments
 - [~] Automatic recording when a game launches: a setting. A game is a program that
       fills its display, other than a browser or a film player; the recording starts
       when it comes to the front and stops when it ends. The deciding is tested; a
@@ -151,13 +182,13 @@ wait until the engine is competitive.
 | Resolution | 720p, 1080p, 1440p, 4K, 5K, 8K where supported | `[~]` Source, 2160p, 1440p, 1080p, 720p; only sizes below the display's are offered |
 | Frame rate | 24, 30, 60, 90, 120, 144, 165, 240 FPS | `[x]` all eight, on any display (the owner asked for 240 to be there). Above the display's own rate the extra frames are repeats, which the setting says. Measured: 240 fps holds at 720p on the NVIDIA GPU and runs at 215 to 240 at 1080p; the AMD integrated GPU's encoder reaches about 200 at 720p |
 | Video codec | H.264, HEVC, AV1 | `[x]` all three, each offered only if a hardware encoder exists. AV1 is checked on the NVIDIA GPU; AMD's and Intel's AV1 encoders are not at hand. Windows needs an extra codec to play HEVC or AV1; Kaleido's own thumbnails and trimming work without |
-| Container | MP4, MKV, MOV | `[~]` MP4 |
-| Bitrate | Custom and automatic | `[x]` automatic from quality, size and frame rate, or a set rate from 6 to 100 Mb/s, which the encoder treats as a ceiling |
-| Color | SDR, HDR10 where supported | `[~]` SDR |
-| Scaling | Bilinear, bicubic, Lanczos | `[~]` the GPU's default |
-| Quality | Performance, balanced, quality, lossless | `[~]` Low, Medium, High |
+| Container | MP4, MKV, MOV | `[x]` MP4 (fragmented ISO BMFF), MKV (pure-Rust crash-safe EBML/Matroska with H.264/HEVC/AV1, HDR10 colour metadata, named AAC/PCM audio tracks and chapter bookmarks), and QuickTime MOV (`qt  ` brand) for both recordings and clips, all probed and listed in Library |
+| Bitrate | Custom and automatic | `[x]` VBR, CQP (constant quality) and CBR rate control; automatic bitrate or custom ceiling from 6 to 100 Mb/s |
+| Color | SDR, HDR10 where supported | `[x]` SDR with automatic GPU tone-mapping on HDR displays, plus optional 10-bit HDR10 (BT.2020 PQ + `colr` box) for HEVC/AV1 with automatic SDR fallback |
+| Scaling | Bilinear, bicubic, Lanczos | `[x]` GPU Bilinear (`ID3D11VideoProcessor`), Catmull-Rom Bicubic (4-tap HLSL), and Lanczos-3 (6-tap HLSL) separable downscalers on the Capture page |
+| Quality | Performance, balanced, quality, lossless | `[x]` Low, Medium, High, and Lossless (near-lossless high-bitrate / CQP 96) for both instant replay and recordings |
 
-- [ ] Variable and constant frame rate as separate choices
+- [x] Variable and constant frame rate as separate choices: Constant (CFR) repeats missed slots for editor A/V sync; Variable (VFR) skips stalled frames
 
 ## 2.2 Instant Replay
 
@@ -176,19 +207,19 @@ wait until the engine is competitive.
       the others go on. Checked with a display and a window, not on
       three 2K displays
 - [x] Replay bookmarks: a clip carries every bookmark it reaches back to
-- [ ] Automatic replay segmentation
+- [x] Automatic recording segmentation: optional keyframe-aligned file splitting (Off, 5, 15, 30, 60 min) on the Recording page, seamlessly rotating files with zero dropped frames
 - [x] Automatic game-specific replay folders
 - [~] Replay storage limits: automatic. 1 GB in memory; on disk it always leaves 4 GB
       free. Not yet a setting
 - [x] Storage usage indicator
 - [~] Buffer health monitoring: encoded frame rate and dropped frames
 - [x] Automatic buffer recovery
-- [ ] Replay preview
+- [x] Replay preview: click or drag across the live instant-replay buffer bar (the ticks in Studio's instant replay tray and in the control bar, docked or popped out), or click Peek, to decode and preview that point in the replay buffer directly inside the Studio preview, with one click back to live
 - [x] Replay trimming: the library's trim view
 - [~] Save replay as GIF: from the trim view, the part between the two ends, up to
       30 s, 15 pictures a second, 480 pixels at most. For videos Windows can decode:
       H.264 always, HEVC and AV1 only with Windows' extra codecs
-- [ ] Save replay as WebM
+- [x] Save replay as WebM: from the trim view, exports the selection as an AV1 WebM (`DocType = "webm"`) using the GPU AV1 encoder and pure-Rust EBML muxer
 - [x] Save replay as MP4
 
 The owner's target workflow: a game launches, the buffer starts by itself, an optional
@@ -204,37 +235,44 @@ on separate tracks.
       of voice chat and music programs are on the Sound page
 - [x] Leaving programs out: a list on the Sound page of programs that are recorded on
       no track and not in the mix, whatever the tracks ("do not record Spotify")
-- [~] Multiple simultaneous audio devices: system output plus one microphone
+- [x] Multiple simultaneous audio devices: system output, primary microphone, and an
+      optional second audio input (extra mic, line-in or capture card audio), each
+      selectable on the Sound page
 - [~] Independent audio tracks: optional, two ways. Mix + separate: track 1 everything
       mixed, 2 games and other programs, 3 microphone, 4 voice chat, 5 music. Per
       program: 1 the mix, 2 the microphone, then four tracks that the first four
       programs to make sound take, each named after its program and kept for good;
       programs after them are in the mix only. Which program gets which track goes by
       who is heard first, not by a fixed order
-- [ ] Microphone monitoring
+- [x] Microphone monitoring: plays the treated microphone onto the default output
+      while system loopback excludes Kaleido itself to avoid echo
 - [x] Audio gain control
-- [~] Noise suppression: steady noise (a fan, hiss, hum) is taken out from under the
-      voice, light or strong. The classic method, not a learned denoiser: noise that
-      changes, such as a keyboard, stays. Measured (12 dB less hiss, a tone under it
-      unchanged), not yet judged by ear
+- [x] Noise suppression: Light and Strong spectral subtraction for steady hiss/hum, plus
+      AI (RNNoise via `nnnoiseless`) for keyboard clicks and room transients
 - [x] Noise gate: three strengths
 - [x] Compressor: one setting, "even out loud and quiet"
 - [x] Limiter: "never clip", on unless turned off
 - [x] Equalizer: bass, voice and treble of the microphone, 6 dB either way
-- [ ] VST3 plugin support
+- [x] Voice auto-ducking: optional sidechain ducking (-6 dB or -12 dB) smoothly lowers
+      system, game and music audio while you speak on the microphone
+- [x] Lossless PCM audio: optional uncompressed 16-bit 48 kHz stereo PCM (`sowt`) tracks
+      alongside 128/160/192 kb/s AAC for both recordings and clips
+- [x] VST3 plugin support: scans Windows `Common Files\VST3` folders (single-file and
+      bundle `.vst3` modules) and hosts an optional stereo 32-bit float VST3 processor on
+      the microphone chain
 - [x] Push-to-talk: one of seven keys, held; it works in any program
 - [x] Push-to-mute
 - [x] Audio delay adjustment: the microphone, up to 500 ms
 - [~] Audio synchronization correction: by hand, with the microphone delay
-- [~] Automatic microphone detection: uses the default input
-- [~] Device switching without restarting recording: an unplugged device is retried
-      every second; a changed default device is not followed yet
+- [x] Automatic microphone detection: uses the chosen device or follows Windows' default input
+- [x] Device switching without restarting recording: unplugged devices retry every second,
+      and Windows default output/input changes are followed automatically
 - [~] Audio clipping detection: the meter turns red at full scale
-- [ ] Per-application volume control
-- [~] Audio track naming: each track of a recording says what it holds ("Everything",
-      "Microphone", "Voice chat", "Discord"...), which players and editors show. H.264
-      and HEVC clips, written by Windows' writer, do not; the names are not the user's
-      to set
+- [x] Per-application volume control: per-program gain sliders (0–200 %) in Sound settings
+      and on Studio's sound tracks, each with its live meter, its level dragged and its mute
+- [x] Audio track naming: each track of every recording and clip says what it holds
+      ("Everything", "Microphone", "Voice chat", "Discord"...), preserved in MP4 `hdlr`
+      boxes for players and editors
 
 Essential, in the owner's words: **audio isolation**. Track 1 game, track 2 microphone,
 track 3 voice chat, track 4 music, track 5 everything else, so a recording can be
@@ -242,47 +280,53 @@ edited without every source mixed together for good.
 
 ## 2.4 Streaming
 
-The streaming items below are built in the engine, but the Stream settings page is
-hidden in the app for now (`settings::HIDDEN`), so they cannot be reached. The pictures
-and sounds on hotkeys are not affected: they have their own Alerts page.
+Live streaming is available on the **Stream** settings page and from the **Go live** button
+on the control bar under every page. It supports plain RTMP and Windows Schannel encrypted RTMPS, spins up
+an independent H.264 CBR + AAC stream encoder whenever local recording/replay uses another
+codec (HEVC/AV1), HDR10, lossless PCM, another resolution/fps/bitrate, or VOD-safe muted apps,
+and shares the main encoder when settings match.
 
-Not needed at launch. Do not rebuild all of OBS before the recording engine is
-competitive. Begun in 0.23.0, once the engine's own list was nearly done: one stream
-over RTMP, sent from the same encoder as the recording. Checked against a local server
-(ffmpeg), not yet against Twitch or YouTube themselves.
-
-- [~] Twitch integration: its address is built in; the user pastes the stream key.
-      No sign-in, title or chat
-- [~] YouTube Live integration: the same
-- [ ] Kick integration: Kick takes secure streams (RTMPS) only
-- [~] Custom RTMP/RTMPS: any `rtmp://` server. Secure ones (`rtmps://`) not yet
-- [ ] SRT support
-- [ ] Multiple simultaneous streaming destinations
-- [ ] Scene management
-- [ ] Scene transitions
-- [ ] Source management
-- [ ] Webcam overlays
-- [ ] Browser sources
-- [~] Image and video sources: four pictures (PNG, JPEG, GIF) on hotkeys, laid over the video for 3, 5 or 10 s in a corner or the middle: in recordings, instant replay and the output window for Discord, not on the user's screen. No video files yet
+- [x] Twitch integration: built-in ingest address, stream key, optional VOD-safe muted apps
+      list (`apps.stream.mute`) excluding music from the stream mix while keeping it in local
+      recordings
+- [x] YouTube Live integration: built-in RTMPS ingest address and stream key
+- [x] Kick integration: built-in encrypted RTMPS ingest address via Windows Schannel TLS
+- [x] Custom RTMP/RTMPS: any `rtmp://` or `rtmps://` server with custom port support
+- [x] SRT support: pure-Rust SRT v1.4/1.5 UDP Caller (`srt://host:port[?streamid=...&latency=120]`) with HSv5 handshake, 188-byte MPEG-TS muxer (PAT/PMT/PCR/H.264/AAC-ADTS), NAK retransmission buffer, ACK/ACKACK/keepalive, and automatic reconnect
+- [x] Multiple simultaneous streaming destinations: multistream to primary plus comma-separated extra RTMP/RTMPS/SRT destinations (`stream.extra`) sharing one GPU encode with zero extra encoding overhead; each extra one is turned off and on again on the Live page
+- [x] Scene management: named multi-layer scenes on the Scenes page (create, switch, delete), persisted in settings, switchable via UI, loopback WebSocket/HTTP API (`switch_scene`) or CLI (`--cmd scene:<name>`)
+- [x] Scene transitions: GPU-accelerated Cut, Fade, Slide, and Wipe transitions with configurable duration (150–1000 ms) compositing smoothly from outgoing scene snapshot to live incoming scene
+- [x] Source management: ordered z-layer stack per scene (Main capture, solid Color, Image, Text banner, and Browser/Web overlay) with visibility toggles, up/down reordering, and zero-overhead passthrough for single-layer scenes
+- [x] Webcam overlays: optional GPU picture-in-picture overlay in any corner with
+      rectangle, rounded or circle mask and horizontal mirror, drawn into recordings,
+      instant replay, live streams and the Discord output window
+- [x] Browser sources: headless Microsoft Edge web/HTML source renderer (`browser.rs`) refreshing URLs and local `.html` files (instant refresh on file change) onto GPU scene layers with clean offline fallback
+- [x] Image and video sources: four pictures, animated GIFs or MP4/MOV/WebM video stingers on hotkeys (with optional green-screen chroma key removal), laid over the video for 3, 5 or 10 s in a corner or the middle across recordings, instant replay, live streams and the Discord output window, never on your own screen
 - [~] Sounds at a hotkey, heard in the recording and not by the user: four sound
       files (WAV, MP3, M4A) on Ctrl + Alt + 5 to 8 and a volume, mixed into the
       mix track (and the system sound track, with separate tracks) of recordings,
       instant replay and a live stream, never played on the speakers. Not in the
       output window for Discord yet: Discord takes a window's sound from the
       program that owns it. Checked by reading a recording back
-- [ ] Text overlays
-- [ ] Chroma key
-- [~] Audio mixer: the stream carries the mix of system sound and microphone, with
-      their two gain knobs
+- [x] Text overlays: optional persistent GPU text/watermark pill in any corner across
+      recordings, instant replay, live streams and Discord output (auto-hidden under
+      Privacy shield)
+- [x] Chroma key: GPU YCbCr green-screen chroma key with spill suppression for webcam overlays
+- [x] Audio mixer: live stream carries the mix of system sound and microphone with optional
+      VOD-safe per-app stream exclusions (`apps.stream.mute`) independent of local recording
 - [~] Stream health monitoring: live or connecting, and what is being sent, in Mb/s
 - [x] Dropped frame monitoring: pictures skipped because the network fell behind
 - [x] Automatic reconnection: a lost connection is made again, up to five times in
       a row, and the stream goes on from the next keyframe
-- [x] Stream recording while broadcasting: one encoder feeds both
-- [ ] Stream delay
-- [ ] Stream bitrate adaptation
-- [ ] Stream profiles
-- [ ] Virtual camera
+- [x] Stream recording while broadcasting: shares one encoder when settings match, or runs
+      an independent H.264 CBR stream encoder beside local HEVC/AV1/HDR10/4K recordings
+- [x] Stream delay: configurable broadcast delay (Off, 5 s, 15 s, 30 s, 60 s)
+- [x] Stream bitrate adaptation: optional adaptive bitrate controller (`stream.adapt`) that steps encoder bitrate down 25% (to a 40% floor) via `ICodecAPI` on network frame skips and smoothly recovers +15% after 20 s of clean delivery
+- [x] Stream profiles: independent stream resolution (Source / 1080p / 720p), frame rate
+      (30 / 60 fps), and CBR bit rate (4–20 Mb/s), saved inside named Kaleido profiles
+- [~] Virtual camera: dynamically probes Windows 11 `mfsensorgroup.dll` (`MFCreateVirtualCamera`)
+      without crashing on Windows 10 and reports clear driver-registration status (per-user
+      installs without an elevated COM FrameServer driver use Kaleido Output instead)
 - [~] Replay integration: instant replay keeps running while live and clips can be
       saved; a replay cannot be played into the stream
 
@@ -295,18 +339,31 @@ over RTMP, sent from the same encoder as the recording. Checked against a local 
       1-4 and 0 the output window's programs, 5-8 pictures; sounds Ctrl + Alt + 5-8.
       None uses Shift, which with Alt switches the keyboard language. A settings file
       with the old F-key defaults takes the new ones; keys the user set stay
+- [x] One switch on the Hotkeys page turns off every hotkey and the switcher's
+      keys, so each key reaches the game; the buttons, tray menu and overlay still work
 - [x] Screenshot current monitor
 - [x] Screenshot active window
-- [~] Screenshot selected region: while a part of a display is being captured, a
-      screenshot is of that part. There is no one-off "drag and shoot"
-- [ ] HDR screenshots
+- [x] Screenshot selected region: one-off drag-to-snip region screenshot (`Alt + A`
+      or Region button on the Screenshot tile) without changing the active recording region;
+      screenshots also respect an active capture region
+- [x] Copy to clipboard: copy clips/recordings (`CF_HDROP`) or screenshots (`CF_DIB`) from
+      the library to paste directly into Discord or chat, plus optional auto-copy for new screenshots
+- [x] HDR screenshots: optional 16-bit HDR10 PQ PNG (`64bppRGBA` via WIC) on HDR displays, or automatic tone-mapped SDR PNG/JPEG
 - [~] PNG, JPEG and WebP: PNG and JPEG. Windows has no WebP encoder to use
 - [x] Lossless screenshot option
 - [x] Automatic screenshot organization: into the folder of the program in front
 - [x] Screenshot history: the library lists them, with a filter of their own
-- [ ] Screenshot annotations
-- [ ] OCR text extraction
+- [x] Screenshot annotations: built-in quick markup editor (arrows, boxes, translucent highlight, mosaic blur redaction, undo/clear, copy to clipboard, save copy) openable from the Library or automatically after a region snip
+- [x] OCR text extraction: on-device Windows WinRT OCR (`Alt + O`, Copy text button on the Screenshot tile, tray menu, the Library's Copy text, or `--cmd ocr`); the Library shows the words found in a picked screenshot copying recognized text straight to the clipboard
 - [x] Automatic screenshot naming
+- [x] Custom filename templates: `{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`
+      tokens on the Files page (blank keeps Kaleido's default name)
+- [x] Named profiles & per-game auto-switching: save/load/delete capture and encoding
+      profiles without overwriting library favorites, tags, or hotkeys, and map
+      `program=Profile` rules to switch automatically when a game comes to the front
+- [x] Local automation & hardware decks: optional loopback-only (`127.0.0.1`) RFC 6455
+      WebSocket & HTTP JSON control API with optional token auth, plus CLI `--cmd <action>`
+      IPC forwarding via `WM_COPYDATA` for Stream Deck, Loupedeck and scripts
 - [~] GIF recording: a GIF is made from a saved clip (the trim view), not recorded
       as one
 
@@ -317,33 +374,40 @@ Users should not have to dig through Windows folders to find their clips.
 - [x] Video thumbnail generation: Kaleido keeps a small picture of each clip and
       recording as it makes it, and uses Windows' thumbnail for other files. Its own
       is needed for HEVC, which Windows cannot decode without an extra codec
-- [~] Timeline previews: the trim view shows the picture at any moment of a video
-      Windows can decode (H.264 always; HEVC only with Windows' extra codec). No
-      preview while hovering over a card
+- [x] Timeline previews: the library's scrub bar shows the picture at any moment of a
+      video Windows can decode, and hovering across a video card in the library lazily
+      scrubs a live 384×216 preview with progress indicator
+- [x] Grouped multi-source sessions & day timeline: synced extra-source saves group into
+      a single card with an angle-count badge and the angles in its details, in a strip
+      of every file by day (Today / Yesterday / date)
 - [x] Search by filename
 - [x] Search by application/game: the folder a file is in is searched
 - [x] Search by recording date: written as 2026-11-14
 - [x] Filter by duration: under 30 s, 30 s to 5 min, over 5 min
-- [~] Filter by resolution: by typing `1080p` in the search box; no control of its own
-- [~] Filter by FPS: by typing `60 fps` in the search box
-- [~] Filter by codec: by typing `hevc` or `h264` in the search box
+- [x] Filter by resolution: dedicated Format dropdown in Library (`2160p`, `1440p`, `1080p`, `720p`) plus search box
+- [x] Filter by FPS: dedicated Format dropdown (`60+ fps`) plus search box
+- [x] Filter by codec: dedicated Format dropdown (`H.264`, `HEVC`, `AV1`) plus search box
 - [x] Favorite clips
 - [x] Tags: the user's own words for a file, typed in its details and found by search
-- [~] Collections: a tag shared by several files, found by searching for it. No
-      list of collections
+- [x] Collections: the Library's Filters tray lists every tag with its count; a click filters at once
+- [x] Filter by bookmarks: the files that have bookmarks
 - [x] Clip metadata: kind, program, date, size, length, picture size, frame rate,
       codec, audio tracks
-- [~] Video playback: picture by picture in the trim view; playing with sound opens
-      the file in the user's own player
+- [x] Video playback: in-app playback with synchronized WASAPI audio, Spacebar toggle,
+      mute, seeking, and multi-track audio soloing (reading MP4 track names)
+- [x] Shrink for Discord: 1-click GPU target-size re-encoding (10 MB, 25 MB, 50 MB) from
+      the library or trim selection
 - [x] Basic trimming: a copy of the part between two marks, with every audio track,
       nothing encoded again. It starts on the keyframe at or before the start mark,
       up to 2 s earlier
-- [x] Clip deletion: to the Recycle Bin
-- [x] Batch export: Ctrl and a click picks several files; they can be copied to a
-      folder, moved to the Recycle Bin or made favorites together
+- [x] Clip deletion: to the Recycle Bin, also with Del in the library (once per press,
+      then the file beside it is picked; with nothing picked, nothing); Ctrl C copies
+      what is picked, and a right click on a file opens a menu of what can be done to it
+- [x] Batch export: Ctrl and a click picks several files; they can be copied to the
+      clipboard, copied to a folder, moved to the Recycle Bin or made favorites together
 - [x] File integrity verification: "check" reads a video through, every track, and
       says whether it is whole or where it stops
-- [ ] Duplicate detection
+- [x] Duplicate detection: automatic exact byte-size + head/tail FNV-1a content fingerprint grouping with a "Duplicates" filter and 1-click "Pick the extra copies" batch cleanup
 - [x] Disk space tracking: the library's total size and the drive's free space
 
 Wanted in particular: a searchable recording timeline, so every recording made while

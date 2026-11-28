@@ -1,46 +1,56 @@
-//! Live streaming: sends the encoded video and the mixed sound to a streaming
-//! service over RTMP, the protocol Twitch, YouTube and most others take in.
+//! Live streaming: sends the encoded video and mixed AAC sound to a streaming
+//! service over RTMP or encrypted RTMPS (Windows Schannel), supporting Twitch,
+//! YouTube, Kick and custom servers with optional broadcast delay.
 //!
-//! The stream is one more taker of the packets the encoder already makes, so
-//! streaming costs no second encode. It has a thread of its own: a slow network
-//! holds up that thread, never capture. If the network falls more than two
-//! seconds behind, pictures are skipped up to the next keyframe; if the
-//! connection breaks, it is made again, up to five times in a row.
+//! It runs on a thread of its own: a slow network holds up that thread, never
+//! capture. If the network falls more than two seconds behind, pictures are
+//! skipped up to the next keyframe; if the connection breaks, it is made again,
+//! up to five times in a row.
 use crate::{
     fmp4::{VideoFormat, avc_config, units},
     pipeline::Shared,
     replay::{Packet, SECOND, Track},
+    tls::TlsStream,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, Read, Write},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed},
-        mpsc::{Receiver, Sender, channel},
+        mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
-/// Where a stream goes: `rtmp://host[:port]/app`, taken apart.
+/// Where a stream goes: `rtmp://` or `rtmps://host[:port]/app`, taken apart.
 #[derive(Clone, Debug, PartialEq)]
 struct Address {
+    tls: bool,
     host: String,
     port: u16,
     app: String,
 }
 
 fn address(url: &str) -> Option<Address> {
-    let rest = url.trim().strip_prefix("rtmp://")?;
+    let trimmed = url.trim();
+    let (tls, rest) = if let Some(rest) = trimmed.strip_prefix("rtmps://") {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix("rtmp://") {
+        (false, rest)
+    } else {
+        return None;
+    };
     let (place, app) = rest.split_once('/')?;
+    let default_port = if tls { 443 } else { 1935 };
     let (host, port) = match place.rsplit_once(':') {
         Some((host, port)) => (host, port.parse().ok()?),
-        None => (place, 1935),
+        None => (place, default_port),
     };
     let app = app.trim_end_matches('/');
-    (!host.is_empty() && !app.is_empty()).then(|| Address { host: host.to_owned(), port, app: app.to_owned() })
+    (!host.is_empty() && !app.is_empty()).then(|| Address { tls, host: host.to_owned(), port, app: app.to_owned() })
 }
 
 /// A value in AMF0, the little format RTMP's commands are written in.
@@ -167,9 +177,55 @@ fn chunked(lane: u8, kind: u8, stream: u32, time: u32, content: &[u8], chunk: us
     out
 }
 
+/// Plain TCP or Schannel TLS transport for RTMP / RTMPS.
+enum Socket {
+    Plain(TcpStream),
+    Tls(TlsStream),
+}
+
+impl Socket {
+    fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        match self {
+            Socket::Plain(s) => s.set_read_timeout(dur),
+            Socket::Tls(s) => s.set_read_timeout(dur),
+        }
+    }
+
+    fn shutdown(&self) -> io::Result<()> {
+        match self {
+            Socket::Plain(s) => s.shutdown(Shutdown::Both),
+            Socket::Tls(s) => s.shutdown(),
+        }
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Socket::Plain(s) => s.read(buf),
+            Socket::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Socket::Plain(s) => s.write(buf),
+            Socket::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Socket::Plain(s) => s.flush(),
+            Socket::Tls(s) => s.flush(),
+        }
+    }
+}
+
 /// Puts the server's chunks back together into messages.
 struct Incoming {
-    socket: TcpStream,
     chunk: usize,
     /// For each lane: the newest header seen on it (time field, length, kind) and
     /// the content gathered so far.
@@ -177,20 +233,24 @@ struct Incoming {
 }
 
 impl Incoming {
-    fn bytes<const N: usize>(&mut self) -> io::Result<[u8; N]> {
+    fn new() -> Self {
+        Self { chunk: 128, lanes: HashMap::new() }
+    }
+
+    fn bytes<const N: usize>(reader: &mut impl Read) -> io::Result<[u8; N]> {
         let mut bytes = [0; N];
-        self.socket.read_exact(&mut bytes)?;
+        reader.read_exact(&mut bytes)?;
         Ok(bytes)
     }
 
     /// The next whole message: its kind and its content.
-    fn message(&mut self) -> io::Result<(u8, Vec<u8>)> {
+    fn message(&mut self, reader: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
         loop {
-            let [first] = self.bytes::<1>()?;
+            let [first] = Self::bytes::<1>(reader)?;
             let lane = match first & 0x3F {
-                0 => 64 + self.bytes::<1>()?[0] as u32,
+                0 => 64 + Self::bytes::<1>(reader)?[0] as u32,
                 1 => {
-                    let [low, high] = self.bytes::<2>()?;
+                    let [low, high] = Self::bytes::<2>(reader)?;
                     64 + low as u32 + 256 * high as u32
                 }
                 lane => lane as u32,
@@ -199,23 +259,23 @@ impl Incoming {
             // How much of a header a chunk carries: all of it, no stream number, the time only, or nothing.
             let form = first >> 6;
             if form < 3 {
-                let [a, b, c] = self.bytes::<3>()?;
+                let [a, b, c] = Self::bytes::<3>(reader)?;
                 time = u32::from_be_bytes([0, a, b, c]);
             }
             if form < 2 {
-                let [a, b, c, of] = self.bytes::<4>()?;
+                let [a, b, c, of] = Self::bytes::<4>(reader)?;
                 (length, kind) = (u32::from_be_bytes([0, a, b, c]) as usize, of);
             }
             if form == 0 {
-                self.bytes::<4>()?;
+                Self::bytes::<4>(reader)?;
             }
             if time == 0xFF_FFFF {
-                self.bytes::<4>()?;
+                Self::bytes::<4>(reader)?;
             }
             let more = (length - content.len().min(length)).min(self.chunk);
             let from = content.len();
             content.resize(from + more, 0);
-            self.socket.read_exact(&mut content[from..])?;
+            reader.read_exact(&mut content[from..])?;
             if content.len() < length {
                 self.lanes.insert(lane, (time, length, kind, content));
                 continue;
@@ -232,9 +292,9 @@ impl Incoming {
 
     /// Waits for the answer to command `number`, or for a status report, and
     /// returns what came with it. A refusal is an error in the server's words.
-    fn answer(&mut self, number: f64) -> io::Result<Vec<Amf>> {
+    fn answer(&mut self, reader: &mut impl Read, number: f64) -> io::Result<Vec<Amf>> {
         loop {
-            let (kind, content) = self.message()?;
+            let (kind, content) = self.message(reader)?;
             if kind != 20 {
                 continue;
             }
@@ -249,6 +309,34 @@ impl Incoming {
                 return Ok(values);
             }
         }
+    }
+}
+
+/// Optional broadcast delay buffer holding packets in memory until `delay` has elapsed.
+pub(crate) struct DelayQueue {
+    delay: Duration,
+    queue: VecDeque<(Instant, Packet)>,
+}
+
+impl DelayQueue {
+    pub(crate) fn new(delay: Duration) -> Self {
+        Self { delay, queue: VecDeque::new() }
+    }
+
+    pub(crate) fn push(&mut self, at: Instant, packet: Packet) {
+        self.queue.push_back((at, packet));
+    }
+
+    pub(crate) fn pop_due(&mut self, now: Instant) -> Option<Packet> {
+        if self.queue.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= self.delay) {
+            self.queue.pop_front().map(|(_, p)| p)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn next_wait(&self, now: Instant) -> Option<Duration> {
+        self.queue.front().map(|(at, _)| self.delay.saturating_sub(now.saturating_duration_since(*at)))
     }
 }
 
@@ -273,7 +361,98 @@ pub struct Health {
     /// The server could not be reached, time after time: the stream is over.
     pub gave_up: AtomicBool,
     /// The time of the newest packet handed over, to tell how far the thread is behind.
-    newest: AtomicI64,
+    pub(crate) newest: AtomicI64,
+}
+
+/// Unified live stream target: RTMP/RTMPS or SRT UDP Caller.
+pub enum LiveOut {
+    Rtmp(Stream),
+    Srt(crate::srt::SrtStream),
+}
+
+impl LiveOut {
+    pub fn start(url: &str, key: &str, delay: Duration, shared: Arc<Shared>) -> Result<Self, String> {
+        if url.trim().starts_with("srt://") {
+            Ok(Self::Srt(crate::srt::SrtStream::start(url, delay, shared)?))
+        } else {
+            Ok(Self::Rtmp(Stream::start(url, key, delay, shared)?))
+        }
+    }
+
+    pub fn format(&self, video: &VideoFormat, fps: u32, bitrate: u32) {
+        match self {
+            Self::Rtmp(s) => s.format(video, fps, bitrate),
+            Self::Srt(s) => s.format(video),
+        }
+    }
+
+    pub fn send(&self, packet: &Packet) {
+        match self {
+            Self::Rtmp(s) => s.send(packet),
+            Self::Srt(s) => s.send(packet),
+        }
+    }
+
+    pub fn health(&self) -> &Arc<Health> {
+        match self {
+            Self::Rtmp(s) => &s.health,
+            Self::Srt(s) => &s.health,
+        }
+    }
+
+    pub fn since(&self) -> Instant {
+        match self {
+            Self::Rtmp(s) => s.since,
+            Self::Srt(s) => s.since,
+        }
+    }
+}
+
+/// Adaptive bitrate controller: steps bitrate down 25% when frames are skipped due
+/// to congestion (down to 40% floor), and recovers +15% after 20 s of clean delivery.
+pub struct BitrateAdapter {
+    target: u32,
+    current: u32,
+    floor: u32,
+    last_skipped: u64,
+    last_change: Instant,
+    clean_since: Instant,
+}
+
+impl BitrateAdapter {
+    pub fn new(target: u32, now: Instant) -> Self {
+        let floor = ((target as f64 * 0.40) as u32).max(800_000).min(target);
+        Self { target, current: target, floor, last_skipped: 0, last_change: now, clean_since: now }
+    }
+
+    pub fn update(&mut self, skipped: u64, now: Instant) -> Option<u32> {
+        if skipped > self.last_skipped {
+            self.last_skipped = skipped;
+            self.clean_since = now;
+            if now.saturating_duration_since(self.last_change) >= Duration::from_secs(5) && self.current > self.floor {
+                let next = ((self.current as f64 * 0.75) as u32).max(self.floor);
+                if next < self.current {
+                    self.current = next;
+                    self.last_change = now;
+                    return Some(next);
+                }
+            }
+            return None;
+        }
+        if self.current < self.target
+            && now.saturating_duration_since(self.clean_since) >= Duration::from_secs(20)
+            && now.saturating_duration_since(self.last_change) >= Duration::from_secs(10)
+        {
+            let next = ((self.current as f64 * 1.15) as u32).min(self.target);
+            if next > self.current {
+                self.current = next;
+                self.last_change = now;
+                self.clean_since = now;
+                return Some(next);
+            }
+        }
+        None
+    }
 }
 
 pub struct Stream {
@@ -284,19 +463,19 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// Starts streaming to `url` (`rtmp://host/app`) with the service's stream
-    /// key. Connecting happens on the stream's own thread; if it fails for good,
-    /// the user is told through `shared`. An address that cannot be read is
+    /// Starts streaming to `url` (`rtmp://` or `rtmps://host/app`) with the service's stream
+    /// key and optional broadcast `delay`. Connecting happens on the stream's own thread; if it
+    /// fails for good, the user is told through `shared`. An address that cannot be read is
     /// refused here.
-    pub fn start(url: &str, key: &str, shared: Arc<Shared>) -> Result<Self, String> {
-        let to = address(url).ok_or("A stream's address looks like rtmp://server/app. Secure ones (rtmps://) are not supported yet")?;
+    pub fn start(url: &str, key: &str, delay: Duration, shared: Arc<Shared>) -> Result<Self, String> {
+        let to = address(url).ok_or("A stream's address looks like rtmp:// or rtmps://server/app")?;
         if key.trim().is_empty() {
             return Err("The stream key is missing".to_owned());
         }
         let (feed, inbox) = channel();
         let health = Arc::new(Health::default());
         let (for_thread, key, pongs) = (health.clone(), key.trim().to_owned(), feed.clone());
-        let thread = std::thread::Builder::new().name("kaleido-stream".into()).spawn(move || run(to, key, inbox, pongs, shared, for_thread)).ok();
+        let thread = std::thread::Builder::new().name("kaleido-stream".into()).spawn(move || run(to, key, delay, inbox, pongs, shared, for_thread)).ok();
         Ok(Self { feed, health, since: Instant::now(), thread })
     }
 
@@ -325,16 +504,18 @@ impl Drop for Stream {
 
 /// An open connection that the server has agreed to take a stream on.
 struct Line {
-    socket: TcpStream,
+    socket: Socket,
     /// The number the server gave the stream.
     stream: u32,
+    /// Single-threaded server ping reader for TLS connections (avoids sharing Schannel state across threads).
+    tls_incoming: Option<Incoming>,
 }
 
 /// Closing our end wakes the thread that listens to the server, which holds the
 /// same connection and would otherwise keep it open.
 impl Drop for Line {
     fn drop(&mut self) {
-        let _ = self.socket.shutdown(Shutdown::Both);
+        let _ = self.socket.shutdown();
     }
 }
 
@@ -344,10 +525,11 @@ const CHUNK: usize = 4096;
 impl Line {
     fn open(to: &Address, key: &str, pongs: &Sender<Feed>) -> io::Result<Self> {
         let place = (to.host.as_str(), to.port).to_socket_addrs()?.next().ok_or_else(|| io::Error::other("the server's name is not known"))?;
-        let mut socket = TcpStream::connect_timeout(&place, Duration::from_secs(8))?;
-        socket.set_nodelay(true)?;
-        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-        socket.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let tcp = TcpStream::connect_timeout(&place, Duration::from_secs(8))?;
+        tcp.set_nodelay(true)?;
+        tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
+        tcp.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let mut socket = if to.tls { Socket::Tls(TlsStream::connect(tcp, &to.host)?) } else { Socket::Plain(tcp) };
         // The greeting: version 3 and 1536 bytes of anything; the server's
         // 1536 bytes go back to it, and its echo of ours is read and dropped.
         let mut hello = [0u8; 1537];
@@ -363,32 +545,56 @@ impl Line {
         socket.write_all(&theirs[1..])?;
         socket.read_exact(&mut [0u8; 1536])?;
 
-        let mut incoming = Incoming { socket: socket.try_clone()?, chunk: 128, lanes: HashMap::new() };
-        let url = format!("rtmp://{}:{}/{}", to.host, to.port, to.app);
+        let mut incoming = Incoming::new();
+        let scheme = if to.tls { "rtmps" } else { "rtmp" };
+        let url = format!("{scheme}://{}:{}/{}", to.host, to.port, to.app);
         let about = Amf::Object(vec![("app".into(), text(&to.app)), ("type".into(), text("nonprivate")), ("flashVer".into(), text("FMLE/3.0 (compatible; Kaleido)")), ("tcUrl".into(), text(&url))]);
         socket.write_all(&chunked(3, 20, 0, 0, &command("connect", 1.0, &[about]), 128))?;
-        incoming.answer(1.0)?;
+        incoming.answer(&mut socket, 1.0)?;
         socket.write_all(&chunked(2, 1, 0, 0, &(CHUNK as u32).to_be_bytes(), 128))?;
         socket.write_all(&chunked(3, 20, 0, 0, &command("releaseStream", 2.0, &[Amf::Null, text(key)]), CHUNK))?;
         socket.write_all(&chunked(3, 20, 0, 0, &command("FCPublish", 3.0, &[Amf::Null, text(key)]), CHUNK))?;
         socket.write_all(&chunked(3, 20, 0, 0, &command("createStream", 4.0, &[Amf::Null]), CHUNK))?;
-        let made = incoming.answer(4.0)?;
+        let made = incoming.answer(&mut socket, 4.0)?;
         let stream = made.iter().rev().find_map(|value| if let Amf::Number(number) = value { Some(*number as u32) } else { None }).unwrap_or(1);
         socket.write_all(&chunked(4, 20, stream, 0, &command("publish", 5.0, &[Amf::Null, text(key), text("live")]), CHUNK))?;
-        incoming.answer(0.0)?;
+        incoming.answer(&mut socket, 0.0)?;
 
-        // From here on the server only talks to check on us. Its "are you
-        // there?" is passed to the sending thread, which answers it.
-        incoming.socket.set_read_timeout(None)?;
-        let pongs = pongs.clone();
-        std::thread::spawn(move || {
-            while let Ok((kind, content)) = incoming.message() {
-                if kind == 4 && content.len() >= 6 && content[..2] == [0, 6] && pongs.send(Feed::Pong([content[2], content[3], content[4], content[5]])).is_err() {
-                    break;
-                }
+        // From here on the server only talks to check on us. Plain TCP uses a dedicated
+        // reader thread; TLS polls pending bytes on the writer thread to keep Schannel single-threaded.
+        let tls_incoming = match &socket {
+            Socket::Plain(tcp) => {
+                let mut reader = tcp.try_clone()?;
+                reader.set_read_timeout(None)?;
+                let pongs = pongs.clone();
+                std::thread::spawn(move || {
+                    while let Ok((kind, content)) = incoming.message(&mut reader) {
+                        if kind == 4 && content.len() >= 6 && content[..2] == [0, 6] && pongs.send(Feed::Pong([content[2], content[3], content[4], content[5]])).is_err() {
+                            break;
+                        }
+                    }
+                });
+                None
             }
-        });
-        Ok(Self { socket, stream })
+            Socket::Tls(_) => {
+                socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+                Some(incoming)
+            }
+        };
+        Ok(Self { socket, stream, tls_incoming })
+    }
+
+    /// Answers any waiting server ping on a TLS stream without blocking when idle.
+    fn poll_tls_pings(&mut self) -> io::Result<()> {
+        let (Socket::Tls(tls), Some(incoming)) = (&mut self.socket, &mut self.tls_incoming) else { return Ok(()) };
+        while tls.has_pending() {
+            let (kind, content) = incoming.message(tls)?;
+            if kind == 4 && content.len() >= 6 && content[..2] == [0, 6] {
+                let pong = [0, 7, content[2], content[3], content[4], content[5]];
+                tls.write_all(&chunked(2, 4, 0, 0, &pong, CHUNK))?;
+            }
+        }
+        Ok(())
     }
 
     fn send(&mut self, lane: u8, kind: u8, time: u32, content: &[u8]) -> io::Result<usize> {
@@ -398,10 +604,10 @@ impl Line {
     }
 }
 
-/// The stream's thread: connects, then turns each packet into the FLV form RTMP
-/// carries and sends it. Ends when told to stop, or when the connection cannot
-/// be made five times in a row.
-fn run(to: Address, key: String, inbox: Receiver<Feed>, pongs: Sender<Feed>, shared: Arc<Shared>, health: Arc<Health>) {
+/// The stream's thread: connects, optionally holds packets for `delay`, then turns each
+/// packet into the FLV form RTMP carries and sends it. Ends when told to stop, or when
+/// the connection cannot be made five times in a row.
+fn run(to: Address, key: String, delay: Duration, inbox: Receiver<Feed>, pongs: Sender<Feed>, shared: Arc<Shared>, health: Arc<Health>) {
     let mut line: Option<Line> = None;
     let mut format: Option<(VideoFormat, u32, u32)> = None;
     // The time of the keyframe the stream (or this connection) began with.
@@ -409,102 +615,129 @@ fn run(to: Address, key: String, inbox: Receiver<Feed>, pongs: Sender<Feed>, sha
     // Pictures are being passed over because the network fell behind.
     let mut behind = false;
     let (mut failures, mut retry) = (0, Instant::now());
-    for feed in inbox {
-        let packet = match feed {
-            Feed::Stop => break,
-            Feed::Format(video, fps, bitrate) => {
-                format = Some((video, fps, bitrate));
-                continue;
+    let mut delayed = DelayQueue::new(delay);
+    let mut last_ping_poll = Instant::now();
+    let delay_ticks = (delay.as_nanos() / 100) as i64;
+    let mut stop = false;
+
+    while !stop {
+        let recv = if let Some(wait) = delayed.next_wait(Instant::now()) {
+            match inbox.recv_timeout(wait) {
+                Ok(feed) => Some(feed),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
             }
-            Feed::Pong(stamp) => {
-                if let Some(open) = &mut line {
-                    let _ = open.socket.write_all(&chunked(2, 4, 0, 0, &[0, 7, stamp[0], stamp[1], stamp[2], stamp[3]], CHUNK));
-                }
-                continue;
+        } else {
+            match inbox.recv() {
+                Ok(feed) => Some(feed),
+                Err(_) => break,
             }
-            Feed::Packet(packet) => packet,
         };
-        let Some((video, fps, bitrate)) = &format else { continue };
-        if line.is_none() && Instant::now() >= retry {
-            match Line::open(&to, &key, &pongs) {
-                Ok(open) => (line, began) = (Some(open), None),
-                Err(why) => {
-                    failures += 1;
-                    retry = Instant::now() + Duration::from_secs(3);
-                    if failures >= 5 {
-                        shared.fail(format!("The stream has ended: {} could not be reached ({why})", to.host));
-                        health.gave_up.store(true, Relaxed);
-                        break;
+        if let Some(feed) = recv {
+            match feed {
+                Feed::Stop => {
+                    stop = true;
+                    continue;
+                }
+                Feed::Format(video, fps, bitrate) => format = Some((video, fps, bitrate)),
+                Feed::Pong(stamp) => {
+                    if let Some(open) = &mut line {
+                        let _ = open.socket.write_all(&chunked(2, 4, 0, 0, &[0, 7, stamp[0], stamp[1], stamp[2], stamp[3]], CHUNK));
+                    }
+                }
+                Feed::Packet(packet) => delayed.push(Instant::now(), packet),
+            }
+        }
+        let now = Instant::now();
+        while let Some(packet) = delayed.pop_due(now) {
+            let Some((video, fps, bitrate)) = &format else { continue };
+            if line.is_none() && Instant::now() >= retry {
+                match Line::open(&to, &key, &pongs) {
+                    Ok(open) => (line, began) = (Some(open), None),
+                    Err(why) => {
+                        failures += 1;
+                        retry = Instant::now() + Duration::from_secs(3);
+                        if failures >= 5 {
+                            shared.fail(format!("The stream has ended: {} could not be reached ({why})", to.host));
+                            health.gave_up.store(true, Relaxed);
+                            stop = true;
+                            break;
+                        }
                     }
                 }
             }
-        }
-        let Some(open) = &mut line else { continue };
-        let picture = packet.track == Track::Video;
-        // More than two seconds behind: the network is not keeping up. Skip to the next keyframe.
-        if began.is_some() && picture && health.newest.load(Relaxed) - packet.pts > 2 * SECOND {
-            (began, behind) = (None, true);
-        }
-        let sent = (|| -> io::Result<usize> {
-            let mut bytes = 0;
-            if began.is_none() {
-                if !(picture && packet.key) {
-                    // Waiting for a first keyframe is not a loss; catching up is.
-                    if picture && behind {
-                        health.skipped.fetch_add(1, Relaxed);
+            let Some(open) = &mut line else { continue };
+            let picture = packet.track == Track::Video;
+            // More than two seconds behind (beyond any configured stream delay): skip to the next keyframe.
+            let target_pts = health.newest.load(Relaxed).saturating_sub(delay_ticks);
+            if began.is_some() && picture && target_pts - packet.pts > 2 * SECOND {
+                (began, behind) = (None, true);
+            }
+            let sent = (|| -> io::Result<usize> {
+                if last_ping_poll.elapsed() >= Duration::from_millis(500) {
+                    last_ping_poll = Instant::now();
+                    open.poll_tls_pings()?;
+                }
+                let mut bytes = 0;
+                if began.is_none() {
+                    if !(picture && packet.key) {
+                        // Waiting for a first keyframe is not a loss; catching up is.
+                        if picture && behind {
+                            health.skipped.fetch_add(1, Relaxed);
+                        }
+                        return Ok(0);
                     }
-                    return Ok(0);
+                    behind = false;
+                    // A connection starts with what the stream is, then how to decode its picture and its sound.
+                    let about = Amf::Object(vec![
+                        ("width".into(), Amf::Number(video.size.0 as f64)),
+                        ("height".into(), Amf::Number(video.size.1 as f64)),
+                        ("framerate".into(), Amf::Number(*fps as f64)),
+                        ("videocodecid".into(), Amf::Number(7.0)),
+                        ("videodatarate".into(), Amf::Number(*bitrate as f64 / 1000.0)),
+                        ("audiocodecid".into(), Amf::Number(10.0)),
+                        ("audiosamplerate".into(), Amf::Number(48_000.0)),
+                        ("stereo".into(), Amf::Flag(true)),
+                        ("encoder".into(), text("Kaleido")),
+                    ]);
+                    let mut note = Vec::new();
+                    text("@setDataFrame").write(&mut note);
+                    text("onMetaData").write(&mut note);
+                    about.write(&mut note);
+                    bytes += open.send(4, 18, 0, &note)?;
+                    bytes += open.send(6, 9, 0, &[&[0x17, 0, 0, 0, 0][..], &avc_config(&video.header)].concat())?;
+                    // AAC, 48 kHz, stereo.
+                    bytes += open.send(5, 8, 0, &[0xAF, 0, 0x11, 0x90])?;
+                    began = Some(packet.pts);
                 }
-                behind = false;
-                // A connection starts with what the stream is, then how to decode its picture and its sound.
-                let about = Amf::Object(vec![
-                    ("width".into(), Amf::Number(video.size.0 as f64)),
-                    ("height".into(), Amf::Number(video.size.1 as f64)),
-                    ("framerate".into(), Amf::Number(*fps as f64)),
-                    ("videocodecid".into(), Amf::Number(7.0)),
-                    ("videodatarate".into(), Amf::Number(*bitrate as f64 / 1000.0)),
-                    ("audiocodecid".into(), Amf::Number(10.0)),
-                    ("audiosamplerate".into(), Amf::Number(48_000.0)),
-                    ("stereo".into(), Amf::Flag(true)),
-                    ("encoder".into(), text("Kaleido")),
-                ]);
-                let mut note = Vec::new();
-                text("@setDataFrame").write(&mut note);
-                text("onMetaData").write(&mut note);
-                about.write(&mut note);
-                bytes += open.send(4, 18, 0, &note)?;
-                bytes += open.send(6, 9, 0, &[&[0x17, 0, 0, 0, 0][..], &avc_config(&video.header)].concat())?;
-                // AAC, 48 kHz, stereo.
-                bytes += open.send(5, 8, 0, &[0xAF, 0, 0x11, 0x90])?;
-                began = Some(packet.pts);
-            }
-            let time = ((packet.pts - began.unwrap_or(packet.pts)).max(0) / (SECOND / 1000)) as u32;
-            if picture {
-                // Each unit with its length in front instead of a start code.
-                let mut tag = vec![if packet.key { 0x17 } else { 0x27 }, 1, 0, 0, 0];
-                for unit in units(&packet.data) {
-                    tag.extend_from_slice(&(unit.len() as u32).to_be_bytes());
-                    tag.extend_from_slice(unit);
+                let time = ((packet.pts - began.unwrap_or(packet.pts)).max(0) / (SECOND / 1000)) as u32;
+                if picture {
+                    // Each unit with its length in front instead of a start code.
+                    let mut tag = vec![if packet.key { 0x17 } else { 0x27 }, 1, 0, 0, 0];
+                    for unit in units(&packet.data) {
+                        tag.extend_from_slice(&(unit.len() as u32).to_be_bytes());
+                        tag.extend_from_slice(unit);
+                    }
+                    bytes += open.send(6, 9, time, &tag)?;
+                } else {
+                    bytes += open.send(5, 8, time, &[&[0xAF, 1][..], &packet.data].concat())?;
                 }
-                bytes += open.send(6, 9, time, &tag)?;
-            } else {
-                bytes += open.send(5, 8, time, &[&[0xAF, 1][..], &packet.data].concat())?;
-            }
-            Ok(bytes)
-        })();
-        match sent {
-            Ok(bytes) => {
-                if bytes > 0 {
-                    failures = 0;
-                    health.live.store(true, Relaxed);
-                    health.bytes.fetch_add(bytes as u64, Relaxed);
+                Ok(bytes)
+            })();
+            match sent {
+                Ok(bytes) => {
+                    if bytes > 0 {
+                        failures = 0;
+                        health.live.store(true, Relaxed);
+                        health.bytes.fetch_add(bytes as u64, Relaxed);
+                    }
                 }
-            }
-            // The connection broke: make it again, and go on from the next keyframe.
-            Err(_) => {
-                (line, began) = (None, None);
-                health.live.store(false, Relaxed);
-                retry = Instant::now() + Duration::from_secs(1);
+                // The connection broke: make it again, and go on from the next keyframe.
+                Err(_) => {
+                    (line, began) = (None, None);
+                    health.live.store(false, Relaxed);
+                    retry = Instant::now() + Duration::from_secs(1);
+                }
             }
         }
     }
@@ -523,11 +756,25 @@ mod tests {
 
     #[test]
     fn addresses_are_taken_apart() {
-        assert_eq!(address("rtmp://live.twitch.tv/app"), Some(Address { host: "live.twitch.tv".into(), port: 1935, app: "app".into() }));
-        assert_eq!(address(" rtmp://127.0.0.1:19350/live/extra/ "), Some(Address { host: "127.0.0.1".into(), port: 19350, app: "live/extra".into() }));
-        for bad in ["rtmps://live.twitch.tv/app", "live.twitch.tv/app", "rtmp://host", "rtmp://host/", "rtmp://:1935/app", "rtmp://host:port/app"] {
+        assert_eq!(address("rtmp://live.twitch.tv/app"), Some(Address { tls: false, host: "live.twitch.tv".into(), port: 1935, app: "app".into() }));
+        assert_eq!(address(" rtmp://127.0.0.1:19350/live/extra/ "), Some(Address { tls: false, host: "127.0.0.1".into(), port: 19350, app: "live/extra".into() }));
+        assert_eq!(address("rtmps://fa723fc1b171.global-contribute.live-video.net/app"), Some(Address { tls: true, host: "fa723fc1b171.global-contribute.live-video.net".into(), port: 443, app: "app".into() }));
+        assert_eq!(address("rtmps://live.twitch.tv:4433/app"), Some(Address { tls: true, host: "live.twitch.tv".into(), port: 4433, app: "app".into() }));
+        for bad in ["https://live.twitch.tv/app", "live.twitch.tv/app", "rtmp://host", "rtmps://host/", "rtmp://:1935/app", "rtmp://host:port/app"] {
             assert_eq!(address(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn delay_queue_holds_packets_until_due() {
+        let mut q = DelayQueue::new(Duration::from_secs(5));
+        let t0 = Instant::now();
+        q.push(t0, Packet { track: Track::Video, pts: 100, duration: 10, key: true, data: vec![1].into() });
+        assert!(q.pop_due(t0 + Duration::from_secs(4)).is_none());
+        assert_eq!(q.next_wait(t0 + Duration::from_secs(4)), Some(Duration::from_secs(1)));
+        let due = q.pop_due(t0 + Duration::from_secs(5)).expect("packet should release at delay");
+        assert_eq!(due.pts, 100);
+        assert!(q.next_wait(t0 + Duration::from_secs(6)).is_none());
     }
 
     #[test]
@@ -554,5 +801,22 @@ mod tests {
         // Past 4.6 hours the time is written in full, after the header and after every marker.
         let late = chunked(6, 9, 1, 0x0100_0000, &content[..6], 4);
         assert_eq!(late, [&[6, 0xFF, 0xFF, 0xFF, 0, 0, 6, 9, 1, 0, 0, 0][..], &[1, 0, 0, 0], &[0, 1, 2, 3], &[0xC6, 1, 0, 0, 0], &[4, 5]].concat());
+    }
+
+    #[test]
+    fn bitrate_adapter_steps_down_on_drops_and_recovers_after_clean_window() {
+        let t0 = Instant::now();
+        let mut ab = BitrateAdapter::new(6_000_000, t0);
+        // Drop before 5 s cooldown does not oscillate.
+        assert_eq!(ab.update(3, t0 + Duration::from_secs(2)), None);
+        // Drop after 5 s steps down 25% -> 4.5 Mb/s.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(6)), Some(4_500_000));
+        // Clean for 19 s: no recovery yet.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(25)), None);
+        // Clean for 20 s: steps up +15% -> 5.175 Mb/s.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(26)), Some(5_175_000));
+        // Clean another 20 s: steps up +15% -> 5.95125 Mb/s, then clamps at 6.0 Mb/s.
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(47)), Some(5_951_250));
+        assert_eq!(ab.update(6, t0 + Duration::from_secs(68)), Some(6_000_000));
     }
 }

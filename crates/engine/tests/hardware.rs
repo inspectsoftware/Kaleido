@@ -23,14 +23,14 @@ fn codec() -> Codec {
 }
 
 /// Lets the engine run for `time` the way a window would: asking for the preview
-/// all along. Returns how many different pictures came.
+/// at every frame it captures, all along. Returns how many different pictures came.
 fn watch(engine: &Engine, time: Duration) -> usize {
     let (until, mut last, mut pictures) = (Instant::now() + time, 0, 0);
     while Instant::now() < until {
-        if let Some(preview) = engine.preview().filter(|p| p.serial != last) {
+        if let Some(preview) = engine.preview_at(u32::MAX).filter(|p| p.serial != last) {
             (last, pictures) = (preview.serial, pictures + 1);
         }
-        std::thread::sleep(Duration::from_millis(8));
+        std::thread::sleep(Duration::from_millis(1));
     }
     pictures
 }
@@ -77,6 +77,7 @@ fn records_clips_and_takes_a_screenshot() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
 
@@ -203,6 +204,7 @@ fn child_records_until_killed() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -298,6 +300,7 @@ fn a_program_gets_its_own_track() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -373,6 +376,7 @@ fn program_tracks_are_in_the_file_and_named() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(3));
@@ -464,6 +468,7 @@ fn a_program_takes_a_track_and_one_left_out_is_heard_nowhere() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     // Long enough for both to be found and the tone to take its track before the file starts.
@@ -540,6 +545,7 @@ fn a_long_replay_buffer_lives_on_disk() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(7));
@@ -601,6 +607,7 @@ fn a_pause_is_left_out_of_the_recording() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -670,6 +677,7 @@ fn a_recording_keeps_its_bookmarks_and_can_be_trimmed() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -814,6 +822,7 @@ fn watch_capture_for_twenty_seconds() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     let started = Instant::now();
@@ -880,6 +889,7 @@ fn a_lost_desktop_does_not_end_the_recording() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -954,6 +964,7 @@ fn a_change_of_size_keeps_the_recording_in_one_file() {
         stage_sound: None,
         left_out: Vec::new(),
         program_tracks: 0,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(1));
@@ -1081,6 +1092,7 @@ fn a_window_is_captured_by_itself() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -1173,6 +1185,7 @@ fn a_part_of_the_display_is_recorded_with_its_clicks() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(2));
@@ -1270,6 +1283,7 @@ fn a_picture_of_the_pointer() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(1));
@@ -1324,10 +1338,11 @@ fn a_stream_reaches_a_server() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings.clone());
     std::thread::sleep(Duration::from_secs(1));
-    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "secret-key".into() })));
+    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "secret-key".into(), extra_destinations: Vec::new(), adaptive_bitrate: false, height: Some(720), fps: 60, bitrate: 6_000_000, delay: Duration::ZERO, mute_apps: Vec::new() })));
     std::thread::sleep(Duration::from_secs(6));
     let state = engine.snapshot();
     println!("streaming {:?}, live {}, {:.2} Mb/s, {} skipped, encoder {:?}", state.streaming, state.stream_live, state.stream_megabits, state.stream_skipped, state.encoder);
@@ -1361,14 +1376,12 @@ fn a_stream_reaches_a_server() {
     assert!(events.is_empty(), "{events:?}");
 
     // What cannot work is refused in words, at once.
-    engine.send(Command::Stream(Some(StreamTo { url: "rtmps://live.example/app".into(), key: "k".into() })));
-    engine.send(Command::Apply(Settings { codec: Codec::Hevc, ..settings }));
-    std::thread::sleep(Duration::from_millis(500));
-    engine.send(Command::Stream(Some(StreamTo { url: "rtmp://127.0.0.1:19350/live".into(), key: "k".into() })));
+    engine.send(Command::Stream(Some(StreamTo { url: "https://live.example/app".into(), key: "k".into(), extra_destinations: Vec::new(), adaptive_bitrate: false, height: Some(720), fps: 60, bitrate: 6_000_000, delay: Duration::ZERO, mute_apps: Vec::new() })));
+    engine.send(Command::Stream(Some(StreamTo { url: "rtmps://127.0.0.1:19350/live".into(), key: "".into(), extra_destinations: Vec::new(), adaptive_bitrate: false, height: Some(720), fps: 60, bitrate: 6_000_000, delay: Duration::ZERO, mute_apps: Vec::new() })));
     std::thread::sleep(Duration::from_millis(500));
     let refused: Vec<String> = engine.events().into_iter().filter_map(|event| if let Event::Failed(why) = event { Some(why) } else { None }).collect();
     println!("{refused:?}");
-    assert!(refused.len() == 2 && refused[0].contains("rtmp://") && refused[1].contains("H.264"), "{refused:?}");
+    assert!(refused.len() == 2 && refused[0].contains("rtmp://") && refused[1].contains("key"), "{refused:?}");
     drop(engine);
 
     // The server ends when its sender has gone.
@@ -1453,6 +1466,7 @@ fn record_a_sound(folder: &std::path::Path, separate: bool) -> (PathBuf, PathBuf
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     std::thread::sleep(Duration::from_secs(3));
@@ -1591,6 +1605,7 @@ fn several_sources_record_and_clip_together() {
         main_roles: Default::default(),
         record: None,
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings.clone());
     watch(&engine, Duration::from_secs(5));
@@ -1692,8 +1707,9 @@ fn replay_and_recording_have_their_own_picture() {
         resize: Resize::NewFile,
         extra_sources: Vec::new(),
         main_roles: Default::default(),
-        record: Some(kaleido_engine::RecordProfile { part: None, whole_or_part: false, height: Some(720), fps: 30, codec: codec(), quality: Quality::Low, bitrate: None, system_audio: true, microphone: false, separate_audio: true, program_tracks: 0, audio_kilobits: 128 }),
+        record: Some(kaleido_engine::RecordProfile { part: None, whole_or_part: false, height: Some(720), fps: 30, codec: codec(), quality: Quality::Low, bitrate: None, rate_control: kaleido_engine::RateControl::Vbr, cfr: true, hdr: false, container: kaleido_engine::Container::Mp4, system_audio: true, microphone: false, separate_audio: true, program_tracks: 0, audio_kilobits: 128, pcm_audio: false }),
         stage_sound: None,
+        ..Default::default()
     };
     let engine = Engine::start(settings);
     watch(&engine, Duration::from_secs(3));
@@ -1722,4 +1738,108 @@ fn replay_and_recording_have_their_own_picture() {
     assert_eq!(r.audio_tracks, 3, "and its own sound: separate tracks");
     assert_eq!(c.size.1, 1080, "the clip is instant replay's");
     assert!(r.length > Duration::from_secs(3));
+}
+
+/// A stream ends while its own H.264 encoder is busy, again and again, and the
+/// engine lives on. NVIDIA's encoder took the process down with an access
+/// violation on a Media Foundation work queue thread within a few of these
+/// when it was let go of with frames still in flight. The server on this PC
+/// hangs up at once, so each stream ends without waiting on the network.
+#[test]
+#[ignore = "needs a display and a hardware H.264 encoder"]
+fn streams_end_one_after_another() {
+    use kaleido_engine::StreamTo;
+    let server = std::net::TcpListener::bind("127.0.0.1:19399").unwrap();
+    std::thread::spawn(move || server.incoming().for_each(drop));
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-stream-ends");
+    let source = std::env::var("KALEIDO_SOURCE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let settings = Settings { source: Target::Display(source), height: Some(720), fps: 60, codec: codec(), replay: None, folder, system_audio: true, microphone: false, ..Default::default() };
+    let engine = Engine::start(settings);
+    watch(&engine, Duration::from_secs(2));
+    for n in 0..40 {
+        let to = StreamTo { url: "rtmp://127.0.0.1:19399/live".into(), key: "test-key".into(), extra_destinations: Vec::new(), adaptive_bitrate: false, height: Some(720), fps: 30, bitrate: 4_000_000, delay: Duration::ZERO, mute_apps: Vec::new() };
+        engine.send(Command::Stream(Some(to)));
+        watch(&engine, Duration::from_millis(300 + n * 37 % 900));
+        engine.send(Command::Stream(None));
+        watch(&engine, Duration::from_millis(300));
+    }
+    let state = engine.snapshot();
+    assert!(state.streaming.is_none() && watch(&engine, Duration::from_secs(1)) > 10, "the engine stopped: {:?}", state.problem);
+}
+
+/// A 1080p clip at 240 fps with two seconds between keyframes, as Kaleido saves them.
+fn clip_at_240(name: &str) -> PathBuf {
+    let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/hardware-test-player");
+    std::fs::create_dir_all(&folder).unwrap();
+    let clip = folder.join(name);
+    let made = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=240", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000", "-t", "5"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-g", "480", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+        .arg(&clip)
+        .status()
+        .expect("ffmpeg is needed for this test");
+    assert!(made.success());
+    clip
+}
+
+fn first_picture(player: &kaleido_engine::MediaPlayer) -> u64 {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some((serial, ..)) = player.take_frame(0) {
+            return serial;
+        }
+        assert!(Instant::now() < until, "no first picture");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card that decodes H.264 and ffmpeg"]
+fn a_240_fps_clip_plays_smoothly() {
+    let player = kaleido_engine::MediaPlayer::open(&clip_at_240("plays.mp4"), Duration::from_secs(5), Vec::new());
+    player.set_volume(0.0);
+    let mut last = first_picture(&player);
+    player.play();
+    let start = Instant::now();
+    let (mut pictures, mut longest, mut previous) = (0, Duration::ZERO, Instant::now());
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Some((serial, ..)) = player.take_frame(last) {
+            (last, pictures) = (serial, pictures + 1);
+            longest = longest.max(previous.elapsed());
+            previous = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let position = player.snapshot().position;
+    println!("{pictures} pictures in 2 s, longest gap {longest:?}, at {position:?}");
+    assert!(pictures >= 90, "playback is slow: {pictures} pictures in 2 s");
+    assert!(longest < Duration::from_millis(150), "playback stalled for {longest:?}");
+    assert!(position >= Duration::from_millis(1800), "playback fell behind: {position:?} after 2 s");
+}
+
+#[test]
+#[ignore = "needs a graphics card that decodes H.264 and ffmpeg"]
+fn a_240_fps_clip_follows_the_scrub_bar() {
+    let player = kaleido_engine::MediaPlayer::open(&clip_at_240("scrubs.mp4"), Duration::from_secs(5), Vec::new());
+    player.set_volume(0.0);
+    let mut last = first_picture(&player);
+    let mut during = 0;
+    for step in 0..60 {
+        player.seek(Duration::from_secs_f64(4.5 - step as f64 * 0.07));
+        std::thread::sleep(Duration::from_millis(8));
+        if let Some((serial, ..)) = player.take_frame(last) {
+            (last, during) = (serial, during + 1);
+        }
+    }
+    let released = Instant::now();
+    let mut settled = None;
+    while released.elapsed() < Duration::from_secs(4) {
+        if let Some((serial, ..)) = player.take_frame(last) {
+            (last, settled) = (serial, Some(released.elapsed()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    println!("{during} pictures while dragging, the last {settled:?} after letting go");
+    assert!(during >= 4, "the picture hardly followed the drag: {during} pictures");
+    assert!(settled.is_some_and(|at| at < Duration::from_millis(1500)), "the exact picture came {settled:?} after letting go");
 }

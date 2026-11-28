@@ -3,7 +3,13 @@ use std::mem::ManuallyDrop;
 use windows::{
     Win32::{
         Foundation::RECT,
-        Graphics::{Direct3D11::*, Dxgi::Common::DXGI_RATIONAL},
+        Graphics::{
+            Direct3D11::*,
+            Dxgi::Common::{
+                DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+                DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, DXGI_RATIONAL,
+            },
+        },
     },
     core::{Interface, Result},
 };
@@ -22,6 +28,12 @@ impl Converter {
     /// output stays RGB, for the preview. `part` is the piece of the source to
     /// take, as left, top, width and height; `None` takes all of it.
     pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: (u32, u32), part: Option<[u32; 4]>, to: (u32, u32), fps: u32, to_yuv: bool) -> Result<Self> {
+        Self::new_with_hdr(device, context, source, from, part, to, fps, to_yuv, false)
+    }
+
+    /// Same as `new`, optionally configuring BT.2020 ST.2084 PQ RGB -> P010 HDR10 conversion.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_hdr(device: &ID3D11Device, context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: (u32, u32), part: Option<[u32; 4]>, to: (u32, u32), fps: u32, to_yuv: bool, hdr10: bool) -> Result<Self> {
         unsafe {
             let video_device: ID3D11VideoDevice = device.cast()?;
             let video_context: ID3D11VideoContext = context.cast()?;
@@ -45,12 +57,18 @@ impl Converter {
                 let piece = RECT { left: left as i32, top: top as i32, right: (left + width) as i32, bottom: (top + height) as i32 };
                 video_context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&piece));
             }
-            // The colour space is a bit field: bit 2 picks BT.709, bits 4-5 = 1 pick
-            // the 16-235 range. All zero is full-range RGB.
-            let rgb = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
-            let yuv = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 2 | 1 << 4 };
-            video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &rgb);
-            video_context.VideoProcessorSetOutputColorSpace(&processor, if to_yuv { &yuv } else { &rgb });
+            if hdr10 && to_yuv {
+                let vc1: ID3D11VideoContext1 = video_context.cast()?;
+                vc1.VideoProcessorSetStreamColorSpace1(&processor, 0, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+                vc1.VideoProcessorSetOutputColorSpace1(&processor, DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020);
+            } else {
+                // The colour space is a bit field: bit 2 picks BT.709, bits 4-5 = 1 pick
+                // the 16-235 range. All zero is full-range RGB.
+                let rgb = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
+                let yuv = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 1 << 2 | 1 << 4 };
+                video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &rgb);
+                video_context.VideoProcessorSetOutputColorSpace(&processor, if to_yuv { &yuv } else { &rgb });
+            }
 
             let view = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC { FourCC: 0, ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D, ..Default::default() };
             let mut input = None;

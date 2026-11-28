@@ -179,6 +179,7 @@ mod tests {
             main_roles: Default::default(),
             record: None,
             stage_sound: None,
+            ..Default::default()
         };
         let engine = Engine::start(settings);
         // The mark's red dot, as the engine sees that corner. This thread has to

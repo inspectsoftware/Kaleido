@@ -23,6 +23,8 @@
 //!   for every source.
 mod alert;
 mod audio;
+mod browser;
+mod camera;
 mod capture;
 mod convert;
 mod desktop;
@@ -30,38 +32,59 @@ mod encode;
 mod extra;
 mod fmp4;
 mod gif;
+mod hdr;
+mod mkv;
 mod mux;
+mod ocr;
+mod offline;
+mod overlay_gfx;
 mod pipeline;
+mod playback;
 mod pointer;
 mod probe;
 mod reader;
 pub mod replay;
 mod rtmp;
+mod scaler;
+mod scene;
+mod shrink;
 mod sound;
+mod srt;
 mod stage;
 mod stage_sound;
-pub mod suite_export;
-pub mod suite_fx;
-pub mod suite_play;
+mod telemetry;
+mod tls;
+mod ts;
+mod vcam;
 mod voice;
+mod vst3;
+mod webm;
 
 pub use alert::{Alert, Place};
 pub use audio::{AppTrack, Heard, MICROPHONE, SYSTEM};
+pub use camera::{CameraInfo, PipShape, WebcamPip, cameras};
 #[doc(hidden)]
 pub use capture::{lose_desktop, pretend_click};
 pub use encode::{Codec, RateControl, codecs};
 #[doc(hidden)]
 pub use encode::limit_encoders;
 pub use gif::gif;
-pub use desktop::{Foreground, OpenWindow, foreground, forget, marks, open_windows, running, save_picture, thumbnail_file};
+pub use ocr::{recognize_bgra, recognize_file, recognize_rgba};
+pub use desktop::{Foreground, OpenWindow, export_edl, foreground, forget, format_edl, keep_marks, marks, open_windows, read_picture_bgra, running, save_picture, save_picture_hdr16, thumbnail_file};
+pub use playback::{MediaPlayer, PlaybackState};
 pub use probe::{Info, probe};
-pub use reader::{Viewer, trim, verify};
-pub use sound::{Sound, decode_full};
+pub use reader::{Viewer, offset_marks, trim, trim_with_marks, verify};
+pub use scene::{LayerKind, Scene, SceneLayer, Transition, TransitionKind};
+pub use shrink::{ShrinkPlan, shrink_plan, shrink_video};
+pub use sound::Sound;
 #[doc(hidden)]
 pub use sound::decode_track as decode_sound;
 pub use stage::{StageMode, StagePick, StageSource, TITLE as STAGE_TITLE, window as stage_window};
-pub use stage_sound::{Output as SoundOutput, StageSound, outputs as sound_outputs, quiet_output};
+pub use stage_sound::{Output as SoundOutput, StageSound, inputs as sound_inputs, outputs as sound_outputs, quiet_output};
+pub use vcam::virtual_camera_supported;
 pub use voice::Voice;
+pub use vst3::{Vst3Plugin, vst3_plugins};
+pub use webm::webm;
 
 use std::{
     path::PathBuf,
@@ -81,6 +104,8 @@ pub enum Target {
     /// A part of a display: the display, then left, top, width and height in
     /// its pixels. A part that reaches past the display is cut to fit.
     Region(usize, [u32; 4]),
+    /// A webcam or UVC capture card, by its place in [`cameras`].
+    Camera(usize),
 }
 
 /// Something that can be captured.
@@ -95,14 +120,15 @@ pub struct Source {
     pub target: Target,
 }
 
-/// What can be captured right now: the displays, the primary one first, then
-/// the open windows of other programs.
+/// What can be captured right now: the displays (primary first), connected
+/// cameras and capture cards, then the open windows of other programs.
 pub fn sources() -> Vec<Source> {
     let displays = capture::displays().unwrap_or_default();
     let refresh = displays.first().map_or(60, |display| display.refresh);
     let displays = displays.iter().enumerate().map(|(i, d)| Source { name: d.name.clone(), width: d.width, height: d.height, refresh: d.refresh, target: Target::Display(i) });
+    let cams = camera::cameras().into_iter().map(|c| Source { name: c.name, width: 1920, height: 1080, refresh: 60, target: Target::Camera(c.index) });
     let windows = desktop::windows().into_iter().map(|(handle, name, width, height)| Source { name, width, height, refresh, target: Target::Window(handle) });
-    displays.chain(windows).collect()
+    displays.chain(cams).chain(windows).collect()
 }
 
 /// The programs with a window on display `at` (counted as `Target::Display`
@@ -132,11 +158,52 @@ pub enum Resize {
     Stretch,
 }
 
+/// How transparent pixels in a captured window are composited.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum WindowBackdrop {
+    /// Keep the window surface as Windows delivers it.
+    #[default]
+    Preserve,
+    /// Composite transparent areas over solid black.
+    Black,
+    /// Composite transparent areas over chroma-key green (#00FF00).
+    ChromaGreen,
+}
+
+/// Output file container format for recordings and clips.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Container {
+    #[default]
+    Mp4,
+    Mkv,
+    Mov,
+}
+
+impl Container {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Mp4 => "mp4",
+            Self::Mkv => "mkv",
+            Self::Mov => "mov",
+        }
+    }
+}
+
+/// GPU downscaling filter when output resolution is smaller than source resolution.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ScaleFilter {
+    #[default]
+    Bilinear,
+    Bicubic,
+    Lanczos,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Quality {
     Low,
     Medium,
     High,
+    Lossless,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -152,6 +219,12 @@ pub struct Settings {
     /// the engine says so in an event and uses H.264.
     pub codec: Codec,
     pub quality: Quality,
+    /// Output container format for clips and recordings (MP4, MKV, or MOV).
+    pub container: Container,
+    /// GPU downscaling filter (Bilinear, Bicubic, or Lanczos-3) when output is smaller than source.
+    pub scale_filter: ScaleFilter,
+    /// Optional automatic recording split duration (e.g. 5, 15, 30, 60 min); `None` records one file.
+    pub segment_duration: Option<Duration>,
     /// Draw the mouse pointer into the video.
     pub cursor: bool,
     /// Draw a ring round the pointer at each mouse click. Displays only: in a
@@ -166,6 +239,10 @@ pub struct Settings {
     pub per_app_folders: bool,
     /// Save screenshots as JPEG instead of PNG.
     pub jpeg_screenshots: bool,
+    /// On an HDR display, save 16-bit HDR10 PQ PNG screenshots instead of tone-mapped SDR.
+    pub hdr_screenshots: bool,
+    /// How transparent areas of a captured window are filled.
+    pub window_backdrop: WindowBackdrop,
     /// Where to keep what a library shows beside each clip and recording: a
     /// small picture taken as the file is made (`thumbnail_file` names it; it
     /// serves where Windows has no thumbnail to give, such as HEVC without
@@ -195,11 +272,24 @@ pub struct Settings {
     pub gain: [f32; 2],
     /// AAC bit rate. The encoder offers 96, 128, 160 and 192; others go to the nearest.
     pub audio_kilobits: u32,
+    /// Write uncompressed 16-bit 48 kHz stereo PCM (`sowt`) instead of AAC for local recordings and clips.
+    pub pcm_audio: bool,
     /// What is done to the microphone before it is mixed and recorded.
     pub voice: Voice,
+    /// Optional sidechain voice auto-ducking in negative dB (e.g. `-6.0`, `-12.0`), lowering system audio while speaking.
+    pub ducking_db: Option<f32>,
+    /// Optional VST3 plugin binary path run on the microphone chain after built-in treatment.
+    pub vst3_plugin: Option<PathBuf>,
     /// The video bit rate, in bits a second. `None` works it out from the
     /// picture size, the frame rate and `quality`.
     pub bitrate: Option<u32>,
+    /// Rate control mode for live capture and replay (VBR, constant quality or CBR).
+    pub rate_control: RateControl,
+    /// Enforce constant frame rate timestamps by repeating missed frame slots.
+    pub cfr: bool,
+    /// Record 10-bit HDR10 (BT.2020 PQ) on HDR displays when codec is HEVC or AV1.
+    /// When false, HDR displays are automatically tone-mapped to SDR.
+    pub hdr: bool,
     /// What a change of the captured picture's size does to what is recorded.
     pub resize: Resize,
     /// Sources recorded beside `source`, each to files of its own: another
@@ -222,6 +312,99 @@ pub struct Settings {
     pub record: Option<RecordProfile>,
     /// The output window's sound, for Discord: `None` for none.
     pub stage_sound: Option<StageSound>,
+    /// System audio output device id (`None` follows Windows default).
+    pub system_device: Option<String>,
+    /// Microphone capture device id (`None` follows Windows default).
+    pub mic_device: Option<String>,
+    /// Optional second audio capture device id mixed alongside the microphone.
+    pub extra_input: Option<String>,
+    /// Play the treated microphone onto the default output so the user can hear it.
+    pub mic_monitor: bool,
+    /// Per-application gain multipliers (lowercase name without ".exe", gain 0.0..=2.0).
+    pub app_gains: Vec<(String, f32)>,
+    /// Optional GPU webcam picture-in-picture overlay drawn over the main capture.
+    pub webcam_pip: Option<WebcamPip>,
+    /// Automatic voice-spike bookmarking threshold in dBFS (e.g. -18, -12, -6), or `None` when off.
+    pub auto_bookmark_db: Option<f32>,
+    /// Custom file name stem template supporting `{app}`, `{kind}`, `{date}`, `{time}`, `{res}`, `{fps}`. Empty uses Kaleido's default naming.
+    pub filename_template: String,
+    /// Freeze display capture and hide keystroke overlay while any listed program is in front (lowercase names without `.exe`).
+    pub privacy_apps: Vec<String>,
+    /// Draw pressed keys and mouse buttons in the bottom-left corner of the video.
+    pub keystroke_overlay: bool,
+    /// Optional persistent GPU text/watermark overlay (`(text, corner)`).
+    pub text_overlay: Option<(String, Place)>,
+    /// Publish capture to Windows 11 Virtual Camera when supported and registered.
+    pub virtual_camera: bool,
+    /// Save normalized cursor & click telemetry (`<video>.cursor.json`) beside recordings and clips.
+    pub cursor_telemetry: bool,
+    /// Multi-layer scenes composited on the GPU (empty = direct passthrough of main capture).
+    pub scenes: Vec<Scene>,
+    /// Index of the active scene in `scenes`.
+    pub active_scene: usize,
+    /// Default GPU transition played when switching scenes.
+    pub transition: Transition,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            source: Target::Display(0),
+            height: None,
+            fps: 60,
+            codec: Codec::H264,
+            quality: Quality::Medium,
+            container: Container::Mp4,
+            scale_filter: ScaleFilter::Bilinear,
+            segment_duration: None,
+            cursor: true,
+            clicks: false,
+            replay: None,
+            folder: std::env::temp_dir(),
+            per_app_folders: false,
+            jpeg_screenshots: false,
+            hdr_screenshots: false,
+            window_backdrop: WindowBackdrop::Preserve,
+            library_data: None,
+            system_audio: true,
+            microphone: false,
+            separate_audio: false,
+            app_tracks: Vec::new(),
+            program_tracks: 0,
+            left_out: Vec::new(),
+            gain: [1.0, 1.0],
+            audio_kilobits: 192,
+            pcm_audio: false,
+            voice: Voice::default(),
+            ducking_db: None,
+            vst3_plugin: None,
+            bitrate: None,
+            rate_control: RateControl::Vbr,
+            cfr: true,
+            hdr: false,
+            resize: Resize::Fit,
+            extra_sources: Vec::new(),
+            main_roles: Roles::default(),
+            record: None,
+            stage_sound: None,
+            system_device: None,
+            mic_device: None,
+            extra_input: None,
+            mic_monitor: false,
+            app_gains: Vec::new(),
+            webcam_pip: None,
+            auto_bookmark_db: None,
+            filename_template: String::new(),
+            privacy_apps: Vec::new(),
+            keystroke_overlay: false,
+            text_overlay: None,
+            virtual_camera: false,
+            cursor_telemetry: false,
+            scenes: Vec::new(),
+            active_scene: 0,
+            transition: Transition::default(),
+        }
+    }
 }
 
 /// Which of instant replay and recording a source is in.
@@ -252,12 +435,17 @@ pub struct RecordProfile {
     pub fps: u32,
     pub codec: Codec,
     pub quality: Quality,
+    pub container: Container,
     pub bitrate: Option<u32>,
+    pub rate_control: RateControl,
+    pub cfr: bool,
+    pub hdr: bool,
     pub system_audio: bool,
     pub microphone: bool,
     pub separate_audio: bool,
     pub program_tracks: usize,
     pub audio_kilobits: u32,
+    pub pcm_audio: bool,
 }
 
 impl Settings {
@@ -270,13 +458,18 @@ impl Settings {
             fps: record.fps,
             codec: record.codec,
             quality: record.quality,
+            container: record.container,
             bitrate: record.bitrate,
+            rate_control: record.rate_control,
+            cfr: record.cfr,
+            hdr: record.hdr,
             system_audio: record.system_audio,
             microphone: record.microphone,
             separate_audio: record.separate_audio,
             program_tracks: record.program_tracks,
             app_tracks: if record.program_tracks > 0 { Vec::new() } else { self.app_tracks.clone() },
             audio_kilobits: record.audio_kilobits,
+            pcm_audio: record.pcm_audio,
             record: None,
             ..self.clone()
         }
@@ -303,8 +496,15 @@ pub enum Command {
     Pause(bool),
     /// Save the newest `last` of the replay buffer as a clip.
     SaveClip { last: Duration },
+    /// Decode one preview frame from the live replay buffer at `back` before the newest moment.
+    PreviewReplay { back: Duration },
     /// Of the whole source, or of just the window in front.
     Screenshot { window: bool },
+    /// One-off cropped screenshot of `part` (`[left, top, width, height]`) on `display`
+    /// without changing the active capture source or region.
+    ScreenshotRegion { display: usize, part: [u32; 4] },
+    /// Extract text from `part` (`[left, top, width, height]`) on `display` using Windows OCR.
+    OcrRegion { display: usize, part: [u32; 4] },
     /// Mark this moment. The mark is kept with the recording that is running,
     /// and with every clip saved later that reaches back to it.
     Bookmark,
@@ -332,15 +532,31 @@ pub enum Command {
     /// playing. With nothing being encoded there is nothing to play it into,
     /// and an event says so.
     Sound(Sound),
+    /// Switch active scene with a GPU transition (Cut, Fade, SlideLeft, Wipe).
+    SwitchScene { index: usize, transition: Transition },
 }
 
-/// Where a live stream goes.
+/// Where and how a live stream goes out.
 #[derive(Clone, PartialEq)]
 pub struct StreamTo {
-    /// The service's address for taking in streams: `rtmp://live.twitch.tv/app`.
+    /// Primary service address: `rtmp://...`, `rtmps://...`, or `srt://host:port[?streamid=...]`.
     pub url: String,
-    /// The key the service gave the user. It is a secret.
+    /// The key the service gave the user (empty for SRT). It is a secret.
     pub key: String,
+    /// Optional additional simultaneous destinations `(url, key)` for multistreaming.
+    pub extra_destinations: Vec<(String, String)>,
+    /// Automatically step bitrate down on network frame drops and recover when stable.
+    pub adaptive_bitrate: bool,
+    /// Stream output height (`None` keeps the source size).
+    pub height: Option<u32>,
+    /// Stream frame rate (30 or 60 fps).
+    pub fps: u32,
+    /// Constant video bit rate in bits a second (e.g. `6_000_000`).
+    pub bitrate: u32,
+    /// Optional broadcast delay (0 to 60 s).
+    pub delay: Duration,
+    /// Programs muted on the live stream while still kept in local recordings (VOD-safe audio).
+    pub mute_apps: Vec<String>,
 }
 
 /// Never prints the key.
@@ -360,6 +576,10 @@ pub enum Event {
     /// event says it.
     AlsoSaved(PathBuf),
     ScreenshotSaved(PathBuf),
+    /// Recognized text extracted from an OCR region snip.
+    OcrText(String),
+    /// Decoded preview picture from the live replay buffer at `back` before the newest moment.
+    ReplayPreview { width: usize, height: usize, rgba: Vec<u8>, back: Duration },
     Bookmarked,
     /// A command, or the engine itself, hit a problem. The text is for the user.
     Failed(String),
@@ -400,6 +620,8 @@ pub struct Snapshot {
     pub megabits: f32,
     /// Loudest recent sample of each input after gain, 0 to 1: `[SYSTEM, MICROPHONE]`.
     pub levels: [f32; 2],
+    /// Loudest recent sample of each active audio track in track order, 0 to 1.
+    pub track_levels: Vec<f32>,
     /// Where each program's sound goes: the programs whose sound is being
     /// captured on their own (with tracks for programs, or some left out), and
     /// the programs that hold a program track while they are not playing.
@@ -426,6 +648,16 @@ pub struct Snapshot {
     /// it on screen (not in the recording). Only Windows 11 lets a program
     /// turn that off.
     pub bordered: bool,
+    /// The captured display is in Windows HDR mode.
+    pub hdr_display: bool,
+    /// Active encoding is 10-bit HDR10 (BT.2020 PQ).
+    pub hdr: bool,
+    /// Privacy shield is actively freezing display capture because a sensitive app is in front.
+    pub privacy_active: bool,
+    /// Windows 11 Virtual Camera output is actively publishing frames.
+    pub virtual_camera: bool,
+    /// Currently active scene index.
+    pub active_scene: usize,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
     /// Each of [`Settings::extra_sources`], in that order.
@@ -505,9 +737,9 @@ impl Engine {
     }
 
     /// The newest preview picture, asking the engine for at most `max_fps`
-    /// preview frames per second (capped at 30).
+    /// preview frames per second, and never more than it captures.
     pub fn preview_at(&self, max_fps: u32) -> Option<Arc<Preview>> {
-        self.shared.preview_fps.store(max_fps.clamp(1, 30), std::sync::atomic::Ordering::Relaxed);
+        self.shared.preview_fps.store(max_fps.max(1), std::sync::atomic::Ordering::Relaxed);
         *self.shared.preview_asked.lock().unwrap() = Instant::now();
         self.shared.preview.lock().unwrap().clone()
     }

@@ -54,12 +54,26 @@ impl Marking {
 /// Starts marking a part of display `display` (counted as `Target::Display`
 /// counts them), beginning from `now` if a part of it is already captured.
 pub fn start(display: usize, now: Option<[u32; 4]>) -> Option<Marking> {
+    start_with_labels(display, now, "Record this part", "Drag to mark the part to record · Esc cancels")
+}
+
+/// Starts a one-off drag-to-snip screenshot selection on `display`.
+pub fn start_snip(display: usize) -> Option<Marking> {
+    start_with_labels(display, None, "Save screenshot", "Drag to snip a region · Esc cancels")
+}
+
+/// Starts a one-off drag-to-OCR text selection on `display`.
+pub fn start_ocr(display: usize) -> Option<Marking> {
+    start_with_labels(display, None, "Copy text", "Drag over text to copy · Esc cancels")
+}
+
+fn start_with_labels(display: usize, now: Option<[u32; 4]>, action_label: &'static str, hint: &'static str) -> Option<Marking> {
     let area = *kaleido_engine::display_areas().get(display)?;
     let (give, taken) = mpsc::channel();
     std::thread::Builder::new()
         .name("kaleido-region".into())
         .spawn(move || {
-            let part = unsafe { run(area, now) };
+            let part = unsafe { run(area, now, action_label, hint) };
             let _ = give.send(part);
         })
         .ok()?;
@@ -141,7 +155,7 @@ fn bar_rects(part: Part, w: i32, h: i32, scale: f32) -> (Rect, Rect, Rect) {
     (bar, take, cancel)
 }
 
-unsafe fn run(area: [i32; 4], now: Option<[u32; 4]>) -> Option<[u32; 4]> {
+unsafe fn run(area: [i32; 4], now: Option<[u32; 4]>, action_label: &str, hint: &str) -> Option<[u32; 4]> {
     unsafe {
         let (w, h) = (area[2] - area[0], area[3] - area[1]);
         let monitor = MonitorFromPoint(POINT { x: area[0] + w / 2, y: area[1] + h / 2 }, MONITOR_DEFAULTTONEAREST);
@@ -272,7 +286,7 @@ unsafe fn run(area: [i32; 4], now: Option<[u32; 4]>) -> Option<[u32; 4]> {
                 SetCursor(Some(cursor));
             }
             if dirty {
-                let frame = paint(&mut painter, part, w, h, scale, pointer);
+                let frame = paint(&mut painter, part, w, h, scale, pointer, action_label, hint);
                 show(window, POINT { x: area[0], y: area[1] }, &frame);
                 if !shown {
                     let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
@@ -293,7 +307,7 @@ unsafe fn run(area: [i32; 4], now: Option<[u32; 4]>) -> Option<[u32; 4]> {
 
 /// One pass: the dim with the part cut out of it, the part's outline and
 /// handles, and the bar of words and buttons. In the window's pixels.
-fn paint(painter: &mut Painter, part: Option<Part>, w: i32, h: i32, scale: f32, pointer: (i32, i32)) -> Painted<()> {
+fn paint(painter: &mut Painter, part: Option<Part>, w: i32, h: i32, scale: f32, pointer: (i32, i32), action_label: &str, hint: &str) -> Painted<()> {
     let (wu, hu) = (w as usize, h as usize);
     // The dim. Inside the part, all but see-through: still the window's, so a drag there moves it.
     let dim = Color32::from_rgba_premultiplied(0, 0, 0, 140);
@@ -347,23 +361,22 @@ fn paint(painter: &mut Painter, part: Option<Part>, w: i32, h: i32, scale: f32, 
     let panel: Painted<()> = painter.paint_with(bar.size() / scale, Vec::new(), scale, &mut |ui| {
         let full = ui.ctx().content_rect();
         let p = ui.painter().clone();
-        rrect(&p, full, 12.0, Color32::from_rgba_unmultiplied(20, 20, 22, 246));
-        edge(&p, full, 12.0, al(Color32::WHITE, 0.16), 1.0);
+        rrect(&p, full, Color32::from_rgba_unmultiplied(20, 20, 22, 246));
+        edge(&p, full, al(Color32::WHITE, 0.16), 1.0);
         match &size_words {
             Some(words) => {
                 caps(&p, pos2(16.0, full.center().y), Align2::LEFT_CENTER, "Part", 10.0, crate::wall::DIM);
                 text(&p, pos2(56.0, full.center().y), Align2::LEFT_CENTER, words, sb(14.0), TXT);
                 let cancel = Rect::from_min_max(pos2(full.right() - 96.0, 8.0), pos2(full.right() - 8.0, full.bottom() - 8.0));
                 let take = Rect::from_min_max(pos2(cancel.left() - 160.0, 8.0), pos2(cancel.left() - 6.0, full.bottom() - 8.0));
-                rrect(&p, take, 4.0, if take_hot { Color32::WHITE } else { LIT });
-                text(&p, take.center(), Align2::CENTER_CENTER, "Record this part", sb(13.0), INK);
-                rrect(&p, cancel, 4.0, if cancel_hot { Color32::from_rgb(52, 52, 56) } else { Color32::from_rgb(36, 36, 39) });
+                rrect(&p, take, if take_hot { Color32::WHITE } else { LIT });
+                text(&p, take.center(), Align2::CENTER_CENTER, action_label, sb(13.0), INK);
+                rrect(&p, cancel, if cancel_hot { Color32::from_rgb(52, 52, 56) } else { Color32::from_rgb(36, 36, 39) });
                 text(&p, cancel.center(), Align2::CENTER_CENTER, "Cancel", sb(13.0), TXT);
             }
             None => {
-                let words = "Drag to mark the part to record · Esc cancels";
-                text(&p, full.center(), Align2::CENTER_CENTER, words, f(14.0), TXT);
-                let _ = wid(&p, words, f(14.0));
+                text(&p, full.center(), Align2::CENTER_CENTER, hint, f(14.0), TXT);
+                let _ = wid(&p, hint, f(14.0));
             }
         }
         None
@@ -417,7 +430,7 @@ mod tests {
     #[test]
     fn the_dim_has_the_part_cut_out_of_it() {
         let mut painter = Painter::new();
-        let frame = paint(&mut painter, Some([200, 200, 600, 400]), 1280, 720, 1.0, (0, 0));
+        let frame = paint(&mut painter, Some([200, 200, 600, 400]), 1280, 720, 1.0, (0, 0), "Record this part", "Drag");
         assert_eq!((frame.width, frame.height), (1280, 720));
         assert_eq!(frame.pixels[50 * 1280 + 50].a(), 140, "outside is dimmed");
         assert_eq!(frame.pixels[300 * 1280 + 300].a(), 1, "inside is clear but still the window's");
