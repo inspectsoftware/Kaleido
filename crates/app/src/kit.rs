@@ -95,10 +95,6 @@ pub mod ico {
     pub const TAG: &str = "\u{E8EC}";
     pub const EDIT: &str = "\u{E70F}";
     pub const ADD: &str = "\u{E710}";
-    pub const PIN: &str = "\u{E718}";
-    pub const PINNED: &str = "\u{E840}";
-    pub const DOCK: &str = "\u{E90E}";
-    pub const OVERLAY: &str = "\u{E890}";
     /// Not a glyph: `button` paints a red record dot for this.
     pub const DOT: &str = "dot";
 }

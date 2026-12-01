@@ -1,9 +1,11 @@
-//! The overlay: a hotkey (Alt + Z unless the user changes it) brings it up over
-//! the game on the display in front, laid out as GeForce Experience lays its own
-//! (concept 07, chosen by the owner 2026-11-20): the game dims, a line across the
-//! top holds the name, what is running and small tiles at the right, and a row of
-//! big tiles sits in the middle, each with a short menu that drops open under
-//! it. Esc, the hotkey again or a click on the dim puts it away.
+//! The overlay: a hotkey (Alt + X unless the user changes it) brings it up over
+//! the game on the display in front, laid out as the owner drew it (variant A,
+//! chosen 2026-12-01): the game shows through the middle, lightly dimmed, and
+//! trays sit round the edges. A status line at the top; recording at the top
+//! left, screenshots at the top right, going live and the scene under them, the
+//! output window for Discord at the bottom right, the microphone, a bookmark,
+//! the library and the settings at the bottom left, and instant replay along
+//! the bottom. Esc, the hotkey again or a click on the game puts it away.
 //!
 //! It is a window of the background thread's, so it works while Kaleido's
 //! own window is hidden in the tray. Windows is told to leave it out of
@@ -17,10 +19,10 @@
 //! overlay does not open (taking the keyboard would knock the game out of
 //! fullscreen) and says why. Borderless and windowed games are fine.
 use crate::{
-    kit::{f, install, mmss, sb, bold, CORNER},
+    kit::{self, BODY, CLIP, CORNER, FAINT, GROUND, INK, LIT, MUTED, NESTED, PRESSED, RAISED, REC, RED, SHOT, SMALL, STREAM, STROKE_HI, TEXT, f, install, mmss, sb},
     raster,
     switcher::Choice,
-    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, RED, SOFT, TXT, al, caps, dot, edge, glow, glyph, ico as w_ico, keys, keys_w, num, num_mid, num_w, put, rrect, text, vquad, wid},
+    wall::ico as w_ico,
 };
 use eframe::egui::{self, *};
 use kaleido_engine::{Snapshot, StagePick, StageSource};
@@ -41,7 +43,7 @@ use windows::{
 
 /// The least room the overlay needs, in points. A display with less (a small
 /// one at a high scale) is drawn at a smaller scale, so all of it fits.
-pub const LEAST: Vec2 = vec2(1260.0, 840.0);
+pub const LEAST: Vec2 = vec2(1520.0, 930.0);
 
 /// What the overlay shows. Plain data, so `draw` can be tested off screen.
 #[derive(Clone, PartialEq, Default, Debug)]
@@ -49,11 +51,21 @@ pub struct View {
     /// How long the running recording is, in seconds, and whether it is held.
     pub recording: Option<u64>,
     pub paused: bool,
+    /// A stream is on, live or still connecting.
+    pub streaming: bool,
     /// How long the stream has been live, once the service takes it.
     pub live: Option<u64>,
+    /// A stream key is set, so going live can start.
+    pub stream_ready: bool,
+    /// The scenes, and the one on air.
+    pub scenes: Vec<String>,
+    pub scene: usize,
     /// Instant replay as set, and how much it holds now, in seconds.
     pub replay: bool,
     pub kept: Option<u64>,
+    /// What instant replay holds, in bytes, and whether on disk rather than in memory.
+    pub bytes: usize,
+    pub on_disk: bool,
     /// How much a clip saved now holds: the clip hotkey's length, at most what is kept.
     pub clip: u64,
     pub mic: bool,
@@ -63,16 +75,16 @@ pub struct View {
     /// it shows as last asked for (`None` while it is off).
     pub programs: Vec<String>,
     pub current: Option<Choice>,
-    /// The switcher's keys, as "Win + Alt + O / P", for the cell that opens it.
+    /// The switcher's keys, as "Win + Alt + O / P", for the row that opens it.
     pub switch_keys: String,
     /// Each hotkey's text, by its number less one (see `background::start`).
     pub keys: Vec<String>,
     /// Why capture is not running, when it is not.
     pub problem: Option<String>,
-    /// What is captured, and how it is encoded, for the line at the top.
+    /// What is captured, and how it is encoded, for the status line.
     pub source: String,
     pub encoding: String,
-    /// How long instant replay keeps, in seconds: the square round its face is drawn as far.
+    /// How long instant replay keeps, in seconds: the length its ticks stand for.
     pub length: u64,
 }
 
@@ -84,18 +96,21 @@ pub enum Pick {
     /// Turn a setting on or off: `replay.on`, `audio.mic` or `stage.on`. The
     /// window owns the settings, so it carries this out.
     Flip(&'static str),
-    /// Show Kaleido's window on this view: 1 the library, 2 every option.
+    /// Show Kaleido's window on this view: 1 the library, 2 every option, 3 the Stream settings.
     Open(usize),
-    /// Put the overlay away: a click on the dim.
+    /// Save this many seconds of instant replay as a clip.
+    Clip(u64),
+    /// Go live, or end the stream.
+    Live,
+    /// Put the scene of this number on air.
+    Scene(usize),
+    /// Put the overlay away: a click on the game.
     Close,
 }
 
 impl Pick {
-    /// These put the overlay away before they are carried out: files are named
-    /// after the program in front, which must be the game and not the overlay,
-    /// and after them the user wants the game back.
     fn closes(self) -> bool {
-        matches!(self, Pick::Hotkey(1 | 2 | 3 | 5 | 6 | crate::background::CHOOSE) | Pick::Open(_) | Pick::Close)
+        matches!(self, Pick::Hotkey(1 | 2 | 3 | 5 | 6 | 21 | 22 | crate::background::CHOOSE) | Pick::Clip(_) | Pick::Open(_) | Pick::Close)
     }
 }
 
@@ -133,12 +148,19 @@ impl Switches {
 pub fn view(snap: &Snapshot, shared: &crate::background::Shared, current: Option<Choice>) -> View {
     let switches = shared.switches.lock().unwrap();
     let kept = snap.replay.map(|(kept, _)| kept.as_secs());
+    let (scenes, scene) = shared.scenes.lock().unwrap().clone();
     View {
         recording: snap.recording.map(|time| time.as_secs()),
         paused: snap.paused,
+        streaming: snap.streaming.is_some(),
         live: snap.streaming.filter(|_| snap.stream_live).map(|time| time.as_secs()),
+        stream_ready: shared.stream_ready.load(Relaxed),
+        scenes,
+        scene,
         replay: switches.replay,
         kept,
+        bytes: snap.replay.map_or(0, |(_, bytes)| bytes),
+        on_disk: snap.replay_on_disk,
         clip: shared.clip.load(Relaxed).min(kept.unwrap_or(0)),
         mic: switches.mic,
         stage: switches.stage,
@@ -153,140 +175,359 @@ pub fn view(snap: &Snapshot, shared: &crate::background::Shared, current: Option
     }
 }
 
-/// Where the overlay's parts are on a display this large, in points.
+const EDGE: f32 = 24.0;
+/// A row in a tray, and a button.
+pub const ROW: f32 = 40.0;
+/// From a tray's top to its first row: its title line.
+pub const HEAD: f32 = 42.0;
+const RULE: f32 = 9.0;
+const SCENES: usize = 5;
+const STATUS_H: f32 = 48.0;
+const TICKS_H: f32 = 56.0;
+
+/// Where the overlay's trays are on a display this large, in points.
 pub struct Layout {
-    /// The line across the top.
-    pub bar: Rect,
-    /// Its small tiles at the right: the microphone, a bookmark, the library, the settings.
-    pub smalls: [Rect; 4],
-    /// The big tiles: instant replay, record, screenshot, Discord output.
-    pub tiles: [Rect; 4],
+    pub record: Rect,
+    pub shot: Rect,
+    pub live: Rect,
+    pub stage: Rect,
+    pub quick: Rect,
+    pub replay: Rect,
 }
 
-pub fn layout(full: Rect) -> Layout {
-    let bar = Rect::from_min_max(full.min, pos2(full.right(), full.top() + 84.0));
-    let (small, sgap) = (60.0, 8.0);
-    let sx = full.right() - 32.0 - 4.0 * small - 3.0 * sgap;
-    let smalls = [0, 1, 2, 3].map(|i| Rect::from_min_size(pos2(sx + i as f32 * (small + sgap), bar.center().y - small / 2.0), vec2(small, small)));
-    let (tw, th, gap) = (268.0, 240.0, 18.0);
-    let left = full.center().x - (4.0 * tw + 3.0 * gap) / 2.0;
-    let tiles = [0, 1, 2, 3].map(|i| Rect::from_min_size(pos2(left + i as f32 * (tw + gap), bar.bottom() + 56.0), vec2(tw, th)));
-    Layout { bar, smalls, tiles }
+fn programs(view: &View) -> impl Iterator<Item = (usize, &String)> {
+    view.programs.iter().enumerate().filter(|(_, name)| !name.is_empty())
 }
 
-/// A row of a big tile's menu.
-enum Row {
-    /// An action: its icon, words and hotkey, what it asks for, whether it can
-    /// be done now, and whether it is the one on show.
-    Act(&'static str, String, String, Pick, bool, bool),
-    /// A setting turned on or off.
-    Switch(&'static str, String, Pick, bool),
-    Line,
+pub fn layout(full: Rect, view: &View) -> Layout {
+    let (left, top, right, bottom) = (full.left() + EDGE, full.top() + EDGE, full.right() - EDGE, full.bottom() - EDGE);
+    let record = Rect::from_min_size(pos2(left, top), vec2(420.0, HEAD + 2.0 * ROW + 8.0 + 34.0));
+    let shot = Rect::from_min_size(pos2(right - 440.0, top), vec2(440.0, HEAD + 4.0 * ROW + 8.0));
+    let live = Rect::from_min_size(pos2(right - 360.0, shot.bottom() + EDGE), vec2(360.0, HEAD + ROW + 32.0 + view.scenes.len().min(SCENES) as f32 * ROW + 8.0));
+    let stage_h = HEAD + (programs(view).count() + 2) as f32 * ROW + RULE + 8.0;
+    let stage = Rect::from_min_max(pos2(right - 360.0, bottom - stage_h), pos2(right, bottom));
+    let quick = Rect::from_min_max(pos2(left, bottom - (HEAD + 4.0 * ROW + RULE + 8.0)), pos2(left + 340.0, bottom));
+    let replay = Rect::from_min_max(pos2(quick.right() + EDGE, bottom - (HEAD + TICKS_H + 12.0 + ROW + 14.0)), pos2(stage.left() - EDGE, bottom));
+    Layout { record, shot, live, stage, quick, replay }
 }
 
-/// The rows of the menu under big tile `tile`.
-fn rows(view: &View, tile: usize) -> Vec<Row> {
-    let key = |number: usize| view.keys.get(number - 1).cloned().unwrap_or_default();
+/// The row `below` points under a tray's top, as wide as the tray less its edges.
+pub fn slot(tray: Rect, below: f32) -> Rect {
+    Rect::from_min_size(pos2(tray.left() + 8.0, tray.top() + below), vec2(tray.width() - 16.0, ROW))
+}
+
+fn wide(tray: Rect, below: f32) -> Rect {
+    Rect::from_min_size(pos2(tray.left() + 14.0, tray.top() + below), vec2(tray.width() - 28.0, ROW))
+}
+
+fn key(view: &View, number: usize) -> &str {
+    view.keys.get(number - 1).map_or("", String::as_str)
+}
+
+fn hit(ui: &Ui, r: Rect, salt: impl kit::Salt) -> Response {
+    let resp = ui.interact(r, Id::NULL.with(("overlay", salt)), Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn tray(p: &egui::Painter, r: Rect, mark: Color32, title: &str, note: &str, room: f32) -> Rect {
+    p.add(epaint::Shadow { offset: [0, 14], blur: 36, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(r, CORNER));
+    kit::Head { mark, title, note, room, ..Default::default() }.draw(p, r).0
+}
+
+fn head_switch(ui: &Ui, tray: Rect, salt: &str, on: bool) -> bool {
+    let r = Rect::from_min_size(pos2(tray.right() - 14.0 - kit::SWITCH.x, tray.top() + 25.0 - kit::SWITCH.y / 2.0), kit::SWITCH);
+    switch_look(ui.painter(), r, on);
+    hit(ui, r.expand(6.0), salt).clicked()
+}
+
+fn switch_look(p: &egui::Painter, r: Rect, on: bool) {
+    let k = r.height() / 2.0;
+    p.rect_filled(r, CORNER, if on { TEXT } else { NESTED });
+    let x = if on { r.right() - k } else { r.left() + k };
+    p.rect_filled(Rect::from_center_size(pos2(x, r.center().y), Vec2::splat(2.0 * (k - 3.0))), CORNER, if on { GROUND } else { FAINT });
+}
+
+fn row(ui: &Ui, r: Rect, salt: impl kit::Salt, glyph: &str, words: &str, keys: &str, enabled: bool, on: bool) -> bool {
+    let resp = hit(ui, r, salt);
+    let hot = enabled && resp.hovered();
+    let p = ui.painter();
+    if on || hot {
+        p.rect_filled(r, CORNER, if on { NESTED } else { RAISED });
+    }
+    let y = r.center().y;
+    p.text(pos2(r.left() + 20.0, y), Align2::CENTER_CENTER, glyph, kit::icon(16.0), if !enabled { FAINT } else if hot || on { TEXT } else { MUTED });
+    let keys_w = if keys.is_empty() { 0.0 } else { kit::keycaps_w(ui, keys) + 12.0 };
+    let words = kit::elide(ui, words, f(BODY), r.width() - 50.0 - keys_w);
+    p.text(pos2(r.left() + 40.0, y - 1.0), Align2::LEFT_CENTER, words, f(BODY), if enabled { TEXT } else { FAINT });
+    if !keys.is_empty() {
+        kit::keycaps(p, pos2(r.right() - keys_w + 2.0, y), keys, false);
+    }
+    resp.clicked() && enabled
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Raised,
+    White,
+    Red,
+}
+
+fn button(ui: &Ui, r: Rect, salt: impl kit::Salt, glyph: &str, words: &str, keys: &str, look: Look, enabled: bool) -> bool {
+    let resp = hit(ui, r, salt);
+    let (hot, held) = (enabled && resp.hovered(), enabled && resp.is_pointer_button_down_on());
+    let (fill, fg) = match (enabled, look) {
+        (false, _) => (RAISED, FAINT),
+        (true, Look::Raised) => (if held { PRESSED } else if hot { NESTED } else { RAISED }, TEXT),
+        (true, Look::White) => (if held { Color32::from_rgb(217, 217, 219) } else if hot { Color32::WHITE } else { TEXT }, INK),
+        (true, Look::Red) => (if held { Color32::from_rgb(222, 44, 56) } else if hot { Color32::from_rgb(255, 84, 94) } else { RED }, Color32::WHITE),
+    };
+    let p = ui.painter();
+    p.rect_filled(r, CORNER, fill);
+    let y = r.center().y;
+    p.text(pos2(r.left() + 20.0, y), Align2::CENTER_CENTER, glyph, kit::icon(15.0), fg);
+    let font = if look == Look::White { sb(BODY) } else { f(BODY) };
+    p.text(pos2(r.left() + 38.0, y - 1.0), Align2::LEFT_CENTER, words, font, fg);
+    if !keys.is_empty() {
+        kit::keycaps(p, pos2(r.right() - 10.0 - kit::keycaps_w(ui, keys), y), keys, look == Look::White);
+    }
+    resp.clicked() && enabled
+}
+
+fn button_w(ui: &Ui, words: &str, keys: &str) -> f32 {
+    38.0 + kit::text_w(ui, words, sb(BODY)) + if keys.is_empty() { 14.0 } else { 20.0 + kit::keycaps_w(ui, keys) }
+}
+
+fn status(ui: &Ui, full: Rect, room: f32, view: &View) {
+    let p = ui.painter();
+    let mut chips: Vec<(Color32, &str, String)> = Vec::new();
+    if let Some(time) = view.recording {
+        chips.push(if view.paused { (MUTED, "Paused", mmss(time as u32)) } else { (RED, "Recording", mmss(time as u32)) });
+    }
+    match (view.streaming, view.live) {
+        (_, Some(time)) => chips.push((RED, "Live", mmss(time as u32))),
+        (true, None) => chips.push((RED, "Connecting", String::new())),
+        _ => {}
+    }
+    chips.push(match (view.replay, view.kept) {
+        (true, Some(kept)) => (LIT, "Replay", mmss(kept as u32)),
+        (true, None) => (FAINT, "Replay starting", String::new()),
+        (false, _) => (FAINT, "Replay off", String::new()),
+    });
+    let chip_w = |(_, words, time): &(Color32, &str, String)| 32.0 + kit::text_w(ui, words, f(SMALL)) + if time.is_empty() { 0.0 } else { 6.0 + kit::text_w(ui, time, kit::din(SMALL)) };
+    let chips_w: f32 = chips.iter().map(|chip| chip_w(chip) + 6.0).sum();
+    let name_w = kit::text_w(ui, "Kaleido", sb(BODY));
+    let fixed = 14.0 + 22.0 + 10.0 + name_w + 14.0 + 14.0 + chips_w + 2.0;
+    let about = match &view.problem {
+        Some(problem) => problem.clone(),
+        None => [view.source.as_str(), view.encoding.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" · "),
+    };
+    let about = kit::elide(ui, &about, f(SMALL), (room - fixed).max(0.0));
+    let width = fixed + kit::text_w(ui, &about, f(SMALL));
+    let r = Rect::from_center_size(pos2(full.center().x, full.top() + EDGE + STATUS_H / 2.0), vec2(width, STATUS_H));
+    p.add(epaint::Shadow { offset: [0, 14], blur: 36, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(r, CORNER));
+    kit::trayline(p, r);
+    let y = r.center().y;
+    crate::wall::logo(ui, pos2(r.left() + 25.0, y), 22.0);
+    let name = p.text(pos2(r.left() + 46.0, y - 1.0), Align2::LEFT_CENTER, "Kaleido", sb(BODY), TEXT);
+    let about_r = p.text(pos2(name.right() + 14.0, y - 1.0), Align2::LEFT_CENTER, &about, f(SMALL), if view.problem.is_some() { RED } else { MUTED });
+    let mut x = about_r.right() + 14.0;
+    for chip in &chips {
+        let c = Rect::from_min_size(pos2(x, y - 14.0), vec2(chip_w(chip), 28.0));
+        p.rect_filled(c, CORNER, RAISED);
+        kit::outline(p, c, 1.0, STROKE_HI);
+        kit::dot(p, pos2(c.left() + 14.0, y), chip.0);
+        let words = p.text(pos2(c.left() + 25.0, y - 1.0), Align2::LEFT_CENTER, chip.1, f(SMALL), MUTED);
+        if !chip.2.is_empty() {
+            kit::num(p, pos2(words.right() + 6.0, y), Align2::LEFT_CENTER, &chip.2, SMALL, TEXT);
+        }
+        x = c.right() + 6.0;
+    }
+
+    let hy = r.bottom() + 20.0;
+    let parts = [("Esc", "back to the game"), (key(view, 12), "open and close"), ("", "never in the recording")];
+    let part_w = |(keys, words): &(&str, &str)| (if keys.is_empty() { 0.0 } else { kit::keycaps_w(ui, keys) + 8.0 }) + kit::text_w(ui, words, f(SMALL));
+    let mut x = full.center().x - (parts.iter().map(part_w).sum::<f32>() + 2.0 * 24.0) / 2.0;
+    for (i, (keys, words)) in parts.iter().enumerate() {
+        if !keys.is_empty() {
+            x = kit::keycaps(p, pos2(x, hy), keys, false).right() + 8.0;
+        }
+        x = p.text(pos2(x, hy - 1.0), Align2::LEFT_CENTER, *words, f(SMALL), if i == 2 { FAINT } else { MUTED }).right() + 24.0;
+    }
+}
+
+fn record(ui: &Ui, r: Rect, view: &View) -> Option<Pick> {
+    let p = ui.painter();
+    tray(p, r, REC, "Record", "", 0.0);
+    let time = view.recording.map_or_else(|| "0:00".to_owned(), |time| mmss(time as u32));
+    kit::num(p, pos2(r.right() - 16.0, r.top() + 25.0), Align2::RIGHT_CENTER, &time, 20.0, if view.recording.is_some() { TEXT } else { FAINT });
+    let recording = view.recording.is_some();
+    let mut pick = None;
+    let (glyph, words, look) = if recording { (w_ico::STOP, "Stop recording", Look::Red) } else { ("\u{E7C8}", "Start recording", Look::Raised) };
+    if button(ui, wide(r, HEAD), "record", glyph, words, key(view, 2), look, true) {
+        pick = Some(Pick::Hotkey(2));
+    }
+    let (glyph, words) = if view.paused { (w_ico::PLAY, "Resume") } else { (w_ico::PAUSE, "Pause") };
+    let pause = wide(r, HEAD + ROW + 8.0);
+    if button(ui, pause, "pause", glyph, words, key(view, 4), Look::Raised, recording) {
+        pick = Some(Pick::Hotkey(4));
+    }
+    let note = match view.recording {
+        None => "Saved to your Kaleido folder, named after the game",
+        Some(_) if view.paused => "Paused: nothing is written until you resume",
+        Some(_) => view.encoding.as_str(),
+    };
+    p.text(pos2(pause.left(), pause.bottom() + 17.0), Align2::LEFT_CENTER, kit::elide(ui, note, f(SMALL), pause.width()), f(SMALL), MUTED);
+    pick
+}
+
+fn shot(ui: &Ui, r: Rect, view: &View) -> Option<Pick> {
+    tray(ui.painter(), r, SHOT, "Screenshot", "", 0.0);
+    let rows = [(kit::ico::MONITOR, "The whole display", 3), (w_ico::WINDOW, "The window in front", 5), (kit::ico::CROP, "A part you drag out", 21), (w_ico::FONT, "Text off the screen, copied", 22)];
+    let mut pick = None;
+    for (i, (glyph, words, number)) in rows.into_iter().enumerate() {
+        if row(ui, slot(r, HEAD + i as f32 * ROW), ("shot", i), glyph, words, key(view, number), true, false) {
+            pick = Some(Pick::Hotkey(number));
+        }
+    }
+    pick
+}
+
+fn live(ui: &Ui, r: Rect, view: &View) -> Option<Pick> {
+    let p = ui.painter();
+    let note = match (view.live, view.streaming, view.stream_ready) {
+        (Some(_), ..) => "On air",
+        (None, true, _) => "Connecting",
+        (None, false, false) => "No stream key yet",
+        (None, false, true) => "Off air",
+    };
+    tray(p, r, STREAM, "Live", note, 0.0);
+    let mut pick = None;
+    let go = wide(r, HEAD);
+    if view.streaming {
+        if button(ui, go, "live", kit::ico::ON_AIR, "End stream", "", Look::Red, true) {
+            pick = Some(Pick::Live);
+        }
+        if let Some(time) = view.live {
+            kit::num(p, pos2(go.right() - 12.0, go.center().y), Align2::RIGHT_CENTER, &mmss(time as u32), BODY, Color32::WHITE);
+        }
+    } else if view.stream_ready {
+        if button(ui, go, "live", kit::ico::ON_AIR, "Go live", "", Look::Raised, true) {
+            pick = Some(Pick::Live);
+        }
+    } else if button(ui, go, "live", kit::ico::ON_AIR, "Set a stream key", "", Look::Raised, true) {
+        pick = Some(Pick::Open(3));
+    }
+    p.text(pos2(r.left() + 18.0, go.bottom() + 20.0), Align2::LEFT_CENTER, "Scene", f(SMALL), FAINT);
+    for (i, name) in view.scenes.iter().take(SCENES).enumerate() {
+        let on = i == view.scene;
+        if row(ui, slot(r, HEAD + ROW + 32.0 + i as f32 * ROW), ("scene", i), kit::ico::LAYERS, name, "", true, on) && !on {
+            pick = Some(Pick::Scene(i));
+        }
+    }
+    pick
+}
+
+fn stage(ui: &Ui, r: Rect, view: &View) -> Option<Pick> {
+    let p = ui.painter();
+    tray(p, r, MUTED, "Discord output", "", kit::SWITCH.x);
+    let mut pick = head_switch(ui, r, "stage-on", view.stage).then_some(Pick::Flip("stage.on"));
+    let shows = |pick: StagePick| view.current == Some(Choice::Show(pick));
+    let mut below = HEAD;
+    for (place, name) in programs(view) {
+        let on = shows(StagePick::One(StageSource::Program(name.clone())));
+        if row(ui, slot(r, below), ("program", place), w_ico::GAME, &crate::switcher::named(name), key(view, 7 + place), true, on) {
+            pick = Some(Pick::Hotkey(7 + place));
+        }
+        below += ROW;
+    }
+    p.hline((r.left() + 18.0)..=(r.right() - 18.0), r.top() + below + RULE / 2.0, Stroke::new(1.0, STROKE_HI));
+    below += RULE;
+    if row(ui, slot(r, below), "follow", w_ico::WINDOW, "Follow me: the listed program you are in", key(view, 11), true, shows(StagePick::Front)) {
+        pick = Some(Pick::Hotkey(11));
+    }
+    let switch = view.switch_keys.split(" / ").next().unwrap_or_default();
+    if row(ui, slot(r, below + ROW), "choose", w_ico::TILES, "Choose what Discord sees", switch, true, false) {
+        pick = Some(Pick::Hotkey(crate::background::CHOOSE));
+    }
+    pick
+}
+
+fn quick(ui: &Ui, r: Rect, view: &View) -> Option<Pick> {
+    let p = ui.painter();
+    tray(p, r, FAINT, "Quick", "", 0.0);
+    let mut pick = None;
+    let mic = slot(r, HEAD);
+    if row(ui, mic, "mic", if view.mic { w_ico::MIC } else { w_ico::MUTED }, "Microphone", "", true, false) {
+        pick = Some(Pick::Flip("audio.mic"));
+    }
+    switch_look(p, Rect::from_min_size(pos2(mic.right() - 10.0 - kit::SWITCH.x, mic.center().y - kit::SWITCH.y / 2.0), kit::SWITCH), view.mic);
     let running = view.recording.is_some() || view.kept.is_some();
-    match tile {
-        0 => vec![
-            Row::Act(w_ico::SAVE, format!("Save the last {}", mmss(view.clip.max(1) as u32)), key(1), Pick::Hotkey(1), view.kept.is_some(), false),
-            Row::Act(w_ico::FLAG, "Bookmark this moment".into(), key(6), Pick::Hotkey(6), running, false),
-            Row::Line,
-            Row::Switch(w_ico::POWER, "Instant replay".into(), Pick::Flip("replay.on"), view.replay),
-        ],
-        1 => vec![
-            Row::Act(if view.recording.is_some() { w_ico::STOP } else { w_ico::VIDEO }, if view.recording.is_some() { "Stop recording" } else { "Start recording" }.into(), key(2), Pick::Hotkey(2), true, false),
-            Row::Act(if view.paused { w_ico::PLAY } else { w_ico::PAUSE }, if view.paused { "Go on recording" } else { "Pause the recording" }.into(), key(4), Pick::Hotkey(4), view.recording.is_some(), false),
-            Row::Act(w_ico::FLAG, "Bookmark this moment".into(), key(6), Pick::Hotkey(6), running, false),
-        ],
-        2 => vec![
-            Row::Act(w_ico::MONITOR, "The whole display".into(), key(3), Pick::Hotkey(3), true, false),
-            Row::Act(w_ico::WINDOW, "The window in front".into(), key(5), Pick::Hotkey(5), true, false),
-        ],
-        _ => {
-            let mut out = vec![Row::Switch(w_ico::POWER, "Output window".into(), Pick::Flip("stage.on"), view.stage), Row::Line];
-            for (slot, name) in view.programs.iter().enumerate().filter(|(_, name)| !name.is_empty()) {
-                let on_show = view.current == Some(Choice::Show(StagePick::One(StageSource::Program(name.clone()))));
-                out.push(Row::Act(w_ico::GAME, crate::switcher::named(name), key(7 + slot), Pick::Hotkey(7 + slot), true, on_show));
-            }
-            out.push(Row::Act(w_ico::WINDOW, "Follow me: the listed program you are in".into(), key(11), Pick::Hotkey(11), true, view.current == Some(Choice::Show(StagePick::Front))));
-            out.push(Row::Act(w_ico::TILES, "Choose what Discord sees".into(), view.switch_keys.clone(), Pick::Hotkey(crate::background::CHOOSE), true, false));
-            out
+    if row(ui, slot(r, HEAD + ROW), "mark", w_ico::FLAG, "Bookmark this moment", key(view, 6), running, false) {
+        pick = Some(Pick::Hotkey(6));
+    }
+    p.hline((r.left() + 18.0)..=(r.right() - 18.0), r.top() + HEAD + 2.0 * ROW + RULE / 2.0, Stroke::new(1.0, STROKE_HI));
+    if row(ui, slot(r, HEAD + 2.0 * ROW + RULE), "library", w_ico::PHOTO, "Library", "", true, false) {
+        pick = Some(Pick::Open(1));
+    }
+    if row(ui, slot(r, HEAD + 3.0 * ROW + RULE), "settings", w_ico::SETTINGS, "Settings", "", true, false) {
+        pick = Some(Pick::Open(2));
+    }
+    pick
+}
+
+/// Where instant replay's ticks are in its tray.
+pub fn ticks_at(tray: Rect) -> Rect {
+    Rect::from_min_size(pos2(tray.left() + 14.0, tray.top() + HEAD + 4.0), vec2(tray.width() - 28.0, TICKS_H))
+}
+
+fn replay(ui: &Ui, r: Rect, view: &View) -> Option<Pick> {
+    let p = ui.painter();
+    let note = match (view.replay, view.kept) {
+        (true, Some(kept)) => format!("{} kept · {} MB {}", mmss(kept as u32), view.bytes >> 20, if view.on_disk { "on disk" } else { "in memory" }),
+        (true, None) => "Starting".to_owned(),
+        (false, _) => "Off".to_owned(),
+    };
+    tray(p, r, CLIP, "Instant replay", &note, kit::SWITCH.x);
+    let mut pick = head_switch(ui, r, "replay-on", view.replay).then_some(Pick::Flip("replay.on"));
+
+    let clip_id = Id::NULL.with("overlay-clip");
+    let kept = view.kept.unwrap_or(0);
+    let mut clip = ui.data(|data| data.get_temp::<u64>(clip_id)).unwrap_or(view.clip).clamp(1, kept.max(1));
+    let length = view.length.max(1) as f32;
+    let strip = ticks_at(r);
+    let (lit, from) = (kept as f32 / length, kept.saturating_sub(clip) as f32 / length);
+    for (tick, _) in crate::chrome::ticks(strip, 0.0, ui.pixels_per_point()) {
+        let along = (tick.center().x - strip.left()) / strip.width();
+        let colour = if along > lit { NESTED } else if along >= from { LIT } else { FAINT };
+        p.rect_filled(tick, CORNER, colour);
+    }
+    if kept >= 2 {
+        let resp = ui.interact(strip.expand2(vec2(0.0, 6.0)), Id::NULL.with(("overlay", "ticks")), Sense::click_and_drag());
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if let Some(at) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+            clip = crate::chrome::moment_back((at.x - strip.left()) / strip.width(), kept, length).as_secs();
+            ui.data_mut(|data| data.insert_temp(clip_id, clip));
         }
     }
-}
 
-/// How tall a menu row is, and a line between groups.
-pub const ROW_H: f32 = 44.0;
-const LINE_H: f32 = 12.0;
-
-/// The menu under `tile` with these rows (true for a line): its rect, and each row's.
-pub fn menu_rects(tile: Rect, kinds: &[bool]) -> (Rect, Vec<Rect>) {
-    let height: f32 = kinds.iter().map(|&line| if line { LINE_H } else { ROW_H }).sum::<f32>() + 20.0;
-    let m = Rect::from_min_size(pos2(tile.left(), tile.bottom() + 14.0), vec2(380.0, height));
-    let mut y = m.top() + 10.0;
-    let rows = kinds
-        .iter()
-        .map(|&line| {
-            let h = if line { LINE_H } else { ROW_H };
-            let r = Rect::from_min_size(pos2(m.left() + 8.0, y), vec2(m.width() - 16.0, h));
-            y += h;
-            r
-        })
-        .collect();
-    (m, rows)
-}
-
-/// The menu's rows for tile `tile`, as `menu_rects` takes them: true for a line.
-#[cfg_attr(not(test), allow(dead_code))]
-pub fn menu_kinds(view: &View, tile: usize) -> Vec<bool> {
-    rows(view, tile).iter().map(|row| matches!(row, Row::Line)).collect()
-}
-
-/// A dark glass pane over the game: a grey step lighter at the top, a hairline
-/// edge, white when it is the one open or pointed at.
-fn glass(p: &egui::Painter, r: Rect, hot: bool) {
-    glow(p, r, al(Color32::BLACK, 0.55), 30);
-    rrect(p, r, if hot { Color32::from_rgba_unmultiplied(32, 32, 35, 246) } else { Color32::from_rgba_unmultiplied(22, 22, 24, 235) });
-    p.line_segment([r.left_top() + vec2(0.0, 1.0), r.right_top() + vec2(0.0, 1.0)], Stroke::new(1.0, al(Color32::WHITE, if hot { 0.16 } else { 0.08 })));
-    edge(p, r, if hot { al(LIT, 0.9) } else { al(Color32::WHITE, 0.1) }, if hot { 1.5 } else { 1.0 });
-}
-
-/// A square well with an icon in it, `half` points from its centre to each side: the face of a big tile.
-fn medallion(p: &egui::Painter, c: Pos2, half: f32, g: &str, lit: bool) {
-    let well = Rect::from_center_size(c, Vec2::splat(2.0 * half));
-    p.rect_filled(well, CORNER, if lit { al(Color32::WHITE, 0.1) } else { al(Color32::WHITE, 0.05) });
-    p.rect_stroke(well, CORNER, Stroke::new(1.0, al(Color32::WHITE, if lit { 0.32 } else { 0.14 })), StrokeKind::Middle);
-    glyph(p, c, Align2::CENTER_CENTER, g, half * 0.78, if lit { LIT } else { SOFT });
-}
-
-/// A square round a face, `half` points from its centre to each side, drawn
-/// `frac` of the way round clockwise from the middle of its top.
-fn ring(p: &egui::Painter, c: Pos2, half: f32, frac: f32, colour: Color32, width: f32) {
-    if frac <= 0.0 {
-        return;
+    let words = format!("Save the last {}", mmss(clip as u32));
+    let save = Rect::from_min_size(pos2(strip.left(), strip.bottom() + 12.0), vec2(button_w(ui, &words, key(view, 1)), ROW));
+    let saves = view.kept.is_some();
+    if button(ui, save, "save-clip", kit::ico::SAVE, &words, key(view, 1), Look::White, saves) {
+        pick = Some(Pick::Clip(clip));
     }
-    let corners = [vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(-1.0, -1.0), vec2(0.0, -1.0)].map(|corner| c + corner * half);
-    let mut left = frac.min(1.0) * 8.0 * half;
-    let mut path = vec![c - vec2(0.0, half)];
-    for corner in corners {
-        let from = *path.last().expect("started");
-        let side = from.distance(corner);
-        path.push(from + (corner - from) * (left / side).min(1.0));
-        left -= side;
-        if left <= 0.0 {
-            break;
-        }
-    }
-    p.add(Shape::line(path, Stroke::new(width, colour)));
-}
-
-/// A state word in small capitals at a tile's top left, with a dot: white for on,
-/// red for a recording.
-fn state_mark(p: &egui::Painter, at: Pos2, word: &str, c: Color32) {
-    dot(p, pos2(at.x + 4.0, at.y), 3.5, c);
-    caps(p, pos2(at.x + 14.0, at.y), Align2::LEFT_CENTER, word, 10.5, if c == RED { TXT } else { c });
+    let hint = match (view.replay, saves) {
+        (_, true) => "Click or drag along it to save from that moment".to_owned(),
+        (true, false) => "Filling".to_owned(),
+        (false, false) => format!("Turn it on to keep the last {}", mmss(view.length as u32)),
+    };
+    p.text(pos2(save.right() + 14.0, save.center().y - 1.0), Align2::LEFT_CENTER, kit::elide(ui, &hint, f(SMALL), strip.right() - save.right() - 14.0), f(SMALL), MUTED);
+    pick
 }
 
 /// The overlay for one pass, over a display `content_rect` points large, and what was clicked.
@@ -294,231 +535,11 @@ pub fn draw(root: &mut Ui, view: &View) -> Option<Pick> {
     let full = root.ctx().content_rect();
     let ui = &mut root.new_child(UiBuilder::new().max_rect(full));
     ui.set_clip_rect(full);
-    let l = layout(full);
-    let key = |number: usize| view.keys.get(number - 1).map_or("", String::as_str);
-    let menu_id = Id::NULL.with("overlay-menu");
-    let mut menu: Option<usize> = ui.data(|data| data.get_temp::<Option<usize>>(menu_id)).flatten();
-    let mut pick = None;
-    // Under everything: the dim. A click on it puts the overlay away, or an open menu first.
-    let dim = ui.interact(full, Id::NULL.with("overlay-dim"), Sense::click());
-    let p = ui.painter().clone();
-
-    // The line across the top: the name, what is captured, what is running, the small tiles.
-    vquad(&p, l.bar, al(Color32::BLACK, 0.55), al(Color32::BLACK, 0.3));
-    p.hline(l.bar.x_range(), l.bar.bottom() - 0.5, Stroke::new(1.0, al(Color32::WHITE, 0.14)));
-    let ty = l.bar.center().y;
-    crate::wall::logo(ui, pos2(l.bar.left() + 52.0, ty), 32.0);
-    put(&p, pos2(l.bar.left() + 78.0, ty - 8.0), Align2::LEFT_CENTER, crate::wall::galley(&p, "KALEIDO", bold(14.0), TXT, 2.8, Default::default()));
-    let about = match &view.problem {
-        Some(problem) => problem.clone(),
-        None => [view.source.as_str(), view.encoding.as_str()].iter().filter(|part| !part.is_empty()).copied().collect::<Vec<_>>().join(" · "),
-    };
-    let about_r = text(&p, pos2(l.bar.left() + 79.0, ty + 10.0), Align2::LEFT_CENTER, &crate::wall::elide(&p, &about, f(12.5), 420.0), f(12.5), W_DIM);
-    // What is running, as pills, between the name and the small tiles.
-    let mut running: Vec<(Color32, &str, String)> = Vec::new();
-    if let Some(time) = view.recording {
-        running.push((if view.paused { W_DIM } else { RED }, if view.paused { "Paused" } else { "Rec" }, mmss(time as u32)));
-    }
-    if let Some(time) = view.live {
-        running.push((RED, "Live", mmss(time as u32)));
-    }
-    if let Some(kept) = view.kept {
-        running.push((LIT, "Replay", mmss(kept as u32)));
-    }
-    let widths: Vec<f32> = running.iter().map(|(_, word, time)| crate::wall::caps_w(&p, word, 11.0) + num_w(&p, time, 17.0, 600.0) + 48.0).collect();
-    let total = widths.iter().sum::<f32>() + 8.0 * widths.len().saturating_sub(1) as f32;
-    let mut x = (full.center().x - total / 2.0).max(about_r.right().max(l.bar.left() + 260.0) + 24.0);
-    if x + total < l.smalls[0].left() - 24.0 {
-        for ((colour, word, time), w) in running.iter().zip(widths) {
-            let pill = Rect::from_min_size(pos2(x, ty - 15.0), vec2(w, 30.0));
-            rrect(&p, pill, al(Color32::BLACK, 0.6));
-            edge(&p, pill, al(Color32::WHITE, 0.14), 1.0);
-            dot(&p, pos2(pill.left() + 17.0, ty), 4.5, *colour);
-            let k = caps(&p, pos2(pill.left() + 30.0, ty), Align2::LEFT_CENTER, word, 11.0, W_DIM);
-            num_mid(&p, pos2(k.right() + 8.0, ty), Align2::LEFT_CENTER, time, 17.0, TXT, 600.0);
-            x = pill.right() + 8.0;
-        }
-    }
-    let can_mark = view.recording.is_some() || view.kept.is_some();
-    let smalls: [(&str, &str, bool, Option<Pick>); 4] = [
-        (w_ico::MIC, "Mic", view.mic, Some(Pick::Flip("audio.mic"))),
-        (w_ico::FLAG, "Bookmark", false, can_mark.then_some(Pick::Hotkey(6))),
-        (w_ico::PHOTO, "Gallery", false, Some(Pick::Open(1))),
-        (w_ico::SETTINGS, "Settings", false, Some(Pick::Open(2))),
-    ];
-    for (r, (g, name, lit, does)) in l.smalls.iter().zip(smalls) {
-        let resp = ui.interact(*r, Id::NULL.with(("overlay-small", name)), Sense::click());
-        let hot = resp.hovered() && does.is_some();
-        glass(&p, *r, hot);
-        let colour = if does.is_none() { FNT } else if lit { LIT } else { SOFT };
-        glyph(&p, pos2(r.center().x, r.top() + 23.0), Align2::CENTER_CENTER, g, 16.0, colour);
-        text(&p, pos2(r.center().x, r.bottom() - 13.0), Align2::CENTER_CENTER, name, sb(10.5), if does.is_none() { FNT } else if lit || hot { TXT } else { W_DIM });
-        if lit {
-            dot(&p, pos2(r.right() - 9.0, r.top() + 9.0), 3.0, LIT);
-        }
-        if resp.clicked() {
-            pick = does.or(pick);
-        }
-    }
-
-    // The row of big tiles; a click opens a tile's menu under it.
-    let face = |r: Rect| pos2(r.center().x, r.top() + 98.0);
-    let label = |r: Rect, name: &str, note: &str| {
-        text(&p, pos2(r.center().x, r.bottom() - 52.0), Align2::CENTER_CENTER, name, bold(19.0), TXT);
-        text(&p, pos2(r.center().x, r.bottom() - 27.0), Align2::CENTER_CENTER, note, f(13.0), W_DIM);
-    };
-    for (i, r) in l.tiles.iter().enumerate() {
-        let resp = ui.interact(*r, Id::NULL.with(("overlay-tile", i)), Sense::click());
-        if resp.clicked() {
-            menu = if menu == Some(i) { None } else { Some(i) };
-        }
-        glass(&p, *r, menu == Some(i) || resp.hovered());
-        let corner = pos2(r.left() + 20.0, r.top() + 24.0);
-        let key_at = pos2(r.right() - 18.0, r.top() + 24.0);
-        match i {
-            0 => {
-                if view.replay {
-                    state_mark(&p, corner, "On", LIT);
-                }
-                keys(&p, key_at, Align2::RIGHT_CENTER, key(1), 10.0, false);
-                medallion(&p, face(*r), 46.0, w_ico::REPLAY, view.replay);
-                ring(&p, face(*r), 54.0, view.kept.unwrap_or(0) as f32 / view.length.max(1) as f32, al(LIT, 0.85), 2.0);
-                let note = match (view.replay, view.kept) {
-                    (true, Some(kept)) => format!("{} kept · in memory or on disk", mmss(kept as u32)),
-                    (true, None) => "Starting".to_owned(),
-                    (false, _) => "Off".to_owned(),
-                };
-                label(*r, "Instant Replay", &note);
-            }
-            1 => {
-                if view.recording.is_some() {
-                    state_mark(&p, corner, if view.paused { "Paused" } else { "Rec" }, if view.paused { W_DIM } else { RED });
-                }
-                keys(&p, key_at, Align2::RIGHT_CENTER, key(2), 10.0, false);
-                let c = face(*r);
-                p.rect_filled(Rect::from_center_size(c, Vec2::splat(92.0)), CORNER, al(Color32::WHITE, 0.06));
-                p.rect_stroke(Rect::from_center_size(c, Vec2::splat(108.0)), CORNER, Stroke::new(2.0, al(Color32::WHITE, 0.1)), StrokeKind::Middle);
-                match view.recording {
-                    Some(time) => {
-                        ring(&p, c, 54.0, (time % 60) as f32 / 60.0, RED, 2.5);
-                        rrect(&p, Rect::from_center_size(c, vec2(26.0, 26.0)), if view.paused { W_DIM } else { RED });
-                    }
-                    None => dot(&p, c, 16.0, SOFT),
-                }
-                text(&p, pos2(r.center().x, r.bottom() - 52.0), Align2::CENTER_CENTER, "Record", bold(19.0), TXT);
-                let (time, note) = match view.recording {
-                    Some(time) => (mmss(time as u32), format!("  ·  pause {}", key(4))),
-                    None => (String::new(), "Start a recording".to_owned()),
-                };
-                let w = if time.is_empty() { 0.0 } else { num_w(&p, &time, 15.0, 600.0) } + wid(&p, &note, f(13.0));
-                let mut x = r.center().x - w / 2.0;
-                if !time.is_empty() {
-                    x = num(&p, pos2(x, r.bottom() - 26.0), Align2::LEFT_CENTER, &time, 15.0, TXT, 600.0).right();
-                }
-                text(&p, pos2(x, r.bottom() - 27.0), Align2::LEFT_CENTER, &note, f(13.0), W_DIM);
-            }
-            2 => {
-                keys(&p, key_at, Align2::RIGHT_CENTER, key(3), 10.0, false);
-                medallion(&p, face(*r), 46.0, w_ico::CAMERA, false);
-                label(*r, "Screenshot", &format!("Window {}", key(5)));
-            }
-            _ => {
-                if view.stage {
-                    state_mark(&p, corner, "On", LIT);
-                }
-                let switch = view.switch_keys.split(" / ").next().unwrap_or_default();
-                keys(&p, key_at, Align2::RIGHT_CENTER, switch, 10.0, false);
-                medallion(&p, face(*r), 46.0, w_ico::SHARE, view.stage);
-                if view.stage {
-                    let air = Rect::from_center_size(face(*r) + vec2(0.0, 60.0), vec2(52.0, 18.0));
-                    rrect(&p, air, LIT);
-                    caps(&p, air.center(), Align2::CENTER_CENTER, "On air", 8.5, INK);
-                }
-                let shows = match &view.current {
-                    None => "Off".to_owned(),
-                    Some(Choice::Recorded) => "Same as recording".to_owned(),
-                    Some(Choice::Show(StagePick::Front)) => "Follow me".to_owned(),
-                    Some(Choice::Show(StagePick::One(StageSource::Program(name)))) => crate::switcher::named(name),
-                    Some(Choice::Show(_)) => "Your pick".to_owned(),
-                    Some(Choice::Follow(_)) => "Following your windows".to_owned(),
-                };
-                label(*r, "Discord output", &shows);
-            }
-        }
-    }
-
-    // The open tile's menu, dropped under it.
-    let mut in_menu = false;
-    if let Some(i) = menu {
-        let r = l.tiles[i];
-        let list = rows(view, i);
-        let kinds: Vec<bool> = list.iter().map(|row| matches!(row, Row::Line)).collect();
-        let (m, places) = menu_rects(r, &kinds);
-        in_menu = ui.rect_contains_pointer(m);
-        // The menu takes the clicks between its rows, so they do not reach the dim.
-        ui.interact(m, Id::NULL.with("overlay-menu-back"), Sense::click());
-        glow(&p, m, al(Color32::BLACK, 0.85), 40);
-        rrect(&p, m, Color32::from_rgba_unmultiplied(30, 30, 32, 250));
-        edge(&p, m, al(Color32::WHITE, 0.14), 1.0);
-        let nx = r.center().x;
-        p.add(Shape::convex_polygon(vec![pos2(nx - 9.0, m.top() + 0.5), pos2(nx, m.top() - 8.0), pos2(nx + 9.0, m.top() + 0.5)], Color32::from_rgb(30, 30, 32), Stroke::NONE));
-        p.add(Shape::line(vec![pos2(nx - 9.0, m.top()), pos2(nx, m.top() - 8.5), pos2(nx + 9.0, m.top())], Stroke::new(1.0, al(Color32::WHITE, 0.14))));
-        for (k, (row, at)) in list.iter().zip(places).enumerate() {
-            let (g, words, keys_text, does, enabled, marked, switch) = match row {
-                Row::Line => {
-                    p.hline((at.left() + 12.0)..=(at.right() - 12.0), at.center().y, Stroke::new(1.0, al(Color32::WHITE, 0.08)));
-                    continue;
-                }
-                Row::Act(g, words, keys_text, does, enabled, marked) => (*g, words.as_str(), keys_text.as_str(), *does, *enabled, *marked, None),
-                Row::Switch(g, words, does, on) => (*g, words.as_str(), "", *does, true, false, Some(*on)),
-            };
-            let resp = ui.interact(at, Id::NULL.with(("overlay-row", i, k)), Sense::click());
-            let hot = resp.hovered() && enabled;
-            if hot || marked {
-                rrect(&p, at, al(Color32::WHITE, if hot { 0.09 } else { 0.05 }));
-            }
-            let colour = if enabled { TXT } else { FNT };
-            glyph(&p, pos2(at.left() + 22.0, at.center().y), Align2::CENTER_CENTER, g, 14.0, if !enabled { FNT } else if hot { LIT } else { SOFT });
-            text(&p, pos2(at.left() + 44.0, at.center().y), Align2::LEFT_CENTER, words, sb(14.0), colour);
-            match switch {
-                Some(on) => {
-                    let t = Rect::from_center_size(pos2(at.right() - 32.0, at.center().y), vec2(38.0, 20.0));
-                    rrect(&p, t, if on { LIT } else { CHIP });
-                    dot(&p, pos2(if on { t.right() - 10.0 } else { t.left() + 10.0 }, t.center().y), if on { 7.0 } else { 6.0 }, if on { INK } else { FNT });
-                }
-                None if !keys_text.is_empty() => drop(keys(&p, pos2(at.right() - 12.0, at.center().y), Align2::RIGHT_CENTER, keys_text, 10.5, false)),
-                None => {}
-            }
-            if resp.clicked() && enabled {
-                pick = Some(does);
-                // A switch stays in its menu; anything else is done and the menu shuts.
-                if switch.is_none() {
-                    menu = None;
-                }
-            }
-        }
-    }
-
-    // How to leave, along the bottom.
-    let hy = full.bottom() - 30.0;
-    let parts: [(&str, &str); 3] = [("Esc", "back to the game"), (key(12), "open and close"), ("", "never in the recording")];
-    let ws: Vec<f32> = parts.iter().map(|(k, w)| (if k.is_empty() { 0.0 } else { keys_w(&p, k, 10.0) + 8.0 }) + wid(&p, w, f(12.5))).collect();
-    let mut x = full.center().x - (ws.iter().sum::<f32>() + 28.0 * 2.0) / 2.0;
-    for (i, (k, w)) in parts.iter().enumerate() {
-        if !k.is_empty() {
-            x = keys(&p, pos2(x, hy), Align2::LEFT_CENTER, k, 10.0, false).right() + 8.0;
-        }
-        x = text(&p, pos2(x, hy), Align2::LEFT_CENTER, w, f(12.5), if i == 2 { FNT } else { W_DIM }).right() + 28.0;
-    }
-
-    if dim.clicked() && !in_menu {
-        match menu {
-            Some(_) => menu = None,
-            None => pick = Some(Pick::Close),
-        }
-    }
-    ui.data_mut(|data| data.insert_temp(menu_id, menu));
-    pick
+    let l = layout(full, view);
+    let away = ui.interact(full, Id::NULL.with("overlay-dim"), Sense::click());
+    status(ui, full, l.shot.left() - l.record.right() - 2.0 * EDGE, view);
+    let picks = [record(ui, l.record, view), shot(ui, l.shot, view), live(ui, l.live, view), stage(ui, l.stage, view), quick(ui, l.quick, view), replay(ui, l.replay, view)];
+    picks.into_iter().flatten().last().or(away.clicked().then_some(Pick::Close))
 }
 
 // ---- The dim -----------------------------------------------------------------------------
@@ -548,7 +569,7 @@ fn under(pixels: &mut [Color32], width: usize, height: usize, pixels_per_point: 
                 for x in 0..width {
                     let reach = ((x as f32 - cx) / cx).hypot((y as f32 - cy) / (height as f32 * 0.6));
                     let t = ((reach - 0.3) / 0.9).clamp(0.0, 1.0);
-                    let alpha = 0.62 + 0.26 * t * t * (3.0 - 2.0 * t);
+                    let alpha = 0.42 + 0.3 * t * t * (3.0 - 2.0 * t);
                     let a = (alpha * 255.0 + BAYER[(y % 4) * 4 + x % 4] / 16.0).floor().clamp(0.0, 255.0) as u8;
                     out.push(Color32::from_rgba_premultiplied(0, 0, 0, a));
                 }
@@ -790,8 +811,7 @@ impl Overlay {
         INPUT.with_borrow_mut(Vec::clear);
         self.place = Some(Place { x: area.left, y: area.top, scale, focus });
         (self.drawn, self.shown, self.before) = (None, false, HWND::default());
-        // Each opening starts with every menu shut.
-        self.painter.ctx.data_mut(|data| data.remove::<Option<usize>>(Id::NULL.with("overlay-menu")));
+        self.painter.ctx.data_mut(|data| data.remove::<u64>(Id::NULL.with("overlay-clip")));
     }
 
     /// Hides the panel. `give_back` returns the keyboard to the window that
@@ -897,22 +917,32 @@ pub unsafe fn show<P>(window: HWND, at: POINT, frame: &Painted<P>) {
     }
 }
 
-/// A made-up view with something in every tile, for tests.
+
+/// A made-up view with something in every tray, for tests.
 #[cfg(test)]
 pub fn sample() -> View {
+    let mut keys: Vec<String> = ["Alt + C", "Alt + R", "Alt + S", "Alt + T", "Alt + Z", "Alt + B", "Alt + 1", "Alt + 2", "Alt + 3", "Alt + 4", "Alt + 0", "Alt + X"].map(String::from).to_vec();
+    keys.extend((1..=8).map(|n| format!("Ctrl + Alt + {n}")));
+    keys.extend(["Alt + A", "Alt + O"].map(String::from));
     View {
         recording: Some(72),
         paused: false,
+        streaming: false,
         live: None,
+        stream_ready: true,
+        scenes: vec!["Main".into(), "Just chatting".into(), "Be right back".into()],
+        scene: 0,
         replay: true,
         kept: Some(120),
-        clip: 120,
+        bytes: 412 << 20,
+        on_disk: false,
+        clip: 30,
         mic: true,
         stage: true,
         programs: vec!["discord".into(), "fortnite".into(), "spotify".into(), String::new()],
         current: Some(Choice::Show(StagePick::One(StageSource::Program("fortnite".into())))),
         switch_keys: "Win + Alt + O / P".into(),
-        keys: ["Alt + C", "Alt + R", "Alt + S", "Alt + T", "Alt + X", "Alt + B", "Alt + 1", "Alt + 2", "Alt + 3", "Alt + 4", "Alt + 0", "Alt + Z"].map(String::from).to_vec(),
+        keys,
         problem: None,
         source: "Display 1".into(),
         encoding: "2560×1440 · 60 fps · NVENC H.264".into(),
@@ -924,40 +954,62 @@ pub fn sample() -> View {
 mod tests {
     use super::*;
 
-    /// The overlay as Windows is handed it: the whole display, dimmed; a click
-    /// on a big tile opens its menu, a click on a row picks what it stands for,
-    /// and a click on the dim shuts an open menu, then the overlay.
+    fn click(painter: &mut Painter, view: &View, size: Vec2, at: Pos2) -> Option<Pick> {
+        painter.paint(view, size, vec![egui::Event::PointerMoved(at)], 1.0);
+        painter.paint(view, size, vec![egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 1.0);
+        painter.paint(view, size, vec![egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 1.0).pick
+    }
+
+    fn trays(l: &Layout) -> [Rect; 6] {
+        [l.record, l.shot, l.live, l.stage, l.quick, l.replay]
+    }
+
+    /// The overlay as Windows is handed it: the whole display, the game dimmed
+    /// least in the middle; a click on a row or a button picks what it stands
+    /// for, the ticks move where a clip starts, and a click on the game puts it away.
     #[test]
-    fn the_overlay_dims_the_display_and_its_menus_pick() {
+    fn the_overlay_dims_the_game_and_its_trays_pick() {
         let mut painter = Painter::new();
         painter.still = true;
         let view = sample();
         let size = vec2(1920.0, 1080.0);
         let frame = painter.paint(&view, size, Vec::new(), 1.0);
         assert_eq!((frame.width, frame.height), (1920, 1080));
-        let corner = frame.pixels[1060 * 1920 + 5];
-        assert!(corner.a() > 150 && corner.r() < 10, "the game is dimmed: {corner:?}");
-        let l = layout(Rect::from_min_size(Pos2::ZERO, size));
-        let click = |painter: &mut Painter, at: Pos2| {
-            painter.paint(&view, size, vec![egui::Event::PointerMoved(at)], 1.0);
-            painter.paint(&view, size, vec![egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 1.0);
-            painter.paint(&view, size, vec![egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 1.0).pick
-        };
-        // The screenshot tile opens its menu; its second row shoots the window in front.
-        assert_eq!(click(&mut painter, l.tiles[2].center()), None);
-        let (_, rows) = menu_rects(l.tiles[2], &menu_kinds(&view, 2));
-        assert_eq!(click(&mut painter, rows[1].center()), Some(Pick::Hotkey(5)));
-        // The Discord tile's rows: on and off, a line, then the programs set.
-        assert_eq!(click(&mut painter, l.tiles[3].center()), None);
-        let (_, rows) = menu_rects(l.tiles[3], &menu_kinds(&view, 3));
-        assert_eq!(click(&mut painter, rows[0].center()), Some(Pick::Flip("stage.on")));
-        assert_eq!(click(&mut painter, rows[3].center()), Some(Pick::Hotkey(8)), "fortnite is program 2");
-        // The small tiles; a click on the dim shuts an open menu, then the overlay.
-        assert_eq!(click(&mut painter, l.smalls[0].center()), Some(Pick::Flip("audio.mic")));
-        assert_eq!(click(&mut painter, l.smalls[3].center()), Some(Pick::Open(2)));
-        assert_eq!(click(&mut painter, l.tiles[0].center()), None);
-        assert_eq!(click(&mut painter, pos2(100.0, 900.0)), None, "the first click shuts the menu");
-        assert_eq!(click(&mut painter, pos2(100.0, 900.0)), Some(Pick::Close));
+        let middle = frame.pixels[540 * 1920 + 960];
+        assert!((90..150).contains(&middle.a()) && middle.r() < 10, "the game shows through the middle, dimmed: {middle:?}");
+        let corner = frame.pixels[540 * 1920 + 5];
+        assert!(corner.a() > middle.a(), "and more at the edges: {corner:?}");
+        let l = layout(Rect::from_min_size(Pos2::ZERO, size), &view);
+        let mut at = |at: Pos2| click(&mut painter, &view, size, at);
+        assert_eq!(at(slot(l.shot, HEAD + ROW).center()), Some(Pick::Hotkey(5)), "the window in front");
+        assert_eq!(at(slot(l.stage, HEAD + ROW).center()), Some(Pick::Hotkey(8)), "fortnite is program 2");
+        assert_eq!(at(slot(l.quick, HEAD).center()), Some(Pick::Flip("audio.mic")));
+        assert_eq!(at(slot(l.quick, HEAD + 3.0 * ROW + RULE).center()), Some(Pick::Open(2)));
+        assert_eq!(at(slot(l.live, HEAD + ROW + 32.0 + ROW).center()), Some(Pick::Scene(1)));
+        assert_eq!(at(slot(l.live, HEAD).center()), Some(Pick::Live));
+        let strip = ticks_at(l.replay);
+        let save = pos2(strip.left() + 60.0, strip.bottom() + 12.0 + ROW / 2.0);
+        assert_eq!(at(save), Some(Pick::Clip(30)), "as much as the clip hotkey saves");
+        assert_eq!(at(pos2(strip.left() + strip.width() * 0.25, strip.center().y)), None);
+        assert_eq!(at(save), Some(Pick::Clip(90)), "from a quarter along two minutes");
+        assert_eq!(at(pos2(960.0, 540.0)), Some(Pick::Close));
+    }
+
+    #[test]
+    fn the_trays_keep_apart_and_off_the_middle_even_on_the_least_display() {
+        let busy = View { scenes: (1..=8).map(|n| format!("Scene {n}")).collect(), programs: ["discord", "fortnite", "spotify", "steam"].map(String::from).to_vec(), ..sample() };
+        for size in [LEAST, vec2(1920.0, 1080.0), vec2(2560.0, 1440.0)] {
+            let full = Rect::from_min_size(Pos2::ZERO, size);
+            let middle = Rect::from_center_size(full.center(), vec2(400.0, 200.0));
+            let trays = trays(&layout(full, &busy));
+            for (i, a) in trays.iter().enumerate() {
+                assert!(full.shrink(EDGE - 0.5).contains_rect(*a), "tray {i} inside at {size:?}");
+                assert!(!a.intersects(middle), "tray {i} off the middle at {size:?}");
+                for (j, b) in trays.iter().enumerate().skip(i + 1) {
+                    assert!(!a.expand(EDGE / 2.0 - 0.5).intersects(*b), "trays {i} and {j} apart at {size:?}");
+                }
+            }
+        }
     }
 
     /// The window itself, off every display and without taking the keyboard,
@@ -981,27 +1033,19 @@ mod tests {
             }
             assert!(style & WS_EX_TRANSPARENT.0 == 0, "clicks are the overlay's own");
             assert_ne!(GetForegroundWindow(), overlay.window, "the test must not take the keyboard");
-            // The screenshot tile, then its first row, in the window's own pixels, posted as Windows would send them.
-            let l = layout(Rect::from_min_size(Pos2::ZERO, overlay.size));
-            let (_, rows) = menu_rects(l.tiles[2], &menu_kinds(&sample(), 2));
+            let display = slot(layout(Rect::from_min_size(Pos2::ZERO, overlay.size), &sample()).shot, HEAD).center();
+            let at = LPARAM((display.x as isize) | ((display.y as isize) << 16));
             let mut picked = None;
-            for at in [l.tiles[2].center(), rows[0].center()] {
-                let at = LPARAM((at.x as isize) | ((at.y as isize) << 16));
-                for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
-                    PostMessageW(Some(overlay.window), message, WPARAM(0), at).unwrap();
-                    let mut got = MSG::default();
-                    while PeekMessageW(&mut got, Some(overlay.window), 0, 0, PM_REMOVE).as_bool() {
-                        DispatchMessageW(&got);
-                    }
-                    picked = picked.or(overlay.step(&sample()));
+            for message in [WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP] {
+                PostMessageW(Some(overlay.window), message, WPARAM(0), at).unwrap();
+                let mut got = MSG::default();
+                while PeekMessageW(&mut got, Some(overlay.window), 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&got);
                 }
+                picked = picked.or(overlay.step(&sample()));
             }
-            if let Some(pick) = picked {
-                assert_eq!(pick, Pick::Hotkey(3));
-                assert!(!overlay.is_open() && !IsWindowVisible(overlay.window).as_bool(), "a screenshot puts the overlay away first");
-                return;
-            }
+            assert_eq!(picked, Some(Pick::Hotkey(3)), "the whole display");
+            assert!(!overlay.is_open() && !IsWindowVisible(overlay.window).as_bool(), "a screenshot puts the overlay away first");
         }
-        panic!("the clicks did not reach the screenshot menu");
     }
 }

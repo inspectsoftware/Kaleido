@@ -106,19 +106,12 @@ wait until the engine is competitive.
 ### Recording controls
 
 - [x] The window opens on **Home**, and its pages (Home, Studio, Live, Library, Settings)
-      are along its top. Settings is a page of its own; the gear is gone. Under every page
-      the control bar saves a clip, records, pauses, takes a screenshot of the display, the
-      window or a region, bookmarks, goes live, puts a scene on air and opens the overlay.
-      It pops out into a small window of its own that stays on top of a game (or not,
-      unpinned), works while the main window is minimised or in the tray, is never
-      recorded or streamed, and comes back where it was after a restart, at the size it
-      was given. It moves by any part no control takes and resizes from its edges: wide
-      and short, the controls lie in one straight line like the taskbar, leaving out
-      instant replay's strip, then their keys, then the words of the least used down to
-      their icons as it narrows; tall enough, they stack under a title strip. Home shows what
-      is running with its controls, storage, what is new and the newest captures round a
-      blueprint of the pipeline whose parts open the pages. Studio and Live are built to
-      the redesign
+      are along its top. Settings is a page of its own; the gear is gone. The control
+      bar that was under every page, and the window it popped out into, are gone: the
+      overlay does what they did, over the game (0.36). Going live is also on the Live
+      page. Home shows what is running with its controls, storage, what is new and the
+      newest captures round a blueprint of the pipeline whose parts open the pages.
+      Studio and Live are built to the redesign
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay
@@ -143,10 +136,12 @@ wait until the engine is competitive.
       time (or, if wanted, that replay is armed). It is seen but not recorded
       (checked on a real display), clicks pass through it, and its corner is a
       setting. A game that takes the whole screen for itself covers it
-- [~] In-game overlay menu, as GeForce Experience's Alt + Z: one hotkey (Alt + Z,
-      the user's to change) brings up a panel over the game with recording, pause,
-      instant replay (save, on and off), screenshot, bookmark, the microphone and
-      the output window's programs. Never recorded; works from the tray. Over
+- [~] In-game overlay, Kaleido's own Alt + Z: one hotkey (Alt + X, the user's to
+      change) brings up trays round the edges of the screen, the game seen through the
+      middle, with recording, pause, instant replay (on and off, its ticks, Save clip
+      from any moment along them), screenshots (display, window, region, text), going
+      live and the scene on air, a bookmark, the microphone, the output window's
+      programs, the library and the settings. Never recorded; works from the tray. Over
       borderless and windowed games only: exclusive fullscreen would need hooking
       the game. Tested off screen; not yet seen on a real screen over a real game
 - [~] What Discord sees, picked as Alt + Tab picks a window: hold Win + Alt and press O
@@ -214,7 +209,7 @@ wait until the engine is competitive.
 - [x] Storage usage indicator
 - [~] Buffer health monitoring: encoded frame rate and dropped frames
 - [x] Automatic buffer recovery
-- [x] Replay preview: click or drag across the live instant-replay buffer bar (the ticks in Studio's instant replay tray and in the control bar, docked or popped out), or click Peek, to decode and preview that point in the replay buffer directly inside the Studio preview, with one click back to live
+- [x] Replay preview: click or drag across the live instant-replay buffer bar (the ticks in Studio's instant replay tray), or click Peek, to decode and preview that point in the replay buffer directly inside the Studio preview, with one click back to live
 - [x] Replay trimming: the library's trim view
 - [~] Save replay as GIF: from the trim view, the part between the two ends, up to
       30 s, 15 pictures a second, 480 pixels at most. For videos Windows can decode:
@@ -280,8 +275,8 @@ edited without every source mixed together for good.
 
 ## 2.4 Streaming
 
-Live streaming is available on the **Stream** settings page and from the **Go live** button
-on the control bar under every page. It supports plain RTMP and Windows Schannel encrypted RTMPS, spins up
+Live streaming is available on the **Stream** settings page, from the **Go live** button
+on the Live page and from the overlay. It supports plain RTMP and Windows Schannel encrypted RTMPS, spins up
 an independent H.264 CBR + AAC stream encoder whenever local recording/replay uses another
 codec (HEVC/AV1), HDR10, lossless PCM, another resolution/fps/bitrate, or VOD-safe muted apps,
 and shares the main encoder when settings match.
@@ -335,10 +330,11 @@ and shares the main encoder when settings match.
 - [x] Screenshot hotkey: like every hotkey, the user's to change (click it, press
       the new keys)
 - [x] Default hotkeys on Alt + one key, for keyboards without an F row: R record,
-      T pause, C clip, S screenshot, X window screenshot, B bookmark, Z overlay,
+      T pause, C clip, S screenshot, Z window screenshot, B bookmark, X overlay,
       1-4 and 0 the output window's programs, 5-8 pictures; sounds Ctrl + Alt + 5-8.
       None uses Shift, which with Alt switches the keyboard language. A settings file
-      with the old F-key defaults takes the new ones; keys the user set stay
+      with the old F-key defaults, or with Z and X the other way round (before 0.36),
+      takes the new ones; keys the user set stay
 - [x] One switch on the Hotkeys page turns off every hotkey and the switcher's
       keys, so each key reaches the game; the buttons, tray menu and overlay still work
 - [x] Screenshot current monitor

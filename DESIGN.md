@@ -180,14 +180,14 @@ shown.
 The window has five pages, `state::Page`: Home, Studio, Live, Library and Settings. It
 opens on Home. `main::draw` lays every page out the same way (`layout.rs`): the top
 cluster along the top, the page's body under it in three columns (`layout::Body`: 300
-points, the rest, 300, 20 apart, 24 from the window's edges), the control bar docked
-under the centre column, and the corner stats under the side columns (`chrome.rs`).
+points, the rest, 300, 20 apart, 24 from the window's edges; the centre column runs
+down to the margin), and the corner stats under the side columns (`chrome.rs`).
 Each page's body is one function in its own module, `show(ui, body, state)`:
 `home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`, all built
 to variant F.
 
 Home (`home.rs`) is built to F, less the Screenshot, Bookmark and Pause buttons under
-its title, which repeat the control bar. On the left, "Home" and one sentence of what is
+its title: the overlay and the hotkeys have them. On the left, "Home" and one sentence of what is
 happening now (what replay keeps, what is recorded, where it is live and on which
 scene), then "Running now": instant replay (its toggle, `replay.on`), recording and
 live (their red times; live names its places from `State::stream_to` and the rate it
@@ -213,63 +213,10 @@ a click opens one in the library, "All" the library.
 The overlay's Gallery and Settings, the tray menu's Library and starting Kaleido
 again open their page through `Shared::show_view` (`Page::of_view`).
 
-The control bar does from every page what the old wall's header did: save a clip,
-instant replay's state, record (with its countdown), pause, a screenshot of the
-display, the window in front or a region (or text off the screen), a bookmark, going
-live (or the Stream page when no key is set), the scene on air, and the overlay. Its
-keys are the hotkey settings'. Pop out sets `State::popped`: the bar's place shows a
-chip that docks it again, and the controls move into a window of their own, so they
-can be used while a game is in front. `chrome::window` draws it from the same code
-as the docked bar (`chrome::Bar` says the controls, `chrome::controls` carries out their
-clicks), laid out by the window's shape (`chrome::lie`). As tall as the stacked controls
-(174 points; 416 wide at first): a title strip with the mark, "Kaleido controls", the pin
-(`State::pinned`, always on top, on by default) and Dock, then the controls in three
-rows. Shorter: one straight line like the taskbar, with no title strip: the mark, Save
-clip, instant replay's strip, recording, pause, the screenshot and the bookmark, a rule,
-going live and the scene, a rule, the overlay, and the pin and Dock at the right end.
-Where the line is too narrow, instant replay's strip narrows and then goes before
-anything else does; then the controls say less, one step at a time (`chrome::Leave`):
-the keys, then the words of Dock, the overlay, the bookmark, the scene, the screenshot,
-going live, recording and Save clip, down to their icons, each with its tooltip. The
-widths that decide it are the controls' own, measured as they are drawn, so nothing is
-ever clipped or overlaps. A press on any part of the window no control takes (the mark,
-the title strip, the room between controls) moves it; one on its sides (5 points) or
-corners (12) resizes it, down to the least size of either layout with everything said
-as icons (`Popped::least`). Dock or closing it docks the bar. A menu that does not fit
-grows the window, below the controls or, with no room on the display under it, above
-them (it moves up as far, so the controls stay where they are), and shrinks it back
-when it closes.
-`main::pop_out` shows it as an egui immediate viewport, borderless, at the main
-window's zoom. It is made hidden, found by its title among this thread's windows
-(`win::own_window`), kept out of capture (`WDA_EXCLUDEFROMCAPTURE`, like the overlay
-and the switcher), never brought to the front by a click (`WS_EX_NOACTIVATE`, set
-again after each change winit makes to the window, which writes its style anew), so
-the game stays in front and a window shot still takes it, put where it was (`State::popped_at`,
-screen pixels) at the size it was given (`State::popped_size`, points; `win::place`
-moves it wholly onto the display most of it is on, or with nowhere stored or no such
-display to the bottom right corner of the main window's display; again whenever its
-size in pixels changes), and then shown. It is made once the main window's zoom has
-settled. Never active, it never has the focus Windows' own moving and sizing need (and
-egui sends `StartDrag` only to a focused window, so it was dropped), so `pop_out` moves
-and sizes it itself: when a press takes hold it notes where the pointer is on the screen
-(`win::cursor`) and the window's edges, and while the button is held it sets the edges
-that follow the pointer from how far the pointer has moved (`win::dragged`, which keeps
-it at least one of the least sizes, whichever is nearer), never from the pointer in the
-window, which moves with it. When the button is let go it is put wholly on a display,
-no larger than it, and where it is and its size are kept. The egui builder goes on
-saying the size it was made at, so egui never sizes it back.
-Where it is moved, its size, whether it is popped and pinned are saved with the settings
-(`controls.*`), so it pops out again after a restart. Being an immediate viewport, it
-is drawn inside the main window's pass, after the page and before the actions are
-carried out, so its clicks become actions like the bar's in the same `frame`. eframe
-runs that pass whenever the popped window is visible: while the main window is
-minimised (it runs the UI of a hidden viewport with a visible child) and while it is
-in the tray (Windows reports no occlusion, so the hidden window still counts as
-shown, and eframe paints invisible windows directly); each input to the popped window
-asks the main one to repaint. While the main window is hidden or minimised, that pass
-draws no page, asks the engine for no preview and changes no zoom: it keeps the time,
-draws the popped window and carries out its actions, at the pace of a covered window.
-`win::window_occluded` leaves the popped window out when it looks for the main one. In the
+The control bar under every page and the small window it popped out into are gone
+(0.36): what they did is in the overlay (below), which shows over the game itself. Saving
+a clip and a bookmark are the overlay's, the hotkeys' and the tray menu's; going live is
+also on the Live page, by the program's title. In the
 top cluster, the shield turns the privacy shield (`privacy.on`) on and off, "Discord
 sees" names what the output window shows and opens the switcher (`Shared::choose_asked`),
 and the profile menu loads a profile or opens the Profiles section of Settings.
@@ -307,7 +254,7 @@ happens after a save; its … menu changes its picture a click at a time), recor
 and chips, each a menu of its setting; its … menu the countdown and starting by
 itself) and screenshots (PNG or JPEG, the three kinds with their keys, and the last
 one, which opens in the library, with Copy text, which reads its text). Instant
-replay's ticks, there and in the control bar (docked or popped out), are one row of
+replay's ticks, there and in the overlay, are one row of
 equal segments laid out by the row's width alone (`chrome::ticks`): as replay fills,
 only their colour changes, the segment it ends in lit part way, and the words beside
 them keep room for the most they say, so nothing moves as the seconds pass. They take a click or
@@ -354,13 +301,25 @@ everything, let through for clicks, and kept out of capture by Windows
 (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 version 2004 and later; on an older Windows
 no mark is shown, because it would be recorded).
 
-The overlay (`overlay.rs`, hotkey Alt + Z by default) is GeForce Experience's
-Alt + Z for Kaleido: a panel in the middle of the display in front, with
-recording and its time, pause, instant replay (save a clip, on and off), screenshot,
-bookmark, the microphone on and off, and the output window: its four programs,
-the program in front, and "Choose…", which opens the switcher (below).
-Esc, the hotkey again or a click on another window puts it away. It is a window of
-the background thread's, so it works with the main window in the tray, and it is
+The overlay (`overlay.rs`, hotkey Alt + X by default; before 0.36 Alt + Z, which the
+window screenshot took in a swap, `settings::OLD_KEYS`) is Kaleido's own Alt + Z:
+trays round the edges of the display in front, laid out as the owner drew it (variant A
+of `prototype/overlay`, chosen 2026-12-01), the game seen through the middle under a
+light dim. A status line at the top centre says what is captured and what is running,
+and under it how to leave. At the top left, recording (start or stop, pause, its time);
+at the top right, screenshots (the display, the window in front, a part dragged out,
+text copied); under them going live (or "Set a stream key", which opens the Stream
+settings) and the scenes to put on air; at the bottom right the output window for
+Discord (on and off, its programs, Follow me, "Choose what Discord sees", which opens
+the switcher, below); at the bottom left the microphone, a bookmark, the library and
+the settings; and along the bottom instant replay: on and off, what it keeps, its
+ticks and Save clip. The clip is as long as the clip hotkey saves; a click or a drag
+along the ticks moves where it starts (`chrome::moment_back`), and Save clip says how
+long it is. Trays are the kit's (`kit::Head`), lifted off the game by a shadow; rows
+and buttons are 40 points tall, for a pointer moved in a hurry. A display with less
+room than `overlay::LEAST` draws it all at a smaller scale.
+Esc, the hotkey again or a click on the game or another window puts it away. It is a
+window of the background thread's, so it works with the main window in the tray, and it is
 kept out of capture like the mark: never in a recording, the replay buffer or the
 output window. It takes the keyboard while open and hands it back to the game.
 
@@ -376,7 +335,11 @@ output window. It takes the keyboard while open and hands it back to the game.
   the pointer moves on it. The same pixels are painted off screen in a test.
 - A click that makes a file (record, clip, screenshot, bookmark) puts the overlay
   away first: files are named after the program in front, which must be the game.
-  Switches (pause, replay, microphone, the output window's program) leave it open.
+  Switches (pause, replay, microphone, the output window's program, the scene, going
+  live) leave it open. Going live and the scene are the window's, which keeps the stream
+  settings and the scenes: the overlay asks through the same `Shared::stream_toggle`
+  and `Shared::switch_scene` the remote API uses, and the window shares the scenes'
+  names and whether a stream key is set (`Shared::scenes`, `Shared::stream_ready`).
   Replay and the microphone are settings, which the window owns: the overlay
   queues the flip (`Shared::switches`) and the window carries it out in `logic`,
   which eframe runs while the window is hidden.
@@ -538,16 +501,13 @@ favourites and tags are lines in the settings file.
 - **Window**: `cargo test -p kaleido` draws the real window from made-up engine
   state, off screen and at the zoom the window would have at that size, to
   `target/shots/`: a picture of each page (`home.png`, `studio.png`, `live.png`,
-  `library.png`, `settings.png`), the control bar popped out (`popped.png`,
-  `home-popped.png`) and the window it pops out into, drawn on its own
-  (`popped-window.png`; with the screenshot menu open, `popped-window-menu.png`), in one
-  line as wide as a taskbar (`popped-line.png`; with the scene menu open above it,
-  `popped-line-menu.png`), narrower (`popped-line-narrow.png`, `popped-line-least.png`)
-  and with instant replay half full and full (`replay-half.png`, `replay-full.png`), Home at a small zoom (`home-zoom-small.png`), the screenshot and
-  profile menus open (`bar-menu.png`, `top-menu.png`), Studio with other steps of its mic
+  `library.png`, `settings.png`), Home at a small zoom (`home-zoom-small.png`), the
+  profile menu open (`top-menu.png`), Studio with other steps of its mic
   chain open, at other sizes and with more scenes than its tray shows (`studio-*.png`),
   Settings with more profiles than its tray shows (`settings-many.png`), and the overlay, painted
-  on the CPU, to `overlay.png`, which must match egui's own render of it, and the
+  on the CPU, to `overlay.png`, which must match egui's own render of it (with nothing
+  running, `overlay-idle.png`; live, `overlay-live.png`; paused, `overlay-paused.png`; on
+  the least display it is drawn whole on, `overlay-least.png`), and the
   switcher, painted on the CPU, to
   `switcher.png` (with a pair begun, `switcher-pair.png`; on a narrow display,
   `switcher-narrow.png`; the message after a pick, `switcher-toast.png`). The overlay's window is tested off every
@@ -752,10 +712,8 @@ Studio, Live, Library and Settings. It replaced concept 07, "Live Wall".
 
 Every page sits in the same frame. Along the top, three trays: the logo and the name
 on the left; the five pages in the middle, the one on show lifted; on the right the
-privacy shield and what Discord sees, then the profile. Under every page, the control
-bar: the white Save clip button, instant replay's strip and Pop out on its first row;
-recording, pause, screenshot, bookmark, going live, the scene and the overlay on the
-second, in three groups with a rule between. In the bottom corners, quiet numbers: fps,
+privacy shield and what Discord sees, then the profile. The control bar F had under
+every page went to the overlay in 0.36. In the bottom corners, quiet numbers: fps,
 dropped frames, encode time and what is kept on the left; GPU, CPU, free space and the
 version on the right. Home has none: it shows its own.
 
@@ -791,8 +749,8 @@ The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
   screen pixel (`kit::outline`).
 - **One corner, 8 points.** Trays, rows, chips, buttons (the white Save clip one too),
   keycaps, switches and their knobs, sliders and their handles, menus and tooltips
-  (egui's own radii too, `kit::install`), pictures, thumbnails, the
-  popped controls, the overlay and the switcher all round their corners by
+  (egui's own radii too, `kit::install`), pictures, thumbnails, the overlay and the
+  switcher all round their corners by
   `kit::CORNER`. A shape smaller than 16 points across rounds to a pill or a circle.
   Square stay what stands for the screen or a picture's pixels: the window itself,
   backdrops, the canvas, a region being picked and marks drawn on a screenshot.

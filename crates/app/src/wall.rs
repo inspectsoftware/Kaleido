@@ -13,7 +13,7 @@ use crate::{
     studio,
 };
 use eframe::egui::{
-    epaint::{Mesh, Shadow, text::VariationCoords},
+    epaint::{Shadow, text::VariationCoords},
     text::LayoutJob,
     *,
 };
@@ -23,7 +23,6 @@ use std::{hash::Hash, sync::Arc};
 // ---------------------------------------------------------------- the look
 
 pub(crate) const CHIP: Color32 = Color32::from_rgb(28, 28, 30);
-pub(crate) const CAP: Color32 = Color32::from_rgb(40, 40, 43);
 pub(crate) const TXT: Color32 = kit::TEXT;
 pub(crate) const DIM: Color32 = kit::DIM;
 pub(crate) const FNT: Color32 = kit::FAINT;
@@ -40,7 +39,6 @@ pub(crate) const INK: Color32 = kit::INK;
 pub(crate) mod ico {
     pub const PHOTO: &str = "\u{EB9F}";
     pub const SETTINGS: &str = "\u{E713}";
-    pub const POWER: &str = "\u{E7E8}";
     pub const STOP: &str = "\u{E71A}";
     pub const VIDEO: &str = "\u{E714}";
     pub const CAMERA: &str = "\u{E722}";
@@ -53,7 +51,6 @@ pub(crate) mod ico {
     pub const MONITOR: &str = "\u{E7F4}";
     pub const DOWN: &str = "\u{E70D}";
     pub const ADD: &str = "\u{E710}";
-    pub const SAVE: &str = "\u{E74E}";
     pub const WINDOW: &str = "\u{E737}";
     pub const GAME: &str = "\u{E7FC}";
     pub const SHARE: &str = "\u{E72D}";
@@ -110,30 +107,6 @@ pub(crate) fn caps_w(p: &Painter, s: &str, size: f32) -> f32 {
     galley(p, &s.to_uppercase(), sb(size), TXT, size * 0.14, VariationCoords::default()).size().x
 }
 
-/// A number in Bahnschrift at this weight (300 to 700), narrowed a little.
-pub(crate) fn num(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: Color32, weight: f32) -> Rect {
-    let coords = VariationCoords::new([(b"wght", weight), (b"wdth", 85.0)]);
-    put(p, at, anchor, galley(p, s, kit::din(size), c, 0.0, coords))
-}
-
-/// A number beside an icon or a label: its digits, not its line, are centred on `at.y`.
-pub(crate) fn num_mid(p: &Painter, at: Pos2, anchor: Align2, s: &str, size: f32, c: Color32, weight: f32) -> Rect {
-    let coords = VariationCoords::new([(b"wght", weight), (b"wdth", 85.0)]);
-    ink_mid(p, at, anchor, galley(p, s, kit::din(size), c, 0.0, coords))
-}
-
-fn ink_mid(p: &Painter, at: Pos2, anchor: Align2, g: Arc<Galley>) -> Rect {
-    let line = anchor.anchor_size(at, g.size());
-    let ink = g.rows.first().map(|row| row.visuals.mesh_bounds.translate(row.pos.to_vec2()));
-    let dy = ink.filter(|ink| ink.is_positive()).map_or(0.0, |ink| at.y - (line.top() + ink.center().y));
-    put(p, at + vec2(0.0, dy), anchor, g)
-}
-
-pub(crate) fn num_w(p: &Painter, s: &str, size: f32, weight: f32) -> f32 {
-    let coords = VariationCoords::new([(b"wght", weight), (b"wdth", 85.0)]);
-    galley(p, s, kit::din(size), TXT, 0.0, coords).size().x
-}
-
 pub(crate) fn wid(p: &Painter, s: &str, font: FontId) -> f32 {
     p.layout_no_wrap(s.to_owned(), font, TXT).size().x
 }
@@ -149,21 +122,6 @@ pub(crate) fn elide(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {
 }
 
 // ---------------------------------------------------------------- shapes
-
-/// A plain rectangle with a colour at each corner: top left, top right, bottom right, bottom left.
-pub(crate) fn quad(p: &Painter, r: Rect, c: [Color32; 4]) {
-    let mut mesh = Mesh::default();
-    for (q, c) in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].into_iter().zip(c) {
-        mesh.colored_vertex(q, c);
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    p.add(Shape::mesh(mesh));
-}
-
-pub(crate) fn vquad(p: &Painter, r: Rect, top: Color32, bottom: Color32) {
-    quad(p, r, [top, top, bottom, bottom]);
-}
 
 pub(crate) fn glow(p: &Painter, r: Rect, c: Color32, blur: u8) {
     p.add(Shadow { offset: [0, 0], blur, spread: 0, color: c }.as_shape(r, kit::CORNER));
@@ -198,10 +156,6 @@ pub(crate) fn fit(r: Rect, size: Vec2) -> Rect {
     Rect::from_center_size(r.center(), size * (r.width() / size.x).min(r.height() / size.y))
 }
 
-pub(crate) fn dot(p: &Painter, c: Pos2, r: f32, col: Color32) {
-    p.circle_filled(c, r, col);
-}
-
 pub(crate) fn glyph(p: &Painter, at: Pos2, anchor: Align2, g: &str, size: f32, c: Color32) -> Rect {
     p.text(at, anchor, g, kit::icon(size), c)
 }
@@ -215,35 +169,6 @@ pub(crate) fn hit(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug) -> Respon
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp
-}
-
-/// A key combination as caps: "Alt + R" is two caps with a faint plus between.
-pub(crate) fn keys_w(p: &Painter, combo: &str, size: f32) -> f32 {
-    let parts: Vec<&str> = combo.split(" + ").collect();
-    let caps: f32 = parts.iter().map(|k| (wid(p, k, sb(size)) + size * 0.9).max(size * 1.9)).sum();
-    caps + (parts.len() as f32 - 1.0) * size * 0.75
-}
-
-pub(crate) fn keys(p: &Painter, at: Pos2, anchor: Align2, combo: &str, size: f32, lit: bool) -> Rect {
-    let w = keys_w(p, combo, size);
-    let h = size * 1.9;
-    let r = anchor.anchor_size(at, vec2(w, h));
-    let mut x = r.left();
-    for (i, k) in combo.split(" + ").enumerate() {
-        if i > 0 {
-            text(p, pos2(x + size * 0.375, r.center().y), Align2::CENTER_CENTER, "+", f(size * 0.85), FNT);
-            x += size * 0.75;
-        }
-        let cw = (wid(p, k, sb(size)) + size * 0.9).max(size * 1.9);
-        let cap = Rect::from_min_size(pos2(x, r.top()), vec2(cw, h));
-        let (fill, fg, under) = if lit { (LIT, INK, al(LIT, 0.35)) } else { (CAP, TXT, Color32::from_rgb(5, 5, 6)) };
-        rrect(p, cap.translate(vec2(0.0, 2.0)), under);
-        rrect(p, cap, fill);
-        p.line_segment([cap.left_top() + vec2(4.0, 0.5), cap.right_top() + vec2(-4.0, 0.5)], Stroke::new(1.0, al(Color32::WHITE, 0.08)));
-        text(p, cap.center(), Align2::CENTER_CENTER, k, sb(size), fg);
-        x += cw;
-    }
-    r
 }
 
 /// A program, a display or a channel as a small square picture: a letter on
@@ -788,7 +713,7 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
 #[cfg_attr(not(test), allow(dead_code))]
 /// Where the program's picture is on the Studio page in a window this large.
 pub fn preview_rect(full: Rect, s: &State) -> Rect {
-    let r = crate::layout::body(full, Page::Studio, false).centre;
+    let r = crate::layout::body(full, Page::Studio).centre;
     let chain_top = r.bottom() - chain_height(s);
     picture_in(Rect::from_min_max(pos2(r.left(), r.top() + 32.0), pos2(r.right(), chain_top - 64.0)), s.preview.as_ref())
 }
@@ -1703,7 +1628,7 @@ mod tests {
                 return kit::install(ui.ctx());
             }
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(window).scope_id(page));
-            show(ui, layout::body(window, Page::Studio, false), &mut shown.borrow_mut());
+            show(ui, layout::body(window, Page::Studio), &mut shown.borrow_mut());
         });
         harness.run_steps(2);
         for (option, talk) in [(1usize, 1), (2, 2), (0, 0), (2, 2), (1, 1), (0, 0)] {

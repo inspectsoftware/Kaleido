@@ -210,10 +210,10 @@ pub const PAGES: &[(&str, &[Named])] = &[
             item("key.pause", "Pause or resume recording", "", Ctl::Key("Alt + T"), 0),
             item("key.mark", "Bookmark this moment", "Kept with the recording, and with every clip that reaches back to it. The trim view shows them", Ctl::Key("Alt + B"), 0),
             item("key.shot", "Screenshot", "", Ctl::Key("Alt + S"), 0),
-            item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + X"), 0),
+            item("key.window", "Screenshot of the window in front", "", Ctl::Key("Alt + Z"), 0),
             item("key.snip", "Region screenshot", "Drag a rectangle on screen for a one-off screenshot without changing your recording region", Ctl::Key("Alt + A"), 0),
             item("key.ocr", "Copy text from screen (OCR)", "Drag a rectangle over any text on screen to copy it to your clipboard with Windows OCR", Ctl::Key("Alt + O"), 0),
-            item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + Z"), 0),
+            item("key.overlay", "Overlay", "A panel over the game with recording, instant replay, screenshots, going live and the output window at hand, never recorded. It shows over games in a window or borderless. A game in exclusive fullscreen cannot be drawn over without reaching into it, which Kaleido does not do: set such a game to borderless", Ctl::Key("Alt + X"), 0),
         ]),
     ]),
     ("Alerts", &[
@@ -332,9 +332,10 @@ pub fn section_at(name: &str) -> usize {
     SECTIONS.iter().position(|(section, _)| *section == name).unwrap_or_else(|| panic!("no section {name}"))
 }
 
-/// The hotkeys before 0.26, on F-keys and Ctrl, which many keyboards no longer have
-/// or make awkward. A settings file written then holds every one of them; one left
-/// as it was gives way to today's default, one the user changed stays.
+/// Defaults that changed: the F-key and Ctrl hotkeys before 0.26, which many keyboards
+/// no longer have or make awkward, and the overlay and the window screenshot, which
+/// swapped Alt + Z and Alt + X in 0.36. A settings file holds every hotkey; one left as
+/// it was gives way to today's default, one the user changed stays.
 pub const OLD_KEYS: &[(&str, &str)] = &[
     ("key.clip", "Alt + F10"),
     ("key.record", "Alt + F9"),
@@ -355,6 +356,8 @@ pub const OLD_KEYS: &[(&str, &str)] = &[
     ("key.sound2", "Ctrl + Shift + 6"),
     ("key.sound3", "Ctrl + Shift + 7"),
     ("key.sound4", "Ctrl + Shift + 8"),
+    ("key.overlay", "Alt + Z"),
+    ("key.window", "Alt + X"),
 ];
 
 pub fn items() -> impl Iterator<Item = &'static Item> {

@@ -8,7 +8,7 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{FILETIME, GlobalFree, HANDLE, HWND, LPARAM, POINT, RECT, SIZE, SYSTEMTIME},
-        Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDIBits, GetMonitorInfoW, GetObjectW, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromWindow},
+        Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetMonitorInfoW, GetObjectW, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
             Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
@@ -27,8 +27,7 @@ use windows::{
                 SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SHGetKnownFolderPath, SIGDN_FILESYSPATH, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, ShellExecuteW,
             },
             WindowsAndMessaging::{
-                EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetCursorPos, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos,
-                WDA_EXCLUDEFROMCAPTURE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                EnumThreadWindows, GWL_EXSTYLE, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MB_OK, SW_SHOWNORMAL, WS_EX_TOOLWINDOW,
             },
         },
     },
@@ -41,7 +40,7 @@ pub fn window_occluded() -> bool {
     unsafe extern "system" fn find_main(window: HWND, out: LPARAM) -> BOOL {
         unsafe {
             let tool = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
-            if !tool && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && title(window) != crate::chrome::CONTROLS {
+            if !tool && IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() {
                 *(out.0 as *mut HWND) = window;
                 return false.into();
             }
@@ -94,64 +93,6 @@ pub fn own_window(wanted: &str) -> Option<HWND> {
     found.1
 }
 
-/// Keeps a window out of every capture, so it is in no recording, clip,
-/// screenshot or stream.
-pub fn keep_out_of_capture(window: HWND) {
-    unsafe {
-        let _ = SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE);
-    }
-}
-
-/// A click on a window leaves the program in front where it is, as with the
-/// on-screen keyboard. winit writes the extended style anew whenever it changes
-/// the window (shown, on top or not), so this is called again after it.
-pub fn never_activate(window: HWND) {
-    unsafe {
-        let style = GetWindowLongW(window, GWL_EXSTYLE);
-        if style as u32 & WS_EX_NOACTIVATE.0 == 0 {
-            SetWindowLongW(window, GWL_EXSTYLE, style | WS_EX_NOACTIVATE.0 as i32);
-        }
-    }
-}
-
-/// A window's top left corner on the screen and its size, unless it is hidden or minimised.
-pub fn window_at(window: HWND) -> Option<([i32; 2], [i32; 2])> {
-    let mut r = RECT::default();
-    unsafe { (IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool() && GetWindowRect(window, &mut r).is_ok()).then_some(([r.left, r.top], [r.right - r.left, r.bottom - r.top])) }
-}
-
-/// Where a window of `size` goes to be at `at` wholly on a display, or with no
-/// `at` in a corner of the display `home` is on.
-pub fn place(window: HWND, at: Option<[i32; 2]>, size: [i32; 2], home: Option<HWND>) -> [i32; 2] {
-    unsafe extern "system" fn collect(display: HMONITOR, _: HDC, _: *mut RECT, list: LPARAM) -> BOOL {
-        unsafe { (*(list.0 as *mut Vec<[i32; 4]>)).push(work_area(display)) };
-        true.into()
-    }
-    let mut displays: Vec<[i32; 4]> = Vec::new();
-    unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut displays as *mut _ as isize));
-    }
-    let home = work_area(unsafe {
-        match home {
-            Some(home) => MonitorFromWindow(home, MONITOR_DEFAULTTONEAREST),
-            None => MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY),
-        }
-    });
-    spot(at, size, &displays, home)
-}
-
-fn work_area(display: HMONITOR) -> [i32; 4] {
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let _ = unsafe { GetMonitorInfoW(display, &mut info) };
-    let r = info.rcWork;
-    [r.left, r.top, r.right, r.bottom]
-}
-
-/// The work area of the display most of a window is on: left, top, right, bottom.
-pub fn display_of(window: HWND) -> [i32; 4] {
-    work_area(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) })
-}
-
 /// How many times a second the display most of a window is on shows a new picture.
 pub fn refresh_rate(window: HWND) -> Option<u32> {
     let mut info = MONITORINFOEXW { monitorInfo: MONITORINFO { cbSize: size_of::<MONITORINFOEXW>() as u32, ..Default::default() }, ..Default::default() };
@@ -162,59 +103,6 @@ pub fn refresh_rate(window: HWND) -> Option<u32> {
         EnumDisplaySettingsW(PCWSTR(info.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode).as_bool().then_some(())?;
     }
     (mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
-}
-
-/// A window's edges on the screen, shown or not: left, top, right, bottom.
-pub fn edges_of(window: HWND) -> Option<[i32; 4]> {
-    let mut r = RECT::default();
-    unsafe { GetWindowRect(window, &mut r).is_ok().then_some([r.left, r.top, r.right, r.bottom]) }
-}
-
-/// Moves and sizes a window to these edges at once, leaving the window in front where it is.
-pub fn set_edges(window: HWND, [left, top, right, bottom]: [i32; 4]) {
-    unsafe {
-        let _ = SetWindowPos(window, None, left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-}
-
-/// Where the pointer is on the screen, in pixels.
-pub fn cursor() -> Option<[i32; 2]> {
-    let mut at = POINT::default();
-    unsafe { GetCursorPos(&mut at).is_ok().then_some([at.x, at.y]) }
-}
-
-/// Where a window's edges go when it was at `from` (left, top, right, bottom) as the
-/// pointer is held down and moved `by`: the edges that `follow` the pointer move with
-/// it, and the others stay. All four following moves it; those of a side or a corner
-/// resize it, and it stays at least one of the `least` sizes, the one nearest to
-/// where the pointer would take it.
-pub fn dragged(from: [i32; 4], follow: [bool; 4], by: [i32; 2], least: &[[i32; 2]]) -> [i32; 4] {
-    let free: [i32; 4] = std::array::from_fn(|i| from[i] + if follow[i] { by[i % 2] } else { 0 });
-    let kept = |least: &[i32; 2]| {
-        let mut to = free;
-        for axis in 0..2 {
-            let (low, high) = (axis, axis + 2);
-            if to[high] - to[low] < least[axis] {
-                if follow[low] && !follow[high] {
-                    to[low] = to[high] - least[axis];
-                } else {
-                    to[high] = to[low] + least[axis];
-                }
-            }
-        }
-        to
-    };
-    least.iter().map(kept).min_by_key(|to| (0..4).map(|i| (to[i] - free[i]).abs()).sum::<i32>()).unwrap_or(free)
-}
-
-/// Where a window of `size` goes: at `at`, moved wholly onto the display most of
-/// it is on; or, on none or with no `at`, in the bottom right corner of `home`.
-/// Displays are work areas: left, top, right, bottom.
-fn spot(at: Option<[i32; 2]>, [w, h]: [i32; 2], displays: &[[i32; 4]], home: [i32; 4]) -> [i32; 2] {
-    let overlap = |[x, y]: [i32; 2], d: &[i32; 4]| (((x + w).min(d[2]) - x.max(d[0])).max(0)) * (((y + h).min(d[3]) - y.max(d[1])).max(0));
-    let onto = |[x, y]: [i32; 2], d: [i32; 4]| [x.min(d[2] - w).max(d[0]), y.min(d[3] - h).max(d[1])];
-    let on = at.and_then(|at| displays.iter().map(|d| (overlap(at, d), *d)).filter(|(shared, _)| *shared > 0).max_by_key(|(shared, _)| *shared).map(|(_, d)| onto(at, d)));
-    on.unwrap_or_else(|| onto([home[2] - w - 24, home[3] - h - 24], home))
 }
 
 fn rect_covered_by(ours: [i32; 4], fg: [i32; 4]) -> bool {
@@ -681,41 +569,6 @@ pub fn local(time: SystemTime) -> (u16, u16, u16, u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_popped_controls_stay_on_a_display() {
-        let left = [-1920, 0, 0, 1040];
-        let main = [0, 0, 2560, 1400];
-        let displays = [left, main];
-        let size = [624, 261];
-        assert_eq!(spot(Some([-1800, 300]), size, &displays, main), [-1800, 300], "wholly on a display: left where it was");
-        assert_eq!(spot(Some([-500, 600]), size, &displays, main), [-624, 600], "mostly on the left display: moved wholly onto it");
-        assert_eq!(spot(Some([-100, 900]), size, &displays, main), [0, 900], "mostly on the main display: moved onto that");
-        assert_eq!(spot(Some([5000, 300]), size, &displays, main), [1912, 1115], "on no display, as when one is unplugged: the home corner");
-        assert_eq!(spot(None, size, &displays, left), [-648, 755], "nowhere yet: the corner of the main window's display");
-        assert_eq!(spot(Some([10, 10]), [3000, 2000], &[main], main), [0, 0], "larger than the display: its top left on it");
-    }
-
-    #[test]
-    fn the_popped_controls_follow_the_pointer() {
-        let from = [100, 200, 1200, 248];
-        let line = [[600, 44]];
-        let all = [true; 4];
-        let right = [false, false, true, false];
-        assert_eq!(dragged(from, all, [-30, 15], &line), [70, 215, 1170, 263], "held anywhere but an edge: moved, its size kept");
-        assert_eq!(dragged(from, right, [-200, 99], &line), [100, 200, 1000, 248], "by the right side: only narrower or wider");
-        assert_eq!(dragged(from, right, [-900, 0], &line), [100, 200, 700, 248], "never narrower than it can be");
-        assert_eq!(dragged(from, [true, true, false, false], [50, -120], &line), [150, 80, 1200, 248], "by the top left corner");
-        assert_eq!(dragged(from, [true, false, false, false], [1000, 0], &line), [600, 200, 1200, 248], "the left side stops where the right one keeps it");
-        assert_eq!(dragged(from, [false, true, false, false], [0, 30], &line), [100, 204, 1200, 248], "the top stops short of the least height");
-
-        let both = [[600, 44], [380, 174]];
-        let stacked = [500, 300, 916, 474];
-        let bottom = [false, false, false, true];
-        assert_eq!(dragged(stacked, bottom, [0, -120], &both), stacked, "too narrow for one line: it stays tall enough to stack");
-        assert_eq!(dragged(stacked, right, [-30, 0], &both), [500, 300, 886, 474], "stacked, it can be narrower than the line");
-        assert_eq!(dragged(stacked, [false, false, true, true], [600, -120], &both), [500, 300, 1516, 354], "wide enough, it can be as short as a line");
-    }
 
     #[test]
     fn the_processor_load_is_a_share_of_its_time() {

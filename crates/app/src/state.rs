@@ -52,7 +52,6 @@ pub enum Action {
     Record,
     /// Hold the recording, or go on with it.
     Pause,
-    Clip,
     /// Peek a decoded frame `back` seconds ago inside the live instant-replay buffer.
     PreviewReplay(Duration),
     /// Of the whole display, or of just the window in front.
@@ -90,10 +89,6 @@ pub enum Action {
     /// Move several files to the Recycle Bin, or copy them to a folder the user picks.
     DeleteMany(Vec<PathBuf>),
     CopyOut(Vec<PathBuf>),
-    /// Mark this moment in the recording and in instant replay.
-    Bookmark,
-    /// Open the overlay, or put it away.
-    Overlay,
     /// Open the switcher, to choose what the output window shows Discord.
     ChooseShown,
     /// Export a file's bookmarks as a CMX 3600 `.edl` file beside it.
@@ -292,14 +287,6 @@ pub struct State {
     pub tab: usize,
     /// The page the main window shows.
     pub page: Page,
-    /// The control bar is popped out of the main window into a small window of its own.
-    pub popped: bool,
-    /// That window stays on top of other windows, a game's included.
-    pub pinned: bool,
-    /// Where that window's top left corner was last, in screen pixels.
-    pub popped_at: Option<[i32; 2]>,
-    /// That window's size, in points, once it is resized.
-    pub popped_size: Option<[f32; 2]>,
     /// What the output window was last told to show, by the switcher, a hotkey or the overlay.
     pub on_show: Option<String>,
     /// How busy the processor and the graphics card are, in percent.
@@ -328,8 +315,6 @@ pub struct State {
     pub pip_camera: Option<String>,
     /// Per-application volume multipliers (lowercase program name -> gain 0.0..=2.0).
     pub app_gains: HashMap<String, f32>,
-    /// How much of the replay buffer a clip leaves out: 0 keeps all of it.
-    pub scrub: f32,
     /// Decoded live replay-buffer preview frame `(texture, seconds_back, received_at)` and last request time.
     pub replay_preview: Option<(TextureHandle, Duration, f64)>,
     pub replay_preview_asked: f64,
@@ -409,10 +394,6 @@ impl State {
             binding: None,
             tab: 0,
             page: Page::Home,
-            popped: false,
-            pinned: true,
-            popped_at: None,
-            popped_size: None,
             on_show: None,
             load: (None, None),
             open: None,
@@ -428,7 +409,6 @@ impl State {
             vst3_plugin: None,
             pip_camera: None,
             app_gains: HashMap::new(),
-            scrub: 0.0,
             replay_preview: None,
             replay_preview_asked: -10.0,
             countdown: None,
@@ -691,10 +671,6 @@ impl State {
     pub fn kept(&self) -> u64 {
         self.snap.replay.map_or(0, |(kept, _)| kept.as_secs().min(self.replay_length().as_secs()))
     }
-    /// The length of the clip the Clip button would save right now.
-    pub fn clip(&self) -> Duration {
-        Duration::from_secs(((1.0 - self.scrub) * self.kept() as f32).round().max(1.0) as u64)
-    }
 
     /// The four alert pictures/videos, as the engine takes them; `None` where no file is picked.
     pub fn alerts(&self) -> Vec<Option<kaleido_engine::Alert>> {
@@ -760,6 +736,10 @@ impl State {
     }
 
     /// Configured GPU scene transition effect and duration.
+    pub fn scene_names(&self) -> (Vec<String>, usize) {
+        (self.scenes.iter().map(|scene| scene.name.clone()).collect(), self.active_scene)
+    }
+
     pub fn transition(&self) -> kaleido_engine::Transition {
         use kaleido_engine::{Transition, TransitionKind};
         let kind = [TransitionKind::Cut, TransitionKind::Fade, TransitionKind::SlideLeft, TransitionKind::Wipe][self.get("scene.transition")];
@@ -1179,14 +1159,6 @@ impl State {
         lines.push(format!("folder={}", self.folder.display()));
         lines.push(format!("knob.system={}", self.knob[SYSTEM]));
         lines.push(format!("knob.microphone={}", self.knob[MICROPHONE]));
-        lines.push(format!("controls.popped={}", u8::from(self.popped)));
-        lines.push(format!("controls.pinned={}", u8::from(self.pinned)));
-        if let Some([x, y]) = self.popped_at {
-            lines.push(format!("controls.at={x},{y}"));
-        }
-        if let Some([w, h]) = self.popped_size {
-            lines.push(format!("controls.size={w:.0},{h:.0}"));
-        }
         // After the numbers, so that these are the lines that count for their keys.
         lines.extend(self.words.iter().chain(&self.keys).map(|(key, text)| format!("{key}={text}")));
         lines.extend(self.favorites.iter().map(|path| format!("favorite={}", path.display())));
@@ -1266,22 +1238,6 @@ impl State {
                         self.values.insert("replay.length", at);
                     }
                 }
-                "controls.popped" => self.popped = value == "1",
-                "controls.pinned" => self.pinned = value != "0",
-                "controls.at" => {
-                    if let Some((x, y)) = value.split_once(',') {
-                        if let (Ok(x), Ok(y)) = (x.parse(), y.parse()) {
-                            self.popped_at = Some([x, y]);
-                        }
-                    }
-                }
-                "controls.size" => {
-                    if let Some((w, h)) = value.split_once(',') {
-                        if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
-                            self.popped_size = Some([w, h]);
-                        }
-                    }
-                }
                 "favorite" if !value.is_empty() => drop(self.favorites.insert(PathBuf::from(value))),
                 "stage.pair" if crate::switcher::pair_from(value).is_some() && self.pairs.len() < crate::switcher::PAIRS => self.pairs.push(value.to_owned()),
                 "scene" => {
@@ -1336,6 +1292,12 @@ impl State {
         }
         if self.rec_target == Some(self.target) {
             self.rec_target = None;
+        }
+        for moved in ["key.overlay", "key.window"] {
+            let keys = &self.keys[moved];
+            if !keys.is_empty() && self.keys.iter().any(|(other, theirs)| *other != moved && theirs == keys) {
+                self.keys.insert(moved, String::new());
+            }
         }
     }
 
@@ -1752,18 +1714,6 @@ mod tests {
     }
 
     #[test]
-    fn the_popped_controls_come_back_where_they_were() {
-        let file = std::env::temp_dir().join(format!("kaleido-popped-test-{}.txt", std::process::id()));
-        let mut state = State::new(PathBuf::from("C:\\Clips"));
-        (state.popped, state.pinned, state.popped_at, state.popped_size) = (true, false, Some([-1910, 640]), Some([1100.0, 48.0]));
-        state.save(&file);
-        let mut loaded = State::new(PathBuf::from("C:\\Clips"));
-        loaded.load(&file);
-        let _ = std::fs::remove_file(&file);
-        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at, loaded.popped_size), (true, false, Some([-1910, 640]), Some([1100.0, 48.0])));
-    }
-
-    #[test]
     fn settings_survive_a_save_and_a_load() {
         let file = std::env::temp_dir().join(format!("kaleido-settings-test-{}.txt", std::process::id()));
         let mut state = State::new(PathBuf::from("C:\\Clips"));
@@ -1788,7 +1738,6 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert_eq!(loaded.settings(), state.settings());
         assert_eq!(loaded.pairs, state.pairs, "the pairs in their order, the one used last first");
-        assert_eq!((loaded.popped, loaded.pinned, loaded.popped_at), (false, true, None), "docked and pinned until changed");
         assert_eq!(loaded.switch_keys(), Some(crate::hook::Keys { hold: 1, left: 0x76, right: 0x50 }));
         assert_eq!(loaded.settings().fps, 30);
         assert_eq!(loaded.settings().replay, None);
@@ -1886,6 +1835,21 @@ mod tests {
         assert_eq!(key("key.shot"), "Ctrl + Shift + F1", "one the user set is theirs");
         let fresh = State::new(PathBuf::from("C:\\Clips"));
         assert!(fresh.hotkeys().iter().all(|(text, _)| !text.contains("+ F") && !text.contains("Shift")), "no default needs an F-key, or Shift (Alt + Shift switches the keyboard language)");
+    }
+
+    #[test]
+    fn the_overlay_and_the_window_shot_swap_keys_unless_one_was_changed() {
+        let file = std::env::temp_dir().join(format!("kaleido-settings-swap-{}.txt", std::process::id()));
+        let load = |text: &str| {
+            std::fs::write(&file, text).unwrap();
+            let mut state = State::new(PathBuf::from("C:\\Clips"));
+            state.load(&file);
+            (state.keys["key.overlay"].clone(), state.keys["key.window"].clone())
+        };
+        assert_eq!(load("key.overlay=Alt + Z\nkey.window=Alt + X\n"), ("Alt + X".into(), "Alt + Z".into()));
+        assert_eq!(load("key.overlay=Alt + Q\nkey.window=Alt + X\n"), ("Alt + Q".into(), "Alt + Z".into()), "one the user set is theirs");
+        assert_eq!(load("key.overlay=Alt + Z\nkey.window=Alt + W\nkey.snip=Alt + X\n"), (String::new(), "Alt + W".into()), "a default taken by another hotkey is left off");
+        let _ = std::fs::remove_file(&file);
     }
 
     /// A replay length saved as one of the nine of before 0.26 is the same

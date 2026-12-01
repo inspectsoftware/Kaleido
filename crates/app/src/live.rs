@@ -365,9 +365,19 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
         (None, _) => "Off air".to_owned(),
     };
     let title_r = p.text(pos2(r.left() + 4.0, r.top() + 10.0), Align2::LEFT_CENTER, &title, sb(14.0), TEXT);
+    let go = if s.snap.streaming.is_some() { "End stream" } else { "Go live" };
+    let go_at = Rect::from_min_size(pos2(r.right() - btn_w(ui, ico::ON_AIR, go, Fill::Raised), r.top() - 5.0), vec2(btn_w(ui, ico::ON_AIR, go, Fill::Raised), 30.0));
+    if btn(ui, go_at, "go-live", ico::ON_AIR, go, Fill::Raised).clicked() {
+        if s.snap.streaming.is_some() || s.stream_to().is_some() {
+            s.actions.push(Action::Stream);
+        } else {
+            to_settings(s, "Stream");
+            s.say("Paste your stream key on the Stream page to go live", false);
+        }
+    }
     let scene = s.scenes.get(s.active_scene).map_or_else(String::new, |scene| format!("{} on air", scene.name));
     let between = format!("{} {} between scenes", words(s, "scene.transition"), words(s, "scene.duration"));
-    let between_r = p.text(pos2(r.right() - 4.0, r.top() + 10.0), Align2::RIGHT_CENTER, &between, f(SMALL), FAINT);
+    let between_r = p.text(pos2(go_at.left() - 14.0, r.top() + 10.0), Align2::RIGHT_CENTER, &between, f(SMALL), FAINT);
     p.text(pos2(title_r.right() + 12.0, r.top() + 10.0), Align2::LEFT_CENTER, elide(ui, &scene, f(SMALL), between_r.left() - title_r.right() - 24.0), f(SMALL), FAINT);
 
     let sound = Rect::from_min_max(pos2(r.left(), r.bottom() - routing_height(s)), r.max);
@@ -378,7 +388,7 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
         match s.snap.streaming {
             Some(time) if s.snap.stream_live => drop(label(&p, at, false, Some(RED), "", "Live", &mmss(time.as_secs() as u32), TEXT)),
             Some(_) => drop(label(&p, at, false, Some(RED), "", "Connecting", "", TEXT)),
-            None => drop(label(&p, at, false, None, wall::ico::INFO, "Off air: Go live in the bar below", "", MUTED)),
+            None => drop(label(&p, at, false, None, wall::ico::INFO, "Off air", "", MUTED)),
         }
         if s.snap.streaming.is_some() && !live_on.is_empty() {
             let sites = format!("on {} {}", live_on.len(), if live_on.len() == 1 { "site" } else { "sites" });

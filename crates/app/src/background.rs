@@ -118,6 +118,10 @@ pub struct Shared {
     pub switch_profile: Arc<Mutex<Option<String>>>,
     /// Scene name requested via remote API or CLI `--cmd scene:<name>` for the UI thread to switch.
     pub switch_scene: Arc<Mutex<Option<String>>>,
+    /// The scenes' names and the one on air, for the overlay.
+    pub scenes: Arc<Mutex<(Vec<String>, usize)>>,
+    /// A stream key is set, so the overlay can go live.
+    pub stream_ready: Arc<AtomicBool>,
 }
 
 /// The action number that opens the output window's switcher for the mouse:
@@ -185,8 +189,9 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
 /// window in front, bookmark; then 7 to 10 show programs 1 to 4 in the output
 /// window, and 11 goes back to the program in front; 12 opens or closes the
 /// overlay; 13 to 16 show alert pictures 1 to 4, and 17 to 20 play alert
-/// sounds 1 to 4; 21 (`CHOOSE`, the overlay and the tray menu only) opens the
-/// output window's switcher. The keys themselves are the user's (`Shared::keys`).
+/// sounds 1 to 4; 21 marks a region for a screenshot and 22 text to copy; 23
+/// (`CHOOSE`, the overlay and the tray menu only) opens the output window's
+/// switcher. The keys themselves are the user's (`Shared::keys`).
 pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'static) -> JoinHandle<()> {
     std::thread::spawn(move || unsafe {
         let instance = GetModuleHandleW(None).unwrap_or_default();
@@ -441,6 +446,15 @@ pub fn start(engine: Arc<Engine>, shared: Shared, wake: impl Fn() + Send + 'stat
                     Some(crate::overlay::Pick::Open(view)) => {
                         shared.show_view.store(view + 1, Relaxed);
                         shared.show.store(true, Relaxed);
+                        wake();
+                    }
+                    Some(crate::overlay::Pick::Clip(seconds)) => engine.send(Command::SaveClip { last: Duration::from_secs(seconds) }),
+                    Some(crate::overlay::Pick::Live) => {
+                        shared.stream_toggle.store(true, Relaxed);
+                        wake();
+                    }
+                    Some(crate::overlay::Pick::Scene(at)) => {
+                        *shared.switch_scene.lock().unwrap() = shared.scenes.lock().unwrap().0.get(at).cloned();
                         wake();
                     }
                     Some(crate::overlay::Pick::Close) | None => {}

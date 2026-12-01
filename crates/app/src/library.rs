@@ -1592,7 +1592,7 @@ mod tests {
                 return kit::install(ui.ctx());
             }
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(window));
-            show(ui, layout::body(window, Page::Library, false), &mut shown.borrow_mut());
+            show(ui, layout::body(window, Page::Library), &mut shown.borrow_mut());
         });
         let deleted = |state: &Rc<RefCell<State>>| state.borrow_mut().actions.drain(..).filter_map(|action| if let Action::Delete(path) = action { Some(path) } else { None }).collect::<Vec<_>>();
         harness.run_steps(2);
@@ -1632,7 +1632,7 @@ mod tests {
         let state = Rc::new(RefCell::new(made));
         let (shown, mut ready) = (state.clone(), false);
         let window = Rect::from_min_size(Pos2::ZERO, layout::DESIGN);
-        let body = layout::body(window, Page::Library, false);
+        let body = layout::body(window, Page::Library);
         let mut harness = egui_kittest::Harness::builder().with_size(layout::DESIGN).build_ui(move |ui| {
             if !std::mem::replace(&mut ready, true) {
                 return kit::install(ui.ctx());

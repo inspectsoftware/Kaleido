@@ -786,9 +786,9 @@ mod tests {
                 return kit::install(ui.ctx());
             }
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(window));
-            show(ui, layout::body(window, Page::Home, false), &mut shown.borrow_mut());
+            show(ui, layout::body(window, Page::Home), &mut shown.borrow_mut());
         });
-        let centre = layout::body(window, Page::Home, false).centre;
+        let centre = layout::body(window, Page::Home).centre;
         let k = (centre.width() / VIEW_SIZE.x).min(centre.height() / VIEW_SIZE.y);
         let at = |view: Pos2| centre.center() + (view.to_vec2() - VIEW_CENTRE) * k;
         let calls = callouts();

@@ -47,7 +47,7 @@ fn draw(root: &mut Ui, state: &mut State) {
     ui.set_clip_rect(full);
     kit::canvas(ui.painter(), full);
     state.t = ui.input(|i| i.time);
-    let body = layout::body(full, state.page, state.popped);
+    let body = layout::body(full, state.page);
     match state.page {
         Page::Home => home::show(ui, body, state),
         Page::Studio => wall::show(ui, body, state),
@@ -56,7 +56,6 @@ fn draw(root: &mut Ui, state: &mut State) {
         Page::Settings => settings::show(ui, body, state),
     }
     chrome::top(ui, full, state);
-    chrome::bar(ui, full, &body, state);
     if state.page != Page::Home {
         chrome::corners(ui, full, state);
     }
@@ -101,116 +100,6 @@ fn update_texture(slot: &mut Option<TextureHandle>, ctx: &Context, name: &str, i
     }
 }
 
-/// The window the controls are popped out into, once it is made.
-#[derive(Default)]
-struct Controls {
-    window: Option<windows::Win32::Foundation::HWND>,
-    /// The size it was made at, in points, which its builder goes on saying so
-    /// that egui leaves its size to `pop_out`.
-    made: Vec2,
-    /// Its size on the screen, in pixels, when it was last put wholly on a display.
-    size: [i32; 2],
-    /// While a press holds it: its edges and the pointer on the screen when the
-    /// press took hold, and the edges that follow the pointer.
-    held: Option<([i32; 4], [i32; 2], [bool; 4])>,
-    /// How much it has grown above and below the controls, in points, to show an open menu whole.
-    spare: [f32; 2],
-}
-
-/// The controls' own window while they are popped out: always on top while
-/// pinned, kept out of capture, never taken to the front by a click (so a window
-/// shot still takes the game), and where it was last, at the size it was last
-/// given. It is drawn in the main window's pass, so what is clicked in it is
-/// carried out with the main window's actions, whether that window is on screen,
-/// minimised or in the tray. It is made once the main window's zoom has settled,
-/// so it is made at its size.
-///
-/// Being never active, it never has the focus that Windows' own moving and
-/// resizing need (egui does not even ask for them without it), so this moves and
-/// resizes it: from where the pointer is on the screen and where the window was
-/// when the press took hold, never from the pointer in the window, which moves
-/// with it.
-fn pop_out(ctx: &Context, state: &mut State, controls: &mut Controls, icon: &Arc<IconData>) {
-    if !state.popped {
-        *controls = Controls::default();
-        return;
-    }
-    let id = ViewportId::from_hash_of(chrome::CONTROLS);
-    let size = state.popped_size.map_or(chrome::CONTROLS_SIZE, Vec2::from);
-    if controls.window.is_none() {
-        controls.made = size;
-    }
-    let level = if state.pinned { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal };
-    let builder = ViewportBuilder::default().with_title(chrome::CONTROLS).with_icon(icon.clone()).with_inner_size(controls.made).with_resizable(false).with_decorations(false).with_window_level(level).with_visible(controls.window.is_some());
-    let spare = controls.spare;
-    let (asks, pixels_per_point, closed) = ctx.show_viewport_immediate(id, builder, |ui, _| (chrome::window(ui, state, spare), ui.pixels_per_point(), ui.input(|i| i.viewport().close_requested())));
-    if closed {
-        (state.popped, state.changed) = (false, true);
-        return;
-    }
-    let window = match controls.window {
-        Some(window) => window,
-        None => {
-            let Some(window) = win::own_window(chrome::CONTROLS) else { return };
-            win::keep_out_of_capture(window);
-            *controls = Controls { window: Some(window), made: size, ..Controls::default() };
-            ctx.request_repaint();
-            window
-        }
-    };
-    win::never_activate(window);
-    let px = |points: f32| (points * pixels_per_point).round() as i32;
-    let home = win::own_window(TITLE);
-
-    match (controls.held, asks.held) {
-        (Some((from, pressed, follow)), Some(_)) => {
-            let at = win::cursor().unwrap_or(pressed);
-            let least = asks.least.map(|least| [px(least.x), px(least.y)]);
-            win::set_edges(window, win::dragged(from, follow, [at[0] - pressed[0], at[1] - pressed[1]], &least));
-            ctx.request_repaint();
-            return;
-        }
-        (Some(_), None) => {
-            controls.held = None;
-            if let Some([left, top, right, bottom]) = win::edges_of(window) {
-                let display = win::display_of(window);
-                let size = [(right - left).min(display[2] - display[0]), (bottom - top).min(display[3] - display[1])];
-                state.popped_size = Some(size.map(|side| side as f32 / pixels_per_point));
-                state.popped_at = Some(win::place(window, Some([left, top]), size, home));
-                (controls.size, state.changed) = (size, true);
-            }
-        }
-        (None, Some(follow)) => {
-            if let (Some(pressed), Some([x, y])) = (win::cursor(), state.popped_at) {
-                controls.held = Some(([x, y, x + controls.size[0], y + controls.size[1]], pressed, follow));
-                controls.spare = [0.0; 2];
-                return;
-            }
-        }
-        (None, None) => {}
-    }
-
-    let size = [px(size.x), px(size.y)];
-    if size != controls.size {
-        controls.size = size;
-        let at = win::place(window, state.popped_at, size, home);
-        if state.popped_at != Some(at) {
-            (state.popped_at, state.changed) = (Some(at), true);
-        }
-    }
-    let Some([x, y]) = state.popped_at else { return };
-    let [w, h] = size;
-    controls.spare = match asks.menu {
-        Some([below, _]) if y + h + px(below) <= win::display_of(window)[3] => [0.0, below],
-        Some([_, above]) => [above, 0.0],
-        None => [0.0; 2],
-    };
-    let wanted = [x, y - px(controls.spare[0]), x + w, y + h + px(controls.spare[1])];
-    if win::edges_of(window) != Some(wanted) {
-        win::set_edges(window, wanted);
-    }
-}
-
 struct App {
     state: State,
     engine: Arc<Engine>,
@@ -246,12 +135,10 @@ struct App {
     /// window again. eframe shows it after its first paint whatever it was told,
     /// so the hiding that sticks is the one sent from the second.
     hide: u8,
-    controls: Controls,
-    icon: Arc<IconData>,
 }
 
 impl App {
-    fn new(ctx: &Context, hidden: bool, icon: Arc<IconData>) -> Self {
+    fn new(ctx: &Context, hidden: bool) -> Self {
         kit::install(ctx);
         win::move_glassview_settings();
         let settings_file = win::settings_file();
@@ -293,11 +180,13 @@ impl App {
         *shared.stage_pairs.lock().unwrap() = state.pairs.clone();
         *shared.folder.lock().unwrap() = state.folder.clone();
         *shared.profile_rules.lock().unwrap() = state.profile_rules();
+        *shared.scenes.lock().unwrap() = state.scene_names();
+        shared.stream_ready.store(state.stream_to().is_some(), Relaxed);
         let (wake, woken, wake_upd) = (ctx.clone(), ctx.clone(), ctx.clone());
         let background = background::start(engine.clone(), shared.clone(), move || wake.request_repaint());
         let reader = library::reader(state.thumbs.clone(), move || woken.request_repaint());
         let updater = updater::start(move || wake_upd.request_repaint());
-        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, refresh_hz: 60, refresh_checked: -1.0, marking: None, annotate_next_shot: false, player: None, quitting: false, hide: if hidden { 2 } else { 0 }, controls: Controls::default(), icon };
+        let mut app = Self { state, engine, shared, background: Some(background), settings_file, reader, updater, api_server: api::Server::default(), wake_ctx: ctx.clone(), shown: u64::MAX, looked: 0.0, refresh: None, occluded: false, occluded_checked: -1.0, refresh_hz: 60, refresh_checked: -1.0, marking: None, annotate_next_shot: false, player: None, quitting: false, hide: if hidden { 2 } else { 0 } };
         app.sync_api();
         app
     }
@@ -369,6 +258,7 @@ impl App {
             let _ = self.updater.tx.send(updater::UpdateAsk::Check { manual });
             match self.shared.show_view.swap(0, Relaxed) {
                 0 => {}
+                4 => (self.state.page, self.state.tab) = (Page::Settings, settings::section_at("Stream")),
                 view => self.state.page = state::Page::of_view(view - 1),
             }
             ctx.send_viewport_cmd(ViewportCommand::Visible(true));
@@ -482,6 +372,8 @@ impl App {
             self.shared.mark.store(state.get("app.mark"), Relaxed);
             self.shared.mark_corner.store(state.get("app.mark.at"), Relaxed);
             *self.shared.profile_rules.lock().unwrap() = state.profile_rules();
+            *self.shared.scenes.lock().unwrap() = state.scene_names();
+            self.shared.stream_ready.store(state.stream_to().is_some(), Relaxed);
             win::start_with_windows(state.get("app.startup") == 1);
             state.save(&self.settings_file);
             self.sync_api();
@@ -502,8 +394,7 @@ impl App {
             self.occluded_checked = state.t;
             self.occluded = win::window_occluded();
         }
-        let hidden = state.popped && win::own_window(TITLE).is_some_and(|window| win::window_at(window).is_none());
-        let occluded = self.occluded || hidden;
+        let occluded = self.occluded;
         if self.refresh_checked < 0.0 || state.t - self.refresh_checked > 1.0 {
             self.refresh_checked = state.t;
             self.refresh_hz = win::own_window(TITLE).and_then(win::refresh_rate).unwrap_or(60);
@@ -665,19 +556,10 @@ impl App {
         let ctx = ui.ctx().clone();
         let zoom = ctx.zoom_factor();
         let wanted = zoom_for(ctx.content_rect().size() * zoom);
-        let zooming = !hidden && (wanted - zoom).abs() > 0.005;
-        if zooming {
+        if (wanted - zoom).abs() > 0.005 {
             ctx.set_zoom_factor(wanted);
         }
-
-        if hidden {
-            state.t = ui.input(|i| i.time);
-        } else {
-            draw(ui, state);
-        }
-        if !(zooming && self.controls.window.is_none()) {
-            pop_out(ui.ctx(), state, &mut self.controls, &self.icon);
-        }
+        draw(ui, state);
 
         for action in std::mem::take(&mut state.actions) {
             match action {
@@ -689,7 +571,6 @@ impl App {
                     (false, None, _) => self.engine.send(Command::Record(true)),
                 },
                 Action::Pause => self.engine.send(Command::Pause(!state.snap.paused)),
-                Action::Clip => self.engine.send(Command::SaveClip { last: state.clip() }),
                 Action::PreviewReplay(back) => self.engine.send(Command::PreviewReplay { back }),
                 Action::Screenshot { window } => self.engine.send(Command::Screenshot { window }),
                 Action::SnipRegion => {
@@ -846,8 +727,6 @@ impl App {
                         state.say(format!("Copied {copied} of {} files", files.len()), copied < files.len());
                     }
                 }
-                Action::Bookmark => self.engine.send(Command::Bookmark),
-                Action::Overlay => self.shared.overlay_asked.store(true, Relaxed),
                 Action::ChooseShown => self.shared.choose_asked.store(true, Relaxed),
                 Action::ExportEdl(path, fps, marks) => {
                     let edl_path = path.with_extension("edl");
@@ -1004,8 +883,8 @@ fn main() -> eframe::Result {
     // "--hidden" is how Windows starts us at sign-in: straight to the tray.
     let hidden = std::env::args().any(|arg| arg == "--hidden");
     let icon = Arc::new(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a valid PNG"));
-    let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon.clone()).with_visible(!hidden);
-    eframe::run_native(TITLE, eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden, icon)))))
+    let viewport = ViewportBuilder::default().with_inner_size([1700.0, 1250.0]).with_min_inner_size([800.0, 600.0]).with_icon(icon).with_visible(!hidden);
+    eframe::run_native(TITLE, eframe::NativeOptions { viewport, ..Default::default() }, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, hidden)))))
 }
 
 /// The window's content scales with the window, as a picture does, by one
@@ -1172,13 +1051,8 @@ mod shots {
     /// be checked without a display or an encoder, each page at the size the
     /// layout is drawn for: `target/shots/home.png`, `studio.png`, `live.png`,
     /// `settings.png`, other sections of Settings to `settings-*.png` (one with a
-    /// hotkey waiting for its keys); Studio with the controls popped out to `popped.png`,
-    /// the window they pop out into stacked to `popped-window.png` (with the screenshot
-    /// menu open, `popped-window-menu.png`) and in one line to `popped-line.png` (with
-    /// the scene menu open above it, `popped-line-menu.png`; narrower,
-    /// `popped-line-narrow.png` and `popped-line-least.png`; with instant replay half
-    /// full and full, `replay-half.png` and `replay-full.png`), and Home to `home-popped.png`, and Home at a small zoom to `home-zoom-small.png`;
-    /// the screenshot and profile menus open to `bar-menu.png` and `top-menu.png`; Studio
+    /// hotkey waiting for its keys); Home at a small zoom to `home-zoom-small.png`;
+    /// the profile menu open to `top-menu.png`; Studio
     /// with other steps of the mic chain open to `studio-input.png` and
     /// `studio-plugin.png`, and in smaller and wider windows to `studio-small.png` and
     /// `studio-wide.png`; with more scenes and profiles than their trays show at once,
@@ -1283,7 +1157,6 @@ mod shots {
         page(Page::Studio);
         shot(design, "studio.png");
         shot_at(design, 0.6, "studio-zoom-small.png");
-        shot_with(design, 1.5, "bar-menu.png", Some("screenshot"));
         shot_with(design, 1.5, "top-menu.png", Some("profile"));
         state.borrow_mut().open = Some(wall::Step::Input);
         shot(design, "studio-input.png");
@@ -1309,54 +1182,6 @@ mod shots {
         shot_at(design, 0.6, "settings-zoom-small.png");
         page(Page::Library);
         shot_at(design, 0.6, "library-zoom-small.png");
-        page(Page::Studio);
-        state.borrow_mut().popped = true;
-        shot(design, "popped.png");
-        let window_shot = |name: &str, size: Vec2, menu: Option<(&str, bool)>| {
-            let spare = std::cell::Cell::new([0.0f32; 2]);
-            for last in [false, true] {
-                let mut step = 0;
-                let grown = size + vec2(0.0, spare.get()[0] + spare.get()[1]);
-                let mut harness = egui_kittest::Harness::builder().with_size(grown).with_pixels_per_point(1.5).wgpu().build_ui(|ui| {
-                    let state = &mut *state.borrow_mut();
-                    step += 1;
-                    if step == 1 {
-                        return kit::install(ui.ctx());
-                    }
-                    if let Some((menu, _)) = menu.filter(|_| step == 2) {
-                        ui.ctx().data_mut(|data| data.insert_temp(chrome::id(menu).with("menu"), true));
-                    }
-                    let asks = chrome::window(ui, state, spare.get());
-                    if !last {
-                        let up = menu.is_some_and(|(_, up)| up);
-                        spare.set(asks.menu.map_or([0.0; 2], |[below, above]| if up { [above, 0.0] } else { [0.0, below] }));
-                    }
-                    state.actions.clear();
-                });
-                harness.run_steps(4);
-                if last {
-                    harness.render().unwrap().save(out.join(name)).unwrap();
-                }
-            }
-        };
-        window_shot("popped-window.png", chrome::CONTROLS_SIZE, None);
-        window_shot("popped-window-menu.png", chrome::CONTROLS_SIZE, Some(("screenshot", false)));
-        window_shot("popped-line.png", vec2(1100.0, 48.0), None);
-        window_shot("popped-line-menu.png", vec2(1100.0, 48.0), Some(("scene", true)));
-        window_shot("popped-line-narrow.png", vec2(720.0, 48.0), None);
-        window_shot("popped-line-least.png", vec2(560.0, 48.0), None);
-        {
-            let kept = state.borrow().snap.replay;
-            for (seconds, name) in [(60, "replay-half.png"), (120, "replay-full.png")] {
-                state.borrow_mut().snap.replay = Some((Duration::from_secs(seconds), (seconds as usize) << 22));
-                window_shot(name, vec2(1400.0, 48.0), None);
-            }
-            state.borrow_mut().snap.replay = kept;
-        }
-        assert!(state.borrow().popped, "drawing the window leaves it popped out");
-        page(Page::Home);
-        shot(design, "home-popped.png");
-        state.borrow_mut().popped = false;
         page(Page::Studio);
         shot(vec2(1280.0, 800.0), "studio-small.png");
         shot(vec2(2400.0, 1000.0), "studio-wide.png");
@@ -1595,8 +1420,9 @@ mod shots {
     /// The overlay over a 1920 × 1080 display, off screen. What egui draws is
     /// painted on the CPU, as the overlay's window paints it, and on the GPU: the
     /// two must look the same. The CPU's, with the dim under it, goes to
-    /// `target/shots/overlay.png`; with the replay tile's menu open to
-    /// `overlay-menu.png`; with nothing running to `overlay-idle.png`.
+    /// `target/shots/overlay.png`; with nothing running to `overlay-idle.png`, live to
+    /// `overlay-live.png`, paused to `overlay-paused.png`, and on the least display it
+    /// is drawn at full size to `overlay-least.png`.
     #[test]
     fn render_overlay() {
         let _one_at_a_time = GPU.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1618,14 +1444,14 @@ mod shots {
         drop(harness);
         let cpu = picture(&overlay::Painter::new().paint_panel(&view, size, Vec::new(), 1.0));
         picture(&overlay::Painter::new().paint(&view, size, Vec::new(), 1.0)).save(out.join("overlay.png")).unwrap();
-        let replay = overlay::layout(Rect::from_min_size(Pos2::ZERO, size)).tiles[0].center();
-        let mut menu = overlay::Painter::new();
-        menu.paint(&view, size, vec![eframe::egui::Event::PointerMoved(replay)], 1.0);
-        menu.paint(&view, size, vec![eframe::egui::Event::PointerButton { pos: replay, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], 1.0);
-        menu.paint(&view, size, vec![eframe::egui::Event::PointerButton { pos: replay, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 1.0);
-        picture(&menu.paint(&view, size, vec![eframe::egui::Event::PointerGone], 1.0)).save(out.join("overlay-menu.png")).unwrap();
-        let idle = overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, current: None, problem: Some("A protected screen is showing".into()), ..view.clone() };
-        picture(&overlay::Painter::new().paint(&idle, size, Vec::new(), 1.0)).save(out.join("overlay-idle.png")).unwrap();
+        for (name, view) in [
+            ("overlay-idle.png", overlay::View { recording: None, kept: None, replay: false, mic: false, stage: false, current: None, stream_ready: false, problem: Some("A protected screen is showing".into()), ..view.clone() }),
+            ("overlay-live.png", overlay::View { recording: None, paused: false, streaming: true, live: Some(1834), kept: Some(38), scene: 1, ..view.clone() }),
+            ("overlay-paused.png", overlay::View { paused: true, ..view.clone() }),
+        ] {
+            picture(&overlay::Painter::new().paint(&view, size, Vec::new(), 1.0)).save(out.join(name)).unwrap();
+        }
+        picture(&overlay::Painter::new().paint(&view, overlay::LEAST, Vec::new(), 1.0)).save(out.join("overlay-least.png")).unwrap();
         assert_eq!(gpu.dimensions(), cpu.dimensions());
         // Where both painted something solid, colour by colour: the two may part only where edges are smoothed.
         let (mut total, mut far, mut count) = (0u64, 0u64, 0u64);

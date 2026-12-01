@@ -16,7 +16,7 @@ A screen recorder and instant-replay clipper for Windows, written in Rust.
   displays or windows recorded beside it.
 - **Sound.** System sound and microphone as one mixed track or the mix plus separate tracks for
   microphone, voice chat, music and programs, with noise suppression, gate, compressor and push to talk.
-- **Overlay and hotkeys.** An in-game overlay (Alt + Z) and rebindable hotkeys for
+- **Overlay and hotkeys.** An in-game overlay (Alt + X) and rebindable hotkeys for
   record, pause, clip, screenshot and bookmark.
 - **Library.** Every saved file with a thumbnail, search, tags, lossless trim and
   Save as GIF.
