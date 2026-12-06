@@ -85,16 +85,18 @@ fn alerts(s: &State) -> Vec<Alert> {
         .collect()
 }
 
+const PAD_X: f32 = 14.0;
+
 fn left(ui: &mut Ui, r: Rect, s: &mut State) {
     let scenes = Rect::from_min_size(r.min, vec2(r.width(), wall::scenes_height(s)));
     wall::scenes_tray(ui, scenes, s, true);
     let while_h = 50.0 + 25.0 * 8.0;
-    let room = r.bottom() - scenes.bottom() - 24.0 - while_h;
+    let room = r.bottom() - scenes.bottom() - 2.0 * crate::layout::GAP - while_h;
     let set = alerts(s);
     let rows = set.len().max(1).min(((room - 76.0) / 46.0).floor().max(1.0) as usize);
-    let alerts_r = Rect::from_min_size(pos2(r.left(), scenes.bottom() + 12.0), vec2(r.width(), 76.0 + 46.0 * rows as f32));
+    let alerts_r = Rect::from_min_size(pos2(r.left(), scenes.bottom() + crate::layout::GAP), vec2(r.width(), 76.0 + 46.0 * rows as f32));
     alerts_tray(ui, alerts_r, &set, rows, s);
-    while_live(ui, Rect::from_min_max(pos2(r.left(), alerts_r.bottom() + 12.0), r.max), s);
+    while_live(ui, Rect::from_min_max(pos2(r.left(), alerts_r.bottom() + crate::layout::GAP), r.max), s);
 }
 
 /// The alerts set up, each a click away from showing (or playing) in the video now.
@@ -357,6 +359,9 @@ fn routing(ui: &Ui, r: Rect, s: &mut State) {
 
 fn centre(ui: &Ui, r: Rect, s: &mut State) {
     let p = ui.painter().clone();
+    let sound = Rect::from_min_max(pos2(r.left(), r.bottom() - routing_height(s)), r.max);
+    let view = Rect::from_min_max(r.min, pos2(r.right(), sound.top() - crate::layout::GAP));
+    crate::kit::panel(&p, view);
     let live_on: Vec<String> = destinations(s).into_iter().filter(|dest| dest.on).map(|dest| dest.name).collect();
     let title = match (s.snap.streaming, live_on.len()) {
         (Some(_), 0) => "Live".to_owned(),
@@ -364,9 +369,10 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
         (Some(_), n) => format!("Live on {} and {}", live_on[..n - 1].join(", "), live_on[n - 1]),
         (None, _) => "Off air".to_owned(),
     };
-    let title_r = p.text(pos2(r.left() + 4.0, r.top() + 10.0), Align2::LEFT_CENTER, &title, sb(14.0), TEXT);
+    let head_y = r.top() + 20.0;
+    let title_r = p.text(pos2(r.left() + PAD_X, head_y), Align2::LEFT_CENTER, &title, sb(14.0), TEXT);
     let go = if s.snap.streaming.is_some() { "End stream" } else { "Go live" };
-    let go_at = Rect::from_min_size(pos2(r.right() - btn_w(ui, ico::ON_AIR, go, Fill::Raised), r.top() - 5.0), vec2(btn_w(ui, ico::ON_AIR, go, Fill::Raised), 30.0));
+    let go_at = Rect::from_min_size(pos2(r.right() - PAD_X - btn_w(ui, ico::ON_AIR, go, Fill::Raised), head_y - 15.0), vec2(btn_w(ui, ico::ON_AIR, go, Fill::Raised), 30.0));
     if btn(ui, go_at, "go-live", ico::ON_AIR, go, Fill::Raised).clicked() {
         if s.snap.streaming.is_some() || s.stream_to().is_some() {
             s.actions.push(Action::Stream);
@@ -377,11 +383,10 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
     }
     let scene = s.scenes.get(s.active_scene).map_or_else(String::new, |scene| format!("{} on air", scene.name));
     let between = format!("{} {} between scenes", words(s, "scene.transition"), words(s, "scene.duration"));
-    let between_r = p.text(pos2(go_at.left() - 14.0, r.top() + 10.0), Align2::RIGHT_CENTER, &between, f(SMALL), FAINT);
-    p.text(pos2(title_r.right() + 12.0, r.top() + 10.0), Align2::LEFT_CENTER, elide(ui, &scene, f(SMALL), between_r.left() - title_r.right() - 24.0), f(SMALL), FAINT);
+    let between_r = p.text(pos2(go_at.left() - 14.0, head_y), Align2::RIGHT_CENTER, &between, f(SMALL), FAINT);
+    p.text(pos2(title_r.right() + 12.0, head_y), Align2::LEFT_CENTER, elide(ui, &scene, f(SMALL), between_r.left() - title_r.right() - 24.0), f(SMALL), FAINT);
 
-    let sound = Rect::from_min_max(pos2(r.left(), r.bottom() - routing_height(s)), r.max);
-    let area = Rect::from_min_max(pos2(r.left(), r.top() + 32.0), pos2(r.right(), sound.top() - 12.0));
+    let area = Rect::from_min_max(pos2(view.left() + PAD_X, view.top() + 40.0), pos2(view.right() - PAD_X, view.bottom() - PAD_X));
     let pic = wall::program(ui, area, s, false);
     if s.pick.is_none() {
         let at = pic.left_top() + vec2(12.0, 12.0);
@@ -453,9 +458,9 @@ fn right(ui: &Ui, r: Rect, s: &mut State) {
     let list = destinations(s);
     let air = Rect::from_min_size(r.min, vec2(r.width(), 128.0));
     on_air(ui, air, &list, s);
-    let dests = Rect::from_min_size(pos2(r.left(), air.bottom() + 12.0), vec2(r.width(), 50.0 + 48.0 * list.len() as f32 + 36.0));
+    let dests = Rect::from_min_size(pos2(r.left(), air.bottom() + crate::layout::GAP), vec2(r.width(), 50.0 + 48.0 * list.len() as f32 + 36.0));
     destinations_tray(ui, dests, &list, s);
-    health(ui, Rect::from_min_max(pos2(r.left(), dests.bottom() + 12.0), r.max), &list, s);
+    health(ui, Rect::from_min_max(pos2(r.left(), dests.bottom() + crate::layout::GAP), r.max), &list, s);
 }
 
 /// How long the stream has been on, and where.

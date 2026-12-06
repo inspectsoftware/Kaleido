@@ -21,7 +21,7 @@
 use crate::{
     kit::{self, bold, f, sb},
     overlay::{Painted, Painter},
-    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, SOFT, TXT, al, caps, caps_w, edge, glow, glyph, ico as w_ico, rrect, text, wid},
+    wall::{CHIP, DIM as W_DIM, FNT, INK, LIT, SOFT, TXT, al, caps, caps_w, edge, glyph, ico as w_ico, rrect, text, wid},
 };
 use eframe::egui::{self, *};
 use kaleido_engine::{OpenWindow, StagePick, StageSource, Target};
@@ -573,10 +573,7 @@ fn card(ui: &Ui, r: Rect, model: &Model, at: usize, icons: &dyn Fn(&Path) -> Opt
     let (selected, current, marked) = (model.selected == at, model.current == Some(at), model.marked == Some(at));
     let hot = resp.hovered();
     let p = ui.painter().clone();
-    if selected {
-        glow(&p, r, al(LIT, 0.18), 18);
-    }
-    rrect(&p, r, if hot || selected { Color32::from_rgb(34, 34, 37) } else { Color32::from_rgb(24, 24, 26) });
+    rrect(&p, r, if hot || selected { kit::NESTED } else { kit::SURFACE });
     edge(&p, r, if selected { LIT } else if hot { al(LIT, 0.4) } else { al(Color32::WHITE, 0.08) }, if selected { 2.0 } else { 1.0 });
     let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(r.width() - 16.0, PICTURE));
     let source = |n: usize| match &entry.choice {

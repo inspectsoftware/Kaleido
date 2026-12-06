@@ -2,38 +2,43 @@
 //! Each widget paints into a rect it is given and reports the click, so a surface
 //! owns its whole layout.
 //!
-//! The look: a black dotted canvas, trays of one grey on it, and steps of lighter
-//! grey for what sits in a tray. White is what matters or what is on. Red is only a
-//! recording or a stream in progress and what went wrong; four quiet kind colours
-//! tell clips, recordings, screenshots and streams apart.
+//! The look is a bento grid in Kaleido Suite's greys: rounded cards of a lighter grey,
+//! shaded from the top, set 10 points apart on a flat ground, and steps of lighter grey
+//! for what sits in a card. One card on a page may glow teal.
+//! Teal is what is on or chosen; white is only the one button that matters most. Red
+//! is only a recording or a stream in progress and what went wrong; four quiet kind
+//! colours tell clips, recordings, screenshots and streams apart.
 use eframe::egui::{self, *};
 use std::sync::Arc;
+
+/// The corner of a card.
+pub const ROUND: f32 = 12.0;
 
 /// What a widget needs to tell itself apart from its neighbours: a `&str` or `(&str, index)`.
 pub trait Salt: std::hash::Hash + std::fmt::Debug + Copy {}
 impl<T: std::hash::Hash + std::fmt::Debug + Copy> Salt for T {}
 
-/// The canvas, under every tray.
-pub const GROUND: Color32 = Color32::from_rgb(6, 6, 7);
+/// The ground, under every tray.
+pub const GROUND: Color32 = Color32::from_rgb(0x17, 0x17, 0x17);
 /// A tray.
-pub const SURFACE: Color32 = Color32::from_rgb(18, 18, 19);
+pub const SURFACE: Color32 = Color32::from_rgb(0x25, 0x25, 0x25);
 /// A button, and a hovered row in a tray.
-pub const RAISED: Color32 = Color32::from_rgb(28, 28, 30);
+pub const RAISED: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 /// What is chosen in a tray, and a hovered button.
-pub const NESTED: Color32 = Color32::from_rgb(40, 40, 43);
+pub const NESTED: Color32 = Color32::from_rgb(0x38, 0x38, 0x38);
 /// A button held down.
-pub const PRESSED: Color32 = Color32::from_rgb(51, 51, 55);
+pub const PRESSED: Color32 = Color32::from_rgb(0x42, 0x42, 0x42);
 /// Wells: things you type or drag in, and the ground of a segmented choice.
-pub const WELL: Color32 = Color32::from_rgb(11, 11, 12);
-pub const TEXT: Color32 = Color32::from_rgb(242, 242, 243);
-pub const MUTED: Color32 = Color32::from_rgb(180, 180, 180);
-pub const FAINT: Color32 = Color32::from_rgb(148, 148, 148);
-/// A tray's edge, and the rules inside one.
-pub const STROKE: Color32 = Color32::from_rgb(35, 35, 37);
+pub const WELL: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
+pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe8, 0xe8);
+pub const MUTED: Color32 = Color32::from_rgb(0xa0, 0xa0, 0xa0);
+pub const FAINT: Color32 = Color32::from_rgb(0x92, 0x92, 0x92);
+/// A tray's edge, and the rules inside one: white at a low alpha, so it reads the same on any grey.
+pub const STROKE: Color32 = Color32::from_rgba_premultiplied(17, 17, 17, 17);
 /// A menu's edge, and the separators between buttons.
-pub const STROKE_HI: Color32 = Color32::from_rgb(48, 48, 51);
+pub const STROKE_HI: Color32 = Color32::from_rgba_premultiplied(36, 36, 36, 36);
 /// Menus, above every tray.
-pub const MENU: Color32 = Color32::from_rgb(30, 30, 33);
+pub const MENU: Color32 = Color32::from_rgb(0x2b, 0x2b, 0x2b);
 /// A recording or a stream in progress, and what went wrong. Nothing else.
 pub const RED: Color32 = Color32::from_rgb(255, 59, 70);
 /// The kinds of file and what makes them, each shown as a small dot.
@@ -41,6 +46,11 @@ pub const CLIP: Color32 = Color32::from_rgb(92, 182, 255);
 pub const REC: Color32 = Color32::from_rgb(79, 209, 161);
 pub const SHOT: Color32 = Color32::from_rgb(242, 193, 78);
 pub const STREAM: Color32 = Color32::from_rgb(255, 143, 179);
+/// The fill of an open page's cell in the top bar, and its edge.
+pub const TEAL_ON: Color32 = Color32::from_rgb(0x20, 0x32, 0x2f);
+pub const TEAL_EDGE: Color32 = Color32::from_rgb(0x2d, 0x6a, 0x61);
+/// A chosen row in a list: a teal grey.
+pub const ROW_ON: Color32 = Color32::from_rgb(0x27, 0x2e, 0x2d);
 
 pub const CORNER: f32 = 8.0;
 
@@ -49,17 +59,19 @@ pub const BODY: f32 = 13.0;
 pub const SMALL: f32 = 12.0;
 pub const HEADING: f32 = 20.0;
 
-pub const SUNK: Color32 = Color32::from_rgb(9, 9, 10);
+pub const SUNK: Color32 = WELL;
 pub const LIFTED: Color32 = NESTED;
 pub const FLOAT: Color32 = MENU;
 /// Dialogs over the dimmed window.
-pub const MODAL: Color32 = Color32::from_rgb(26, 26, 28);
+pub const MODAL: Color32 = SURFACE;
 pub const BORDER_HI: Color32 = Color32::from_rgba_premultiplied(36, 36, 36, 36);
 pub const LINE: Color32 = Color32::from_rgba_premultiplied(24, 24, 24, 24);
-pub const DIM: Color32 = Color32::from_rgb(146, 146, 150);
-/// On, live, chosen: white.
-pub const LIT: Color32 = Color32::from_rgb(244, 244, 245);
-/// Dark text on a white fill.
+pub const DIM: Color32 = MUTED;
+/// On, live, chosen: teal.
+pub const LIT: Color32 = Color32::from_rgb(0x3f, 0xb8, 0xa5);
+/// The one white button: what matters most.
+pub const PRIMARY: Color32 = Color32::from_rgb(244, 244, 245);
+/// Dark text on a teal or white fill.
 pub const INK: Color32 = Color32::from_rgb(12, 12, 13);
 pub const ACCENT: Color32 = RED;
 /// Space between tiles.
@@ -188,6 +200,12 @@ pub fn outline(p: &Painter, r: Rect, w: f32, c: Color32) {
     p.rect_stroke(r, CORNER, Stroke::new(w.max(1.0 / p.pixels_per_point()), c), StrokeKind::Inside);
 }
 
+/// What is open or chosen: a lighter fill and a teal outline round it.
+pub fn framed(p: &Painter, r: Rect) {
+    p.rect_filled(r, CORNER, RAISED);
+    outline(p, r, 1.5, LIT);
+}
+
 /// Fades the `side` edge of `r` into `bg` over `depth` points, where content
 /// runs on past what is shown.
 pub fn fade(p: &Painter, r: Rect, bg: Color32, side: Align2, depth: f32) {
@@ -220,6 +238,55 @@ pub fn fade_scroll<R>(p: &Painter, out: &scroll_area::ScrollAreaOutput<R>, bg: C
 
 pub fn card(ui: &Ui, r: Rect, fill: Color32) {
     ui.painter().rect_filled(r, CORNER, fill);
+}
+
+/// A card of the grid: grey, a shade lighter at the top, with a faint edge.
+pub fn panel(p: &Painter, r: Rect) {
+    shaded(p, r, Shade::Card);
+    p.rect_stroke(r, ROUND, Stroke::new(1.0f32.max(1.0 / p.pixels_per_point()), STROKE_HI), StrokeKind::Inside);
+}
+
+/// The one card on a page that glows: teal rising from its lower left into the grey.
+pub fn glow_panel(p: &Painter, r: Rect) {
+    shaded(p, r, Shade::Glow);
+    p.rect_stroke(r, ROUND, Stroke::new(1.0f32.max(1.0 / p.pixels_per_point()), Color32::from_rgba_premultiplied(30, 64, 58, 70)), StrokeKind::Inside);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Shade {
+    Card,
+    Glow,
+}
+
+fn shaded(p: &Painter, r: Rect, shade: Shade) {
+    let (ctx, id) = (p.ctx(), Id::NULL.with(("kit-shade", shade)));
+    let texture = ctx.data(|data| data.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let made = ctx.load_texture(format!("{shade:?}"), shade_image(shade), TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(id, made.clone()));
+        made
+    });
+    p.add(epaint::RectShape::filled(r, ROUND, Color32::WHITE).with_texture(texture.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))));
+}
+
+fn shade_image(shade: Shade) -> ColorImage {
+    let mix = |a: Color32, b: Color32, t: f32| Color32::from_rgb(lerp(a.r() as f32..=b.r() as f32, t) as u8, lerp(a.g() as f32..=b.g() as f32, t) as u8, lerp(a.b() as f32..=b.b() as f32, t) as u8);
+    let (top, bottom) = (Color32::from_rgb(0x27, 0x27, 0x27), Color32::from_rgb(0x23, 0x23, 0x23));
+    let side = 64;
+    let pixels = (0..side * side)
+        .map(|i| {
+            let (x, y) = ((i % side) as f32 / (side - 1) as f32, (i / side) as f32 / (side - 1) as f32);
+            let grey = mix(top, bottom, y);
+            match shade {
+                Shade::Card => grey,
+                Shade::Glow => {
+                    let d = (((x - 0.15) * 0.8).powi(2) + (y - 1.05).powi(2)).sqrt();
+                    let lit = (1.0 - d / 1.05).clamp(0.0, 1.0).powf(1.6);
+                    mix(Color32::from_rgb(0x1d, 0x1f, 0x1f), Color32::from_rgb(0x1f, 0x6e, 0x61), lit)
+                }
+            }
+        })
+        .collect();
+    ColorImage::new([side, side], pixels)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -281,12 +348,12 @@ pub fn toggle(ui: &Ui, r: Rect, salt: impl Salt, on: bool) -> bool {
     let k = r.height() / 2.0;
     let p = ui.painter();
     // Off: a dark well with a grey knob. On: white, with a dark knob.
-    p.rect_filled(r, CORNER, RAISED.lerp_to_gamma(LIT, t));
+    p.rect_filled(r, k, RAISED.lerp_to_gamma(LIT, t));
     if t < 0.5 {
-        outline(p, r, 1.0, BORDER_HI);
+        p.rect_stroke(r, k, Stroke::new(1.0, BORDER_HI), StrokeKind::Inside);
     }
     let x = egui::lerp(r.left() + k..=r.right() - k, t);
-    p.rect_filled(Rect::from_center_size(pos2(x, r.center().y), Vec2::splat(2.0 * (k - 4.0))), CORNER, FAINT.lerp_to_gamma(INK, t));
+    p.circle_filled(pos2(x, r.center().y), k - 4.0, FAINT.lerp_to_gamma(INK, t));
     resp.clicked()
 }
 
@@ -306,7 +373,7 @@ pub fn segmented(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -
             hit = Some(i);
         }
         if i == sel {
-            ui.painter().rect_filled(cell, CORNER, RAISED);
+            framed(ui.painter(), cell);
         }
         let fg = if i == sel || resp.hovered() { TEXT } else { DIM };
         ui.painter().text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, o, f(13.0), fg);
@@ -320,8 +387,8 @@ pub fn segmented(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -
 pub fn dropdown(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Option<usize> {
     let id = ui.scope_id().with(salt);
     let resp = ui.interact(r, id, Sense::click());
-    ui.painter().rect_filled(r, CORNER, if resp.hovered() { Color32::from_rgb(16, 16, 17) } else { SUNK });
-    outline(ui.painter(), r, 1.0, LINE);
+    ui.painter().rect_filled(r, CORNER, if resp.hovered() { RAISED } else { WELL });
+    outline(ui.painter(), r, 1.0, STROKE_HI);
     let label = elide(ui, opts[sel], f(13.5), r.width() - 44.0);
     let p = ui.painter();
     p.text(pos2(r.left() + 14.0, r.center().y - 1.0), Align2::LEFT_CENTER, label, f(13.5), TEXT);
@@ -385,11 +452,10 @@ pub fn steps(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> Op
     let p = ui.painter();
     p.text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, opts.get(picked).copied().unwrap_or_default(), sb(13.0), TEXT);
     let x = lerp(track.left()..=track.right(), picked as f32 / last as f32);
-    p.rect_filled(track, CORNER, RAISED);
+    p.rect_filled(track, CORNER, WELL);
     p.rect_filled(Rect::from_min_max(track.min, pos2(x, track.max.y)), CORNER, LIT);
     let hot = resp.hovered() || resp.dragged();
-    p.rect_filled(Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(2.0 * (if hot { 8.0 } else { 7.0 }))), CORNER, LIT);
-    p.rect_filled(Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(5.0)), CORNER, INK);
+    p.circle_filled(pos2(x, track.center().y), if hot { 7.0 } else { 6.0 }, TEXT);
     (picked != sel).then_some(picked)
 }
 
@@ -423,36 +489,12 @@ pub fn elide_front(ui: &Ui, s: &str, font: FontId, max_w: f32) -> String {
     }
     format!("…{}", rest.iter().collect::<String>())
 }
-/// The canvas under the trays: the ground with a faint dot every 22 points. The
-/// dots are one texture of 16 by 16 of them, laid across `r` a few times.
+/// The ground under the trays: flat grey.
 pub fn canvas(p: &Painter, r: Rect) {
-    const CELL: usize = 44;
-    const CELLS: usize = 16;
     p.rect_filled(r, 0.0, GROUND);
-    let id = Id::NULL.with("kit::canvas");
-    let dots = p.ctx().data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
-        let n = CELL * CELLS;
-        let pixels = (0..n * n)
-            .map(|i| {
-                let (x, y) = ((i % n % CELL) as f32 + 0.5, (i / n % CELL) as f32 + 0.5);
-                let cover = (2.5 - ((x - 3.0).powi(2) + (y - 3.0).powi(2)).sqrt()).clamp(0.0, 1.0);
-                Color32::from_white_alpha((cover * 0.085 * 255.0) as u8)
-            })
-            .collect();
-        let dots = p.ctx().load_texture("kit::canvas", ColorImage::new([n, n], pixels), TextureOptions::LINEAR);
-        p.ctx().data_mut(|d| d.insert_temp(id, dots.clone()));
-        dots
-    });
-    let side = (CELL * CELLS / 2) as f32;
-    let (across, down) = ((r.width() / side).ceil() as usize, (r.height() / side).ceil() as usize);
-    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
-    for (col, row) in (0..across).flat_map(|col| (0..down).map(move |row| (col, row))) {
-        let tile = Rect::from_min_size(r.min + vec2(col as f32, row as f32) * side, Vec2::splat(side));
-        p.image(dots.id(), tile, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
-    }
 }
 
-/// A tray: a square-cornered panel with a small dot of `mark` and its title at the top,
+/// A tray: a panel with its title at the top, after a small dot of `mark` when that is a kind's colour,
 /// and `note` quiet at the right of that line ("" for none). Returns the rect
 /// under the title line, inset 8 points from the tray's edges.
 pub fn tray(p: &Painter, r: Rect, mark: Color32, title: &str, note: &str) -> Rect {
@@ -487,11 +529,14 @@ impl Head<'_> {
     /// Draws the tray. Returns the rect under the title line, inset 8 points
     /// from the tray's edges, and where the note went.
     pub fn draw(&self, p: &Painter, r: Rect) -> (Rect, Rect) {
-        p.rect_filled(r, CORNER, SURFACE);
-        outline(p, r, 1.0, STROKE);
+        panel(p, r);
         let y = r.top() + self.line();
-        p.circle_filled(pos2(r.left() + 17.5, y), 3.5, self.mark);
-        let title = p.text(pos2(r.left() + 30.0, y), Align2::LEFT_CENTER, self.title, sb(BODY), TEXT);
+        let kind = self.mark != TEXT && self.mark != MUTED;
+        if kind {
+            p.circle_filled(pos2(r.left() + 17.5, y), 3.5, self.mark);
+        }
+        let title_at = pos2(r.left() + if kind { 30.0 } else { 16.0 }, y);
+        let title = p.text(title_at, Align2::LEFT_CENTER, self.title, sb(14.0), TEXT);
         let end = r.right() - 14.0 - if self.room > 0.0 { self.room + 4.0 } else { 0.0 };
         let mut note_at = Rect::from_min_size(pos2(end, y), Vec2::ZERO);
         if !self.note.is_empty() {
@@ -513,17 +558,19 @@ pub fn switch(ui: &Ui, r: Rect, salt: impl Salt, on: bool) -> Response {
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let p = ui.painter();
-    let k = r.height() / 2.0;
-    let fill = match (on, resp.hovered()) {
-        (true, _) => TEXT,
-        (false, true) => PRESSED,
-        (false, false) => NESTED,
-    };
-    p.rect_filled(r, CORNER, fill);
-    let x = if on { r.right() - k } else { r.left() + k };
-    p.rect_filled(Rect::from_center_size(pos2(x, r.center().y), Vec2::splat(2.0 * (k - 3.0))), CORNER, if on { GROUND } else { FAINT });
+    switch_look(ui.painter(), r, on, resp.hovered());
     resp
+}
+
+/// How a switch looks: a teal pill with a dark knob when on, a grey one with a grey knob off.
+pub fn switch_look(p: &Painter, r: Rect, on: bool, hot: bool) {
+    let k = r.height() / 2.0;
+    p.rect_filled(r, k, if on { LIT } else if hot { NESTED } else { RAISED });
+    if !on {
+        p.rect_stroke(r, k, Stroke::new(1.0f32.max(1.0 / p.pixels_per_point()), STROKE_HI), StrokeKind::Inside);
+    }
+    let x = if on { r.right() - k } else { r.left() + k };
+    p.circle_filled(pos2(x, r.center().y), k - 4.0, if on { INK } else { FAINT });
 }
 
 pub const SWITCH: Vec2 = vec2(32.0, 18.0);
@@ -543,9 +590,9 @@ pub fn slider(ui: &Ui, r: Rect, salt: impl Salt, count: usize, at: usize) -> Opt
     }
     let p = ui.painter();
     let x = lerp(track.left()..=track.right(), picked as f32 / last as f32);
-    p.rect_filled(track.expand2(vec2(7.0, 0.0)), CORNER, NESTED);
-    p.rect_filled(Rect::from_min_max(pos2(r.left(), track.top()), pos2(x, track.bottom())), CORNER, TEXT);
-    p.rect_filled(Rect::from_center_size(pos2(x, track.center().y), Vec2::splat(14.0)), CORNER, TEXT);
+    p.rect_filled(track.expand2(vec2(7.0, 0.0)), CORNER, WELL);
+    p.rect_filled(Rect::from_min_max(pos2(r.left(), track.top()), pos2(x, track.bottom())), CORNER, LIT);
+    p.circle_filled(pos2(x, track.center().y), if resp.hovered() || resp.dragged() { 7.0 } else { 6.0 }, TEXT);
     (picked != at).then_some(picked)
 }
 
@@ -553,7 +600,7 @@ pub fn slider(ui: &Ui, r: Rect, salt: impl Salt, count: usize, at: usize) -> Opt
 pub fn meter(p: &Painter, r: Rect, level: f32, mark: Option<f32>) {
     p.rect_filled(r, CORNER, WELL);
     if level > 0.0 {
-        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * level.clamp(0.0, 1.0), r.height())), CORNER, MUTED);
+        p.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * level.clamp(0.0, 1.0), r.height())), CORNER, LIT);
     }
     if let Some(mark) = mark {
         let x = r.left() + (r.width() - 2.0) * mark.clamp(0.0, 1.0);
@@ -577,8 +624,12 @@ pub fn choice(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: Option<usiz
         let cell = Rect::from_min_size(pos2(x, r.top() + inset), vec2(text_w(ui, o, f(SMALL)) + 2.0 * pad, cell_h));
         let resp = ui.interact(cell, ui.scope_id().with(("choice", salt, i)), Sense::click());
         let on = sel == Some(i);
+        if on {
+            framed(p, cell);
+        } else if resp.hovered() {
+            p.rect_filled(cell, CORNER, RAISED);
+        }
         if on || resp.hovered() {
-            p.rect_filled(cell, CORNER, if on { NESTED } else { RAISED });
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         p.text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *o, f(SMALL), if on || resp.hovered() { TEXT } else { MUTED });
@@ -607,6 +658,9 @@ pub fn action(ui: &Ui, r: Rect, salt: impl Salt, glyph: &str, words: &str, ghost
         (true, false, _) => Color32::TRANSPARENT,
     };
     p.rect_filled(r, CORNER, fill);
+    if !ghost {
+        outline(p, r, 1.0, STROKE_HI);
+    }
     let fg = if ghost && !hot { MUTED } else { TEXT };
     let w = action_w(ui, glyph, words) - 24.0;
     let mut x = if words.is_empty() { r.center().x - 7.0 } else { r.center().x - w / 2.0 };
@@ -633,13 +687,12 @@ pub fn tag(ui: &Ui, r: Rect, salt: impl Salt, quiet: &str, value: &str, on: bool
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let p = ui.painter();
-    let fill = match (on, resp.hovered()) {
-        (true, _) => TEXT,
-        (false, true) => NESTED,
-        (false, false) => RAISED,
-    };
-    p.rect_filled(r, CORNER, fill);
-    let (soft, strong) = if on { (GROUND, GROUND) } else { (MUTED, TEXT) };
+    if on {
+        framed(p, r);
+    } else {
+        p.rect_filled(r, CORNER, if resp.hovered() { NESTED } else { RAISED });
+    }
+    let (soft, strong) = (MUTED, TEXT);
     let mut x = r.left() + (r.width() - tag_w(ui, quiet, value)) / 2.0 + 8.0;
     if !quiet.is_empty() {
         x = p.text(pos2(x, r.center().y - 1.0), Align2::LEFT_CENTER, quiet, f(SMALL), soft).right() + 5.0;
@@ -679,9 +732,9 @@ pub fn label(p: &Painter, at: Pos2, right: bool, dot_of: Option<Color32>, glyph:
     r
 }
 
-/// A line that holds buttons, as along the top of the window.
+/// A line that holds buttons, sunk into the card it sits in.
 pub fn trayline(p: &Painter, r: Rect) {
-    p.rect_filled(r, CORNER, SURFACE);
+    p.rect_filled(r, CORNER, WELL);
     outline(p, r, 1.0, STROKE);
 }
 
@@ -806,7 +859,7 @@ pub fn menu(ui: &Ui, resp: &Response, r: Rect, title: &str, items: &[(&str, &str
                         }
                         let (row, over) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
                         if over.hovered() {
-                            ui.painter().rect_filled(row, CORNER, Color32::from_rgb(43, 43, 47));
+                            ui.painter().rect_filled(row, CORNER, NESTED);
                         }
                         ui.painter().text(row.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, *label, f(BODY), TEXT);
                         if !keys.is_empty() {
@@ -849,11 +902,14 @@ pub fn btn(ui: &Ui, r: Rect, salt: impl Salt, glyph: &str, label: &str, fill: Fi
     }
     let (bg, fg, font) = match fill {
         Fill::Raised => (if held { PRESSED } else if hot { NESTED } else { RAISED }, TEXT, f(BODY)),
-        Fill::White => (if held { Color32::from_rgb(217, 217, 219) } else if hot { Color32::WHITE } else { TEXT }, Color32::from_rgb(10, 10, 11), sb(BODY)),
+        Fill::White => (if held { Color32::from_rgb(217, 217, 219) } else if hot { Color32::WHITE } else { PRIMARY }, INK, sb(BODY)),
         Fill::Bare => (if held { NESTED } else if hot { RAISED } else { Color32::TRANSPARENT }, if hot { TEXT } else { MUTED }, f(BODY)),
     };
     let p = ui.painter();
     p.rect_filled(r, CORNER, bg);
+    if fill == Fill::Raised {
+        outline(p, r, 1.0, STROKE_HI);
+    }
     let pad = if fill == Fill::White { 16.0 } else { 12.0 };
     let mut x = r.center().x - (btn_w(ui, glyph, label, fill) - 2.0 * pad) / 2.0;
     if !glyph.is_empty() {
@@ -878,7 +934,7 @@ pub fn field(ui: &mut Ui, r: Rect, glyph: &str, text: &mut String, hint: &str, p
     let mut line = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
     line.visuals_mut().selection.bg_fill = NESTED;
     let typed = line.add(TextEdit::singleline(text).password(password).hint_text(RichText::new(hint).color(FAINT)).frame(Frame::NONE).desired_width(inner.width()).font(f(BODY)).text_color(TEXT));
-    outline(ui.painter(), r, 1.0, if typed.has_focus() { STROKE_HI } else { STROKE });
+    outline(ui.painter(), r, 1.0, if typed.has_focus() { TEAL_EDGE } else { STROKE_HI });
     typed
 }
 
@@ -895,6 +951,7 @@ pub fn select(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) -> O
     }
     let p = ui.painter();
     p.rect_filled(r, CORNER, if resp.hovered() { NESTED } else { RAISED });
+    outline(p, r, 1.0, STROKE_HI);
     let label = elide(ui, opts.get(sel).copied().unwrap_or_default(), f(BODY), r.width() - 38.0);
     p.text(pos2(r.left() + 10.0, r.center().y - 1.0), Align2::LEFT_CENTER, label, f(BODY), TEXT);
     p.text(pos2(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, ico::DOWN, icon(10.0), FAINT);
@@ -916,8 +973,10 @@ pub fn segments(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) ->
         if resp.clicked() && i != sel {
             hit = Some(i);
         }
-        if i == sel || resp.hovered() {
-            ui.painter().rect_filled(cell, CORNER, if i == sel { NESTED } else { RAISED });
+        if i == sel {
+            framed(ui.painter(), cell);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(cell, CORNER, RAISED);
         }
         let fg = if i == sel || resp.hovered() { TEXT } else { MUTED };
         ui.painter().text(cell.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, *o, f(SMALL), fg);
@@ -930,7 +989,7 @@ pub fn segments(ui: &Ui, r: Rect, salt: impl Salt, opts: &[&str], sel: usize) ->
 pub fn list_row(ui: &Ui, r: Rect, salt: impl Salt, on: bool) -> Response {
     let resp = ui.interact(r, ui.scope_id().with(salt), Sense::click());
     if on || resp.hovered() {
-        ui.painter().rect_filled(r, CORNER, if on { NESTED } else { RAISED });
+        ui.painter().rect_filled(r, CORNER, if on { ROW_ON } else { RAISED });
     }
     resp
 }

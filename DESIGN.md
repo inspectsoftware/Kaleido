@@ -179,37 +179,35 @@ shown.
 
 The window has five pages, `state::Page`: Home, Studio, Live, Library and Settings. It
 opens on Home. `main::draw` lays every page out the same way (`layout.rs`): the top
-cluster along the top, the page's body under it in three columns (`layout::Body`: 300
-points, the rest, 300, 20 apart, 24 from the window's edges; the centre column runs
-down to the margin), and the corner stats under the side columns (`chrome.rs`).
+bar along the top (`chrome.rs`), the page's body under it in three columns
+(`layout::Body`: 300 points, the rest, 300), each a column of cards in one bento grid,
+10 points apart and 10 from the window's sides and bottom, starting under the 44 point
+top bar.
 Each page's body is one function in its own module, `show(ui, body, state)`:
-`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`, all built
-to variant F.
+`home.rs`, `wall.rs` (Studio), `live.rs`, `library.rs` and `settings.rs`, built to
+variant F and drawn in Kaleido Suite's look.
 
-Home (`home.rs`) is built to F, less the Screenshot, Bookmark and Pause buttons under
-its title: the overlay and the hotkeys have them. On the left, "Home" and one sentence of what is
-happening now (what replay keeps, what is recorded, where it is live and on which
-scene), then "Running now": instant replay (its toggle, `replay.on`), recording and
-live (their red times; live names its places from `State::stream_to` and the rate it
-sends), the profile (what picked it, from the per-game rules; Change opens the same
-menu as the top cluster's) and the privacy shield (its toggle, `privacy.on`), then the
-performance strip, from the same numbers as the corner stats. Under it, "Storage and
-settings": the folder, the library's files and size, free space, the clean-up limit
-and the hotkeys (each opening its Settings page), starting with Windows
-(`app.startup`), and the version with Check (`Action::CheckUpdate`, a manual updater
-check) or Update when a newer one is known. In the centre, the blueprint: Kaleido's
-pipeline as an exploded isometric line drawing painted with the egui painter straight
-on the canvas, F's SVG geometry in a 720 by 782 sheet fitted to the centre column. Its
-five plates, bottom to top, are the files and stream (a pane per place it streams to),
-the encoder chip, the replay buffer (its bars filled as far as replay is kept), the
-scene (its real layers where they sit, a hidden one dashed) and the display (with the
-capture's width and height on dimension lines). A label on the left of each says what
-it is doing now. Lines are in points, never under a pixel, so the drawing is crisp at
-every zoom. A plate, or the lettered callouts A Studio, B Live, C Library and D
-Settings, lights up under the pointer and opens its page. On the right, "New in"
-the version's major and minor, `home::NEW`, each opening its page, and "Recent
-captures": the four newest files with their thumbnails, kind, length, size and age;
-a click opens one in the library, "All" the library.
+Home (`home.rs`) is a bento grid. The top bar carries "Home" and
+one sentence of what is happening now (`home::now`: what replay keeps, what is
+recorded, where it is live and on which scene). On the left, "Running now": instant
+replay (its toggle, `replay.on`), recording and live (their red times; live names its
+places from `State::stream_to` and the rate it sends), the profile (what picked it,
+from the per-game rules; Change opens the same menu as the top bar's) and the privacy
+shield (its toggle, `privacy.on`), then the performance strip, from the same numbers
+as the corner stats. Under it, "Storage and settings": the folder, the library's files
+and size, free space, the clean-up limit and the hotkeys (each opening its Settings
+page), starting with Windows (`app.startup`), and the version with Check
+(`Action::CheckUpdate`, a manual updater check) or Update when a newer one is known.
+In the centre, the one card that glows teal: what Kaleido is doing in a few big words
+("Ready to clip.", "Recording Display 1."), the save-clip hotkey, what is captured, the
+time instant replay keeps large behind them, the white Open Studio and Record. Home
+never shows the live picture: captured from the display it would hold Kaleido's own
+window, a mirror inside a mirror. Under it a card for each kind of file with its count
+and size, each opening the library; under those "Recent captures", the newest files as
+cards as wide as fit at 190 points or more, with their thumbnail, name, age, kind,
+length and size, in as many rows as fit whole (thumbnails shrink to fit one); a click
+opens one in the library, "All" the library. On the right, "New in" the version's major and minor, `home::NEW`, each
+opening its page.
 The overlay's Gallery and Settings, the tray menu's Library and starting Kaleido
 again open their page through `Shared::show_view` (`Page::of_view`).
 
@@ -272,7 +270,7 @@ encoder). The program has a quiet tag for each, which says when one is not recor
 a click on it opens the panel.
 
 What the old wall's tiles held that Studio does not show lives elsewhere: the files in
-Library, the performance in the corner stats, the hotkeys on the Hotkeys page, the
+Library, the performance on Home, the hotkeys on the Hotkeys page, the
 alerts on Live and the Alerts page, the output window for Discord in the top cluster
 and on the Output page.
 
@@ -420,7 +418,7 @@ The rest of the app's files:
 | `studio.rs` | What the program's picture needs besides itself: what can be captured (`choices`, `choose`, `source_picker`), marking a part of a display, the encoder's name. |
 | `region.rs` | Marking a part of a display on the display itself: it dims, a drag draws the part, which can be moved and resized before it is taken (for capture regions, one-off region screenshots, or drag-to-OCR text snips). Kept out of capture like the overlay. |
 | `annotate.rs` | Quick screenshot annotation modal and pure-Rust RGBA rasterizer supporting arrows, boxes, translucent highlights, and mosaic blur redaction, with clipboard copy and lossless PNG save. |
-| `kit.rs` | The shared look: colours, fonts and the painted widgets every surface uses. |
+| `kit.rs` | The shared look, Kaleido Suite's: colours, fonts and the painted widgets every surface uses. |
 | `background.rs` | The background thread: tray icon and menu, global hotkeys, CLI `--cmd` `WM_COPYDATA` receiver, per-game profile watcher, the save sound, the mark, the overlay and the switcher. |
 | `api.rs` | Optional loopback-only (`127.0.0.1`) RFC 6455 WebSocket + HTTP JSON server with optional token authentication for Stream Deck, Loupedeck and local automation scripts. |
 | `stage_place.rs` | Where the output window sits: out of sight past the edge of every display, or as a normal window the user sizes. |
@@ -706,54 +704,65 @@ integrated GPU, Windows 10 LTSC 21H2.
 
 ## Look
 
-The look is variant F of the redesign of 2026-11-27 (`prototype/redesign/variant-f.html`,
-its verdict in that folder's README): variant A's Home on variant C's canvas, with C's
-Studio, Live, Library and Settings. It replaced concept 07, "Live Wall".
+Kaleido is a bento grid in Kaleido Suite's colours (2026-12-06): every page is rounded
+cards of different sizes set close on a dark ground, teal for what is on. The pages'
+columns are still variant F's of 2026-11-27 (`prototype/redesign/variant-f.html`).
 
-Every page sits in the same frame. Along the top, three trays: the logo and the name
-on the left; the five pages in the middle, the one on show lifted; on the right the
-privacy shield and what Discord sees, then the profile. The control bar F had under
-every page went to the overlay in 0.36. In the bottom corners, quiet numbers: fps,
-dropped frames, encode time and what is kept on the left; GPU, CPU, free space and the
-version on the right. Home has none: it shows its own.
+Every page sits in the same frame. Along the top, one thin 44 point line on the
+ground: the logo (a click goes Home), the page's name and a line about it on the left;
+the five pages in the middle in a small well, with their icons, the open one framed in
+teal; on the right the privacy shield (framed in teal while on), what Discord sees,
+then the profile, each 26 points high in 12.5 point words.
 
 The rules, in `crates/app/src/kit.rs`, `layout.rs` and `chrome.rs`:
 
 - **One scale.** The window zooms its content by one factor for every page, fitted to
   F's 1440 by 900 (`layout::DESIGN`, `zoom_for` in `main.rs`): switching never makes
   things larger or smaller, and the layout is never narrower than that.
-- **A dotted canvas.** The ground is near black with a faint dot every 22 points
-  (`kit::canvas`): one texture of dots laid a few times across the window, not a
-  circle each.
-- **Trays.** What a page holds sits in trays on the canvas (`kit::tray`): one grey,
-  rounded 8, a 1 point edge, and a title line with a small dot and the title, and a
-  quiet note or a small action (`kit::link`) on its right. `kit::Head` draws one whose
-  note follows the title or that keeps room for its own buttons.
-- **Controls.** In trays: switches (`kit::switch`), sliders (`kit::slider`), options
-  side by side in a well (`kit::choice`), raised or ghost buttons (`kit::action`),
-  chips of a value (`kit::tag`), level bars (`kit::meter`); over a picture, dark tags
-  (`kit::label`); buttons along a line of their own (`kit::trayline`). No wires: an
-  order is a list, a routing a grid of dots.
-- **Steps of grey.** Ground, tray (`SURFACE`), a button or a hovered row (`RAISED`),
-  what is chosen or a hovered button (`NESTED`), held (`PRESSED`); wells are darker
-  (`WELL`). Text is white, `MUTED` or `FAINT`; nothing fainter is used for words.
-  Menus are `MENU` with a darker edge and a shadow (`kit::menu`).
-- **Colour means something.** White is what is on or what matters most: the Save clip
-  button. Red is a recording or a stream in progress and what went wrong, nothing else.
-  Four quiet kind colours, only as small dots: clip blue, recording green, screenshot
-  yellow, stream pink (`kit::CLIP`, `REC`, `SHOT`, `STREAM`, `kit::kind_colour`).
-- **No glow.** Nothing lights the canvas behind a preview or a picture; depth is
-  only the steps of grey and a menu's shadow.
-- **Flat fills, smooth edges.** Surfaces are flat rounded rects, which epaint smooths
-  and snaps to pixels like the outline on them. Outlines are never thinner than one
+- **Studio's colours.** Suite Studio's tokens: the ground `#171717` (`kit::canvas`,
+  flat), trays `#252525`, buttons and chips `#303030` to `#383838`, held `#424242`,
+  wells `#1a1a1a`, menus `#2b2b2b`. Text `#e8e8e8`, `MUTED` `#a0a0a0`, `FAINT`
+  `#929292`; nothing fainter is used for words.
+- **Alpha borders.** Edges and rules are white at a low alpha (`kit::STROKE`,
+  `STROKE_HI`), so one reads the same on the ground, a tray or a picture. Raised
+  buttons, selects and dropdowns carry one.
+- **Cards.** What a page holds sits in cards on the ground (`kit::tray`, `kit::panel`):
+  grey a shade lighter at the top (`#272727` to `#232323`, around `SURFACE`, so a fade into `SURFACE` meets it), rounded 12 (`kit::ROUND`),
+  a 1 point edge, 10 points apart (`layout::GAP`), and a title line with the title in
+  14 point semibold and a quiet note or a small action (`kit::link`) on its right. The
+  centre of Studio, Live, Library and Settings is a card too, with what goes under the
+  picture (the mic chain, the sound routing) in a card of its own. A tray about one kind of capture puts that
+  kind's dot before its title. `kit::Head` draws one whose note follows the title or
+  that keeps room for its own buttons.
+- **Controls.** In trays: switches (`kit::switch`, a teal pill with a dark knob when
+  on), sliders (`kit::slider`, teal up to a white round handle), options side by side
+  in a well (`kit::choice`, `segments`), raised or ghost buttons (`kit::action`,
+  `btn`), chips of a value (`kit::tag`), level bars (`kit::meter`, teal); over a
+  picture, dark tags (`kit::label`); buttons along a line of their own
+  (`kit::trayline`). No wires: an order is a list, a routing a grid of dots.
+- **Teal is on.** Teal (`kit::LIT`, `#3fb8a5`) marks what is on, chosen or live. What
+  is open or chosen is framed (`kit::framed`): a lighter fill and a 1.5 point teal
+  outline round the whole cell; the top bar's open page and the shield on take Suite's
+  darker teal fill and edge (`kit::TEAL_ON`, `TEAL_EDGE`). A chosen row in a list is a
+  teal grey (`kit::ROW_ON`).
+- **Colour means something.** White (`kit::PRIMARY`) is only the one button that
+  matters most: Save the last, Open Studio, Play. Red is a recording or a stream in
+  progress and what went wrong, nothing else. Four quiet kind colours, only as small
+  dots: clip blue, recording green, screenshot yellow, stream pink (`kit::CLIP`,
+  `REC`, `SHOT`, `STREAM`, `kit::kind_colour`).
+- **One glow.** Only Home's first card glows (`kit::glow_panel`): teal rising from its
+  lower left into the grey, with big bold words on it. Nothing else lights a preview,
+  a picture or a chosen card; depth is the steps of grey and a menu's shadow.
+- **Smooth edges.** Cards are shaded from a small texture, other surfaces are flat
+  rounded rects, which epaint smooths and snaps to pixels like the outline on them. Outlines are never thinner than one
   screen pixel (`kit::outline`).
-- **One corner, 8 points.** Trays, rows, chips, buttons (the white Save clip one too),
+- **One corner, 8 points**, 12 for a card. Rows, chips, buttons (the white Save clip one too),
   keycaps, switches and their knobs, sliders and their handles, menus and tooltips
   (egui's own radii too, `kit::install`), pictures, thumbnails, the overlay and the
   switcher all round their corners by
   `kit::CORNER`. A shape smaller than 16 points across rounds to a pill or a circle.
   Square stay what stands for the screen or a picture's pixels: the window itself,
-  backdrops, the canvas, a region being picked and marks drawn on a screenshot.
+  backdrops, the ground, a region being picked and marks drawn on a screenshot.
 - **Signs are drawn.** A + or − on a button is two lines or one (`kit::sign`), on whole
   pixels in the exact middle, never a glyph, whose ink sits off the middle of its line.
 - **Masked edges.** A row or list that goes on past what is shown fades out at that

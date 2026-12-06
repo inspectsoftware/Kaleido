@@ -19,7 +19,7 @@
 //! overlay does not open (taking the keyboard would knock the game out of
 //! fullscreen) and says why. Borderless and windowed games are fine.
 use crate::{
-    kit::{self, BODY, CLIP, CORNER, FAINT, GROUND, INK, LIT, MUTED, NESTED, PRESSED, RAISED, REC, RED, SHOT, SMALL, STREAM, STROKE_HI, TEXT, f, install, mmss, sb},
+    kit::{self, BODY, CLIP, CORNER, FAINT, INK, LIT, MUTED, NESTED, PRESSED, RAISED, REC, RED, SHOT, SMALL, STREAM, STROKE_HI, TEXT, f, install, mmss, sb},
     raster,
     switcher::Choice,
     wall::ico as w_ico,
@@ -239,15 +239,8 @@ fn tray(p: &egui::Painter, r: Rect, mark: Color32, title: &str, note: &str, room
 
 fn head_switch(ui: &Ui, tray: Rect, salt: &str, on: bool) -> bool {
     let r = Rect::from_min_size(pos2(tray.right() - 14.0 - kit::SWITCH.x, tray.top() + 25.0 - kit::SWITCH.y / 2.0), kit::SWITCH);
-    switch_look(ui.painter(), r, on);
+    kit::switch_look(ui.painter(), r, on, false);
     hit(ui, r.expand(6.0), salt).clicked()
-}
-
-fn switch_look(p: &egui::Painter, r: Rect, on: bool) {
-    let k = r.height() / 2.0;
-    p.rect_filled(r, CORNER, if on { TEXT } else { NESTED });
-    let x = if on { r.right() - k } else { r.left() + k };
-    p.rect_filled(Rect::from_center_size(pos2(x, r.center().y), Vec2::splat(2.0 * (k - 3.0))), CORNER, if on { GROUND } else { FAINT });
 }
 
 fn row(ui: &Ui, r: Rect, salt: impl kit::Salt, glyph: &str, words: &str, keys: &str, enabled: bool, on: bool) -> bool {
@@ -463,7 +456,7 @@ fn quick(ui: &Ui, r: Rect, view: &View) -> Option<Pick> {
     if row(ui, mic, "mic", if view.mic { w_ico::MIC } else { w_ico::MUTED }, "Microphone", "", true, false) {
         pick = Some(Pick::Flip("audio.mic"));
     }
-    switch_look(p, Rect::from_min_size(pos2(mic.right() - 10.0 - kit::SWITCH.x, mic.center().y - kit::SWITCH.y / 2.0), kit::SWITCH), view.mic);
+    kit::switch_look(p, Rect::from_min_size(pos2(mic.right() - 10.0 - kit::SWITCH.x, mic.center().y - kit::SWITCH.y / 2.0), kit::SWITCH), view.mic, false);
     let running = view.recording.is_some() || view.kept.is_some();
     if row(ui, slot(r, HEAD + ROW), "mark", w_ico::FLAG, "Bookmark this moment", key(view, 6), running, false) {
         pick = Some(Pick::Hotkey(6));

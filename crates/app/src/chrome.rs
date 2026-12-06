@@ -1,9 +1,9 @@
-//! What every page sits in: the top cluster (the name, the five pages, the privacy
-//! shield, what Discord sees and the profile), and the quiet stats in the bottom corners.
+//! The top bar every page sits under: the mark, the page's name and a line about it,
+//! the five pages, the privacy shield, what Discord sees and the profile.
 use crate::{
     kit::{self, ico, *},
     settings,
-    state::{Action, Page, State},
+    state::{Action, FileKind, Page, State},
 };
 use eframe::egui::*;
 
@@ -35,122 +35,184 @@ enum Bit<'a> {
 
 fn bit_w(ui: &Ui, bit: Bit) -> f32 {
     match bit {
-        Bit::Icon(_) | Bit::Chevron => 14.0,
-        Bit::Words(s) | Bit::Quiet(s) => text_w(ui, s, f(BODY)),
+        Bit::Icon(_) | Bit::Chevron => 12.0,
+        Bit::Words(s) | Bit::Quiet(s) => text_w(ui, s, f(WORDS)),
     }
+}
+
+/// How a button along the top bar is drawn when it is not hovered.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Bare,
+    Raised,
+    On,
 }
 
 struct Button<'a> {
     bits: Vec<Bit<'a>>,
-    on: bool,
-    pad: (f32, f32),
-    gap: f32,
+    look: Look,
 }
 
 impl Button<'_> {
+    const PAD: f32 = 9.0;
+    const GAP: f32 = 6.0;
+
     fn width(&self, ui: &Ui) -> f32 {
-        let gaps = self.gap * self.bits.len().saturating_sub(1) as f32;
-        self.pad.0 + self.bits.iter().map(|b| bit_w(ui, *b)).sum::<f32>() + gaps + self.pad.1
+        2.0 * Self::PAD + self.bits.iter().map(|b| bit_w(ui, *b)).sum::<f32>() + Self::GAP * self.bits.len().saturating_sub(1) as f32
     }
 
     fn show(&self, ui: &Ui, r: Rect, salt: impl Salt) -> Response {
         let resp = hit(ui, r, salt);
         let p = ui.painter();
         let (hot, held) = (resp.hovered(), resp.is_pointer_button_down_on());
-        let on = self.on;
-        let (fill, fg) = (if on || held { NESTED } else if hot { RAISED } else { Color32::TRANSPARENT }, if on || hot { TEXT } else { MUTED });
-        p.rect_filled(r, kit::CORNER, fill);
-        let width = self.width(ui);
-        let mut x = if width > r.width() - 0.5 { r.left() + self.pad.0 } else { r.center().x - (width - self.pad.0 - self.pad.1) / 2.0 };
+        match self.look {
+            Look::On => {
+                p.rect_filled(r, kit::CORNER, TEAL_ON);
+                outline(p, r, 1.0, TEAL_EDGE);
+            }
+            Look::Raised => {
+                p.rect_filled(r, kit::CORNER, if held { PRESSED } else if hot { NESTED } else { RAISED });
+                outline(p, r, 1.0, STROKE_HI);
+            }
+            Look::Bare if held || hot => drop(p.rect_filled(r, kit::CORNER, if held { NESTED } else { RAISED })),
+            Look::Bare => {}
+        }
+        let fg = if self.look != Look::Bare || hot { TEXT } else { MUTED };
+        let mut x = r.left() + Self::PAD;
         let y = r.center().y;
         for bit in &self.bits {
             match *bit {
-                Bit::Icon(g) => {
-                    p.text(pos2(x + 7.0, y), Align2::CENTER_CENTER, g, icon(14.0), fg);
-                }
-                Bit::Chevron => {
-                    p.text(pos2(x + 7.0, y), Align2::CENTER_CENTER, ico::DOWN, icon(11.0), fg);
-                }
-                Bit::Words(s) => {
-                    p.text(pos2(x, y - 1.0), Align2::LEFT_CENTER, s, f(BODY), fg);
-                }
-                Bit::Quiet(s) => {
-                    p.text(pos2(x, y - 1.0), Align2::LEFT_CENTER, s, f(BODY), FAINT);
-                }
+                Bit::Icon(g) => drop(p.text(pos2(x + 6.0, y), Align2::CENTER_CENTER, g, icon(12.0), fg)),
+                Bit::Chevron => drop(p.text(pos2(x + 6.0, y), Align2::CENTER_CENTER, ico::DOWN, icon(9.0), FAINT)),
+                Bit::Words(s) => drop(p.text(pos2(x, y - 1.0), Align2::LEFT_CENTER, s, f(WORDS), fg)),
+                Bit::Quiet(s) => drop(p.text(pos2(x, y - 1.0), Align2::LEFT_CENTER, s, f(WORDS), FAINT)),
             }
-            x += bit_w(ui, *bit) + self.gap;
+            x += bit_w(ui, *bit) + Self::GAP;
         }
         resp
     }
 }
 
-fn top_button<'a>(bits: &[Bit<'a>], on: bool) -> Button<'a> {
-    Button { bits: bits.to_vec(), on, pad: (14.0, 14.0), gap: 7.0 }
+const WORDS: f32 = 12.5;
+
+fn glyph(page: Page) -> &'static str {
+    match page {
+        Page::Home => "\u{E80F}",
+        Page::Studio => "\u{E714}",
+        Page::Live => ico::ON_AIR,
+        Page::Library => "\u{E8F1}",
+        Page::Settings => "\u{E713}",
+    }
 }
 
-fn line(p: &Painter, r: Rect) {
-    p.rect_filled(r, kit::CORNER, SURFACE);
-    outline(p, r, 1.0, STROKE);
+/// One line about the page that is open, beside its name.
+fn summary(s: &State) -> String {
+    let count = |kind: FileKind| s.items.iter().filter(|item| item.kind == kind).count();
+    match s.page {
+        Page::Home => crate::home::now(s),
+        Page::Studio => "What is captured, how it sounds and what is kept".to_owned(),
+        Page::Live => "Streams, alerts and what Discord sees".to_owned(),
+        Page::Library => format!(
+            "{} files: {} clips, {} recordings, {} screenshots",
+            s.items.len(),
+            count(FileKind::Clip),
+            count(FileKind::Recording),
+            count(FileKind::Screenshot)
+        ),
+        Page::Settings => "How Kaleido records, sounds and starts".to_owned(),
+    }
 }
 
-/// The top cluster: on the left the logo and the name, in the middle the five
-/// pages, on the right the privacy shield and what Discord sees, then the profile.
+/// The top bar, one thin line over the cards: the mark, the page's name and a line
+/// about it on the left, the pages in the middle, and the privacy shield, what Discord
+/// sees and the profile on the right.
 pub fn top(ui: &Ui, window: Rect, s: &mut State) {
     let p = ui.painter().clone();
-    let (top, h) = (window.top() + 16.0, 40.0);
-    let y = top + h / 2.0;
+    let y = window.top() + crate::layout::BAR / 2.0;
+    let edge = crate::layout::MARGIN + 4.0;
 
-    let mark = Rect::from_min_size(pos2(window.left() + 24.0, top), vec2(1.0 + 6.0 + 28.0 + 9.0 + text_w(ui, "Kaleido", sb(14.0)) + 14.0 + 1.0, h));
-    line(&p, mark);
-    crate::wall::logo(ui, pos2(mark.left() + 21.0, y), 28.0);
-    p.text(pos2(mark.left() + 44.0, y - 1.0), Align2::LEFT_CENTER, "Kaleido", sb(14.0), TEXT);
+    let mark = Rect::from_center_size(pos2(window.left() + edge + 11.0, y), vec2(22.0, 22.0));
+    crate::wall::logo(ui, mark.center(), 20.0);
+    if hit(ui, mark, "mark").on_hover_text("Home").clicked() {
+        (s.page, s.open) = (Page::Home, None);
+    }
+    let title_x = mark.right() + 9.0;
+    let title_w = text_w(ui, s.page.name(), sb(15.0));
+    p.text(pos2(title_x, y - 1.0), Align2::LEFT_CENTER, s.page.name(), sb(15.0), TEXT);
+    let title_end = title_x + title_w + 16.0;
 
-    let names: Vec<[Bit; 1]> = Page::ALL.iter().map(|page| [Bit::Words(page.name())]).collect();
-    let buttons: Vec<Button> = names.iter().zip(Page::ALL).map(|(bits, page)| top_button(bits, page == s.page)).collect();
-    let widths: Vec<f32> = buttons.iter().map(|b| b.width(ui)).collect();
-    let pages = Rect::from_center_size(pos2(window.center().x, y), vec2(widths.iter().sum::<f32>() + 2.0 * (widths.len() - 1) as f32 + 10.0, h));
-    line(&p, pages);
-    let mut x = pages.left() + 5.0;
-    for ((button, w), page) in buttons.iter().zip(&widths).zip(Page::ALL) {
-        if button.show(ui, Rect::from_min_size(pos2(x, y - 15.0), vec2(*w, 30.0)), ("page", page)).clicked() {
+    let profile_name = elide(ui, s.active_profile.as_deref().unwrap_or("No profile"), f(WORDS), 160.0);
+    let profile = Button { bits: vec![Bit::Icon(ico::GAME), Bit::Words(&profile_name), Bit::Chevron], look: Look::Raised };
+    let shield_on = s.get("privacy.on") == 1;
+    let shield = Button { bits: vec![Bit::Icon(ico::LOCK), Bit::Words(if shield_on { "Shield on" } else { "Shield off" })], look: if shield_on { Look::On } else { Look::Bare } };
+    let sees = elide(ui, &discord_sees(s), f(WORDS), 220.0);
+    let discord = Button { bits: vec![Bit::Icon(ico::SHARE), Bit::Quiet("Discord sees"), Bit::Words(&sees)], look: Look::Bare };
+    let mut right = kit::Row(Rect::from_min_max(pos2(title_end, y - 13.0), pos2(window.right() - edge, y + 13.0)));
+    let profile_at = right.right(profile.width(ui));
+    right.right(2.0);
+    let discord_at = right.right(discord.width(ui));
+    let shield_at = right.right(shield.width(ui));
+    let right_start = shield_at.left() - 16.0;
+
+    let full: Vec<f32> = Page::ALL.iter().map(|page| 34.0 + text_w(ui, page.name(), sb(WORDS))).collect();
+    let labelled = full.iter().sum::<f32>() + 6.0 <= right_start - title_end;
+    let widths: Vec<f32> = if labelled { full } else { vec![30.0; Page::ALL.len()] };
+    let group_w = widths.iter().sum::<f32>() + 6.0;
+    let left = (window.center().x - group_w / 2.0).min(right_start - group_w).max(title_end);
+    let group = Rect::from_min_size(pos2(left, y - 15.0), vec2(group_w, 30.0));
+    p.rect_filled(group, kit::CORNER, WELL);
+    outline(&p, group, 1.0, STROKE);
+    let mut x = group.left() + 3.0;
+    for (page, w) in Page::ALL.into_iter().zip(&widths) {
+        let cell = Rect::from_min_size(pos2(x, group.top() + 3.0), vec2(*w, 24.0));
+        let resp = hit(ui, cell, ("page", page));
+        let on = s.page == page;
+        if on {
+            p.rect_filled(cell, kit::CORNER - 2.0, TEAL_ON);
+            outline(&p, cell, 1.0, TEAL_EDGE);
+        } else if resp.hovered() {
+            p.rect_filled(cell, kit::CORNER - 2.0, RAISED);
+        }
+        let ink = if on || resp.hovered() { TEXT } else { MUTED };
+        if labelled {
+            p.text(pos2(cell.left() + 10.0, cell.center().y), Align2::LEFT_CENTER, glyph(page), icon(12.0), ink);
+            p.text(pos2(cell.left() + 27.0, cell.center().y - 1.0), Align2::LEFT_CENTER, page.name(), sb(WORDS), ink);
+        } else {
+            p.text(cell.center(), Align2::CENTER_CENTER, glyph(page), icon(13.0), ink);
+        }
+        let resp = if labelled { resp } else { resp.on_hover_text(page.name()) };
+        if resp.clicked() {
             (s.page, s.open) = (page, None);
         }
-        x += w + 2.0;
+        x += w;
     }
 
-    let profile_name = s.active_profile.clone().unwrap_or_else(|| "None".into());
-    let profile_bits = [Bit::Icon(ico::GAME), Bit::Quiet("Profile"), Bit::Words(&profile_name), Bit::Chevron];
-    let profile = top_button(&profile_bits, false);
-    let profile_line = Rect::from_min_max(pos2(window.right() - 24.0 - profile.width(ui) - 10.0, top), pos2(window.right() - 24.0, top + h));
-    line(&p, profile_line);
-    let at = profile_line.shrink2(vec2(5.0, 5.0));
-    let resp = profile.show(ui, at, "profile").on_hover_text("The profile in use: what it records, how, and its hotkeys");
+    let room = group.left() - 20.0 - (title_x + title_w + 12.0);
+    if room > 40.0 {
+        let line = summary(s);
+        let shown = elide(ui, &line, f(WORDS), room);
+        let at = Rect::from_min_size(pos2(title_x + title_w + 12.0, y - 10.0), vec2(room, 20.0));
+        p.text(at.left_center() - vec2(0.0, 1.0), Align2::LEFT_CENTER, &shown, f(WORDS), FAINT);
+        if shown != line {
+            ui.interact(at, id("summary"), Sense::hover()).on_hover_text(line);
+        }
+    }
+
+    let resp = profile.show(ui, profile_at, "profile").on_hover_text("The profile in use: what it records, how, and its hotkeys");
     let mut items: Vec<(&str, &str)> = s.profiles.iter().map(|name| (name.as_str(), if Some(name) == s.active_profile.as_ref() { "In use" } else { "" })).collect();
     if !items.is_empty() {
         items.push(("-", ""));
     }
     items.push(("Edit profiles", ""));
-    if let Some(i) = kit::menu(ui, &resp, at, "Profile", &items) {
+    if let Some(i) = kit::menu(ui, &resp, profile_at, "Profile", &items) {
         match s.profiles.get(i) {
             Some(name) => s.actions.push(Action::LoadProfile(name.clone())),
             None => (s.page, s.tab, s.open) = (Page::Settings, settings::section_at("Profiles"), None),
         }
     }
-
-    let shield_on = s.get("privacy.on") == 1;
-    let shield_bits = [Bit::Icon(ico::LOCK), Bit::Words(if shield_on { "Shield on" } else { "Shield off" })];
-    let shield = top_button(&shield_bits, shield_on);
-    let sees = discord_sees(s);
-    let discord_bits = [Bit::Icon(ico::SHARE), Bit::Quiet("Discord sees"), Bit::Words(&sees)];
-    let discord = top_button(&discord_bits, false);
-    let (shield_w, discord_w) = (shield.width(ui), discord.width(ui));
-    let pair = Rect::from_min_max(pos2(profile_line.left() - 8.0 - shield_w - discord_w - 2.0 - 10.0, top), pos2(profile_line.left() - 8.0, top + h));
-    line(&p, pair);
-    let shield_at = Rect::from_min_size(pos2(pair.left() + 5.0, y - 15.0), vec2(shield_w, 30.0));
     if shield.show(ui, shield_at, "shield").on_hover_text("Privacy shield: while a protected app is in front, the picture holds its last safe frame").clicked() {
         s.set("privacy.on", 1 - s.get("privacy.on"));
     }
-    let discord_at = Rect::from_min_size(pos2(shield_at.right() + 2.0, y - 15.0), vec2(discord_w, 30.0));
     let switch = format!("{} + {} / {}", crate::hook::HOLDS[s.get("switch.hold").min(crate::hook::HOLDS.len() - 1)], keys_of(s, "key.switch.left"), keys_of(s, "key.switch.right"));
     if discord.show(ui, discord_at, "discord").on_hover_text(format!("Choose what the output window shows Discord, {switch}")).clicked() {
         s.actions.push(Action::ChooseShown);
@@ -181,7 +243,7 @@ pub(crate) fn ticks(r: Rect, filled: f32, pixels_per_point: f32) -> Vec<(Rect, C
         .map(|i| {
             let left = r.left() + i as f32 * (w + 2.0);
             let tick = Rect::from_x_y_ranges(snap(left)..=snap(left + w), snap(r.top())..=snap(r.bottom()));
-            (tick, NESTED.lerp_to_gamma(MUTED, (lit - i as f32).clamp(0.0, 1.0)))
+            (tick, NESTED.lerp_to_gamma(LIT, (lit - i as f32).clamp(0.0, 1.0)))
         })
         .collect()
 }
@@ -212,43 +274,6 @@ pub(crate) fn replay_ticks(ui: &Ui, r: Rect, salt: impl Salt, s: &mut State) {
 pub(crate) fn moment_back(along: f32, kept: u64, length: f32) -> std::time::Duration {
     let back = kept as f32 - along.clamp(0.0, 1.0) * length;
     std::time::Duration::from_secs(back.round().clamp(1.0, kept as f32) as u64)
-}
-
-/// The quiet numbers in the bottom corners: how capture is doing on the left, the
-/// PC and Kaleido on the right. Not on Home, which has its own.
-pub fn corners(ui: &Ui, window: Rect, s: &State) {
-    let p = ui.painter();
-    let percent = |load: Option<f32>| load.map_or_else(|| "–".to_owned(), |load| format!("{}%", load.round() as u32));
-    let left = [
-        ("fps", format!("{:.1}", s.snap.encoded_fps)),
-        ("dropped", s.snap.dropped.to_string()),
-        ("encode", format!("{:.1} ms", s.snap.encode_ms)),
-        ("kept", kit::mmss(s.kept() as u32)),
-    ];
-    let right = [
-        ("GPU", percent(s.load.1)),
-        ("CPU", percent(s.load.0)),
-        ("free", s.free.map_or_else(|| "–".to_owned(), |free| format!("{} GB", free >> 30))),
-        ("Kaleido", env!("CARGO_PKG_VERSION").to_owned()),
-    ];
-    let row_h = 18.0;
-    let top = window.bottom() - 22.0 - row_h * 4.0;
-    let label_w = |rows: &[(&str, String)]| rows.iter().map(|(label, _)| text_w(ui, label, f(SMALL))).fold(0.0, f32::max);
-    let x = window.left() + 28.0;
-    let value_x = x + label_w(&left) + 10.0;
-    for (i, (label, value)) in left.iter().enumerate() {
-        let y = top + row_h * (i as f32 + 0.5);
-        p.text(pos2(x, y), Align2::LEFT_CENTER, *label, f(SMALL), FAINT);
-        num(p, pos2(value_x, y), Align2::LEFT_CENTER, value, SMALL, MUTED);
-    }
-    let value_w = right.iter().map(|(_, value)| text_w(ui, value, din(SMALL))).fold(0.0, f32::max);
-    let right_x = window.right() - 28.0;
-    let label_x = right_x - value_w - 10.0 - label_w(&right);
-    for (i, (label, value)) in right.iter().enumerate() {
-        let y = top + row_h * (i as f32 + 0.5);
-        p.text(pos2(label_x, y), Align2::LEFT_CENTER, *label, f(SMALL), FAINT);
-        num(p, pos2(right_x, y), Align2::RIGHT_CENTER, value, SMALL, MUTED);
-    }
 }
 
 #[cfg(test)]
@@ -296,6 +321,6 @@ mod tests {
         let widths: Vec<f32> = third.iter().map(|(tick, _)| (tick.width() * 1.5).round()).collect();
         assert!(widths.iter().all(|w| (w - widths[0]).abs() <= 1.0), "equal segments on whole pixels: {widths:?}");
         assert!(third.windows(2).all(|pair| pair[0].0.right() < pair[1].0.left()), "apart");
-        assert_eq!(ticks(r, 1.0, 1.5).iter().map(|(_, colour)| *colour).collect::<Vec<_>>(), vec![MUTED; third.len()], "all lit when full");
+        assert_eq!(ticks(r, 1.0, 1.5).iter().map(|(_, colour)| *colour).collect::<Vec<_>>(), vec![LIT; third.len()], "all lit when full");
     }
 }

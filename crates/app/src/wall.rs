@@ -22,11 +22,11 @@ use std::{hash::Hash, sync::Arc};
 
 // ---------------------------------------------------------------- the look
 
-pub(crate) const CHIP: Color32 = Color32::from_rgb(28, 28, 30);
+pub(crate) const CHIP: Color32 = kit::RAISED;
 pub(crate) const TXT: Color32 = kit::TEXT;
 pub(crate) const DIM: Color32 = kit::DIM;
 pub(crate) const FNT: Color32 = kit::FAINT;
-/// On, live, chosen: white.
+/// On, live, chosen: teal.
 pub(crate) const LIT: Color32 = kit::LIT;
 /// A quieter mark: a light grey.
 pub(crate) const SOFT: Color32 = Color32::from_rgb(178, 178, 182);
@@ -122,10 +122,6 @@ pub(crate) fn elide(p: &Painter, s: &str, font: FontId, max_w: f32) -> String {
 }
 
 // ---------------------------------------------------------------- shapes
-
-pub(crate) fn glow(p: &Painter, r: Rect, c: Color32, blur: u8) {
-    p.add(Shadow { offset: [0, 0], blur, spread: 0, color: c }.as_shape(r, kit::CORNER));
-}
 
 pub(crate) fn edge(p: &Painter, r: Rect, c: Color32, w: f32) {
     kit::outline(p, r, w, c);
@@ -370,11 +366,11 @@ fn left(ui: &mut Ui, r: Rect, s: &mut State) {
     scenes_tray(ui, scenes, s, false);
     let layer_rows = s.scenes.get(s.active_scene).map_or(0, |scene| scene.layers.len()) + 1;
     let sound_h = 50.0 + 32.0 * tracks(s).len().min(4) as f32;
-    let room = r.bottom() - scenes.bottom() - 24.0 - sound_h;
+    let room = r.bottom() - scenes.bottom() - 2.0 * crate::layout::GAP - sound_h;
     let layers_h = (50.0 + 32.0 * layer_rows as f32).min(room).max(50.0 + 32.0 * 2.0);
-    let layers = Rect::from_min_size(pos2(r.left(), scenes.bottom() + 12.0), vec2(r.width(), layers_h));
+    let layers = Rect::from_min_size(pos2(r.left(), scenes.bottom() + crate::layout::GAP), vec2(r.width(), layers_h));
     layers_tray(ui, layers, s);
-    sound_tray(ui, Rect::from_min_max(pos2(r.left(), layers.bottom() + 12.0), r.max), s);
+    sound_tray(ui, Rect::from_min_max(pos2(r.left(), layers.bottom() + crate::layout::GAP), r.max), s);
 }
 
 /// The most scenes the tray shows at once; more scroll inside it.
@@ -683,12 +679,25 @@ fn sound_tray(ui: &Ui, r: Rect, s: &mut State) {
     }
 }
 
-fn centre(ui: &Ui, r: Rect, s: &mut State) {
+/// The centre column's parts: the viewer's card, holding the picture's area and the
+/// tool line under it, and the mic chain's card at the bottom.
+fn centre_parts(r: Rect, s: &State) -> (Rect, Rect, Rect, Rect) {
     let chain = Rect::from_min_max(pos2(r.left(), r.bottom() - chain_height(s)), r.max);
-    let tools = Rect::from_min_max(pos2(r.left(), chain.top() - 52.0), pos2(r.right(), chain.top() - 12.0));
+    let view = Rect::from_min_max(r.min, pos2(r.right(), chain.top() - crate::layout::GAP));
+    let tools = Rect::from_min_max(pos2(view.left() + 8.0, view.bottom() - 52.0), pos2(view.right() - 8.0, view.bottom() - 8.0));
+    let area = Rect::from_min_max(pos2(view.left() + PAD_X, view.top() + 40.0), pos2(view.right() - PAD_X, tools.top() - 6.0));
+    (view, area, tools, chain)
+}
+
+const PAD_X: f32 = 14.0;
+
+fn centre(ui: &Ui, r: Rect, s: &mut State) {
+    let (view, area, tools, chain) = centre_parts(r, s);
     let p = ui.painter().clone();
+    kit::panel(&p, view);
     let scene = s.scenes.get(s.active_scene).map_or_else(|| "No".to_owned(), |scene| scene.name.clone());
-    let title = p.text(pos2(r.left() + 4.0, r.top() + 10.0), Align2::LEFT_CENTER, format!("{scene} scene"), sb(14.0), TXT);
+    let head_y = r.top() + 20.0;
+    let title = p.text(pos2(r.left() + PAD_X, head_y), Align2::LEFT_CENTER, format!("{scene} scene"), sb(14.0), TXT);
     let kept: Vec<&str> = [(s.snap.streaming.is_some(), "on the stream"), (s.snap.recording.is_some(), "in the recording"), (s.snap.replay.is_some(), "in instant replay")].into_iter().filter(|(yes, _)| *yes).map(|(_, words)| words).collect();
     let about = match kept.as_slice() {
         [] => "Not kept: nothing is recording".to_owned(),
@@ -698,9 +707,8 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
     let about = about[..1].to_uppercase() + &about[1..];
     let (w, h) = s.snap.output;
     let shape = if w > 0 { format!("{}, {w}×{h}, {} fps", s.snap.source.split(" · ").next().unwrap_or_default(), s.snap.fps) } else { String::new() };
-    let shape_r = p.text(pos2(r.right() - 4.0, r.top() + 10.0), Align2::RIGHT_CENTER, &shape, f(12.0), FNT);
-    p.text(pos2(title.right() + 12.0, r.top() + 10.0), Align2::LEFT_CENTER, elide(&p, &about, f(12.0), shape_r.left() - title.right() - 24.0), f(12.0), FNT);
-    let area = Rect::from_min_max(pos2(r.left(), r.top() + 32.0), pos2(r.right(), tools.top() - 12.0));
+    let shape_r = p.text(pos2(r.right() - PAD_X, head_y), Align2::RIGHT_CENTER, &shape, f(12.0), FNT);
+    p.text(pos2(title.right() + 12.0, head_y), Align2::LEFT_CENTER, elide(&p, &about, f(12.0), shape_r.left() - title.right() - 24.0), f(12.0), FNT);
     let pic = program(ui, area, s, true);
     if s.pick.is_none() {
         outlines(&p, pic, s);
@@ -713,9 +721,8 @@ fn centre(ui: &Ui, r: Rect, s: &mut State) {
 #[cfg_attr(not(test), allow(dead_code))]
 /// Where the program's picture is on the Studio page in a window this large.
 pub fn preview_rect(full: Rect, s: &State) -> Rect {
-    let r = crate::layout::body(full, Page::Studio).centre;
-    let chain_top = r.bottom() - chain_height(s);
-    picture_in(Rect::from_min_max(pos2(r.left(), r.top() + 32.0), pos2(r.right(), chain_top - 64.0)), s.preview.as_ref())
+    let (_, area, ..) = centre_parts(crate::layout::body(full).centre, s);
+    picture_in(area, s.preview.as_ref())
 }
 
 /// The picture as large as fits in `area`, in its middle.
@@ -845,8 +852,7 @@ fn line_button(ui: &Ui, r: Rect, salt: impl Hash + std::fmt::Debug, glyph: &str,
     let (mut x, y) = (r.left() + 14.0, r.center().y);
     if let Some(on) = switch {
         let k = Rect::from_min_size(pos2(x, y - 9.0), kit::SWITCH);
-        p.rect_filled(k, kit::CORNER, if on { TXT } else if resp.hovered() { kit::PRESSED } else { kit::NESTED });
-        p.rect_filled(Rect::from_center_size(pos2(if on { k.right() - 9.0 } else { k.left() + 9.0 }, y), Vec2::splat(12.0)), kit::CORNER, if on { kit::GROUND } else { FNT });
+        kit::switch_look(p, k, on, resp.hovered());
         x = k.right() + 7.0;
     }
     if !glyph.is_empty() {
@@ -1214,10 +1220,10 @@ fn step_controls(ui: &Ui, step: Step, lines: &[Rect], s: &mut State) {
 
 fn right(ui: &Ui, r: Rect, s: &mut State) {
     let replay = Rect::from_min_size(r.min, vec2(r.width(), 263.0));
-    let record = Rect::from_min_size(pos2(r.left(), replay.bottom() + 12.0), vec2(r.width(), 234.0));
+    let record = Rect::from_min_size(pos2(r.left(), replay.bottom() + crate::layout::GAP), vec2(r.width(), 234.0));
     replay_tray(ui, replay, s);
     record_tray(ui, record, s);
-    shot_tray(ui, Rect::from_min_max(pos2(r.left(), record.bottom() + 12.0), r.max), s);
+    shot_tray(ui, Rect::from_min_max(pos2(r.left(), record.bottom() + crate::layout::GAP), r.max), s);
 }
 
 /// A tray's "more" button at its top right, `from_right` points in.
@@ -1304,8 +1310,7 @@ fn replay_tray(ui: &Ui, r: Rect, s: &mut State) {
     p.rect_filled(sound, kit::CORNER, if resp.hovered() { kit::NESTED } else { kit::RAISED });
     let k = Rect::from_min_size(pos2(sound.left() + 12.0, sound.center().y - 9.0), kit::SWITCH);
     let lit = on(s, "replay.sound");
-    p.rect_filled(k, kit::CORNER, if lit { TXT } else { kit::PRESSED });
-    p.rect_filled(Rect::from_center_size(pos2(if lit { k.right() - 9.0 } else { k.left() + 9.0 }, k.center().y), Vec2::splat(12.0)), kit::CORNER, if lit { kit::GROUND } else { FNT });
+    kit::switch_look(&p, k, lit, false);
     p.text(pos2(k.right() + 7.0, sound.center().y - 1.0), Align2::LEFT_CENTER, "Sound", f(13.0), TXT);
     if resp.clicked() {
         flip(s, "replay.sound");
@@ -1628,7 +1633,7 @@ mod tests {
                 return kit::install(ui.ctx());
             }
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(window).scope_id(page));
-            show(ui, layout::body(window, Page::Studio), &mut shown.borrow_mut());
+            show(ui, layout::body(window), &mut shown.borrow_mut());
         });
         harness.run_steps(2);
         for (option, talk) in [(1usize, 1), (2, 2), (0, 0), (2, 2), (1, 1), (0, 0)] {

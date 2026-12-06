@@ -270,12 +270,13 @@ pub fn show(ui: &mut Ui, body: Body, s: &mut State) {
         }
     }
     filters(ui, body.left, s);
-    centre(ui, body.centre, s, &shown, item.as_ref());
+    kit::panel(ui.painter(), body.centre);
+    centre(ui, body.centre.shrink(14.0), s, &shown, item.as_ref());
     if !s.also.is_empty() {
         several(ui, body.right, s);
     } else if let Some(item) = &item {
         let share_h = share_height(item, s);
-        let gap = 12.0;
+        let gap = crate::layout::GAP;
         let details_r = Rect::from_min_max(body.right.min, pos2(body.right.right(), body.right.bottom() - share_h - gap));
         details(ui, details_r, s, item);
         share(ui, Rect::from_min_max(pos2(body.right.left(), details_r.bottom() + gap), body.right.max), s, item);
@@ -724,8 +725,7 @@ fn picture_view(ui: &Ui, view: Rect, s: &mut State, item: &Item) {
 }
 
 fn trayline(p: &Painter, r: Rect) {
-    p.rect_filled(r, kit::CORNER, SURFACE);
-    outline(p, r, 1.0, STROKE);
+    kit::trayline(p, r);
 }
 
 fn picture_transport(ui: &Ui, r: Rect, s: &mut State, item: &Item, held: &str) {
@@ -1022,10 +1022,10 @@ fn strip(ui: &mut Ui, r: Rect, s: &mut State, shown: &[usize]) {
         s.hover_scrub = None;
     }
     if offset > 0.5 {
-        fade(ui.painter(), r, GROUND, Align2::LEFT_CENTER, 24.0_f32.min(offset));
+        fade(ui.painter(), r, SURFACE, Align2::LEFT_CENTER, 24.0_f32.min(offset));
     }
     if most - offset > 0.5 {
-        fade(ui.painter(), r, GROUND, Align2::RIGHT_CENTER, 48.0_f32.min(most - offset));
+        fade(ui.painter(), r, SURFACE, Align2::RIGHT_CENTER, 48.0_f32.min(most - offset));
     }
 }
 
@@ -1592,7 +1592,7 @@ mod tests {
                 return kit::install(ui.ctx());
             }
             let ui = &mut ui.new_child(UiBuilder::new().max_rect(window));
-            show(ui, layout::body(window, Page::Library), &mut shown.borrow_mut());
+            show(ui, layout::body(window), &mut shown.borrow_mut());
         });
         let deleted = |state: &Rc<RefCell<State>>| state.borrow_mut().actions.drain(..).filter_map(|action| if let Action::Delete(path) = action { Some(path) } else { None }).collect::<Vec<_>>();
         harness.run_steps(2);
@@ -1632,7 +1632,7 @@ mod tests {
         let state = Rc::new(RefCell::new(made));
         let (shown, mut ready) = (state.clone(), false);
         let window = Rect::from_min_size(Pos2::ZERO, layout::DESIGN);
-        let body = layout::body(window, Page::Library);
+        let body = layout::body(window);
         let mut harness = egui_kittest::Harness::builder().with_size(layout::DESIGN).build_ui(move |ui| {
             if !std::mem::replace(&mut ready, true) {
                 return kit::install(ui.ctx());

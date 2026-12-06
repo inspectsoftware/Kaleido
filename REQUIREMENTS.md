@@ -109,9 +109,11 @@ wait until the engine is competitive.
       are along its top. Settings is a page of its own; the gear is gone. The control
       bar that was under every page, and the window it popped out into, are gone: the
       overlay does what they did, over the game (0.36). Going live is also on the Live
-      page. Home shows what is running with its controls, storage, what is new and the
-      newest captures round a blueprint of the pipeline whose parts open the pages.
-      Studio and Live are built to the redesign
+      page. Home shows what is running with its controls, storage, what Kaleido is
+      doing with Open Studio, the files of each kind, the newest captures and what is
+      new; never the live picture, which would show Kaleido's own window. Studio and
+      Live are built to the redesign. Every page is a bento grid of rounded cards in
+      Kaleido Suite's colours under one thin top bar, teal for what is on
 - [x] Start/stop recording
 - [x] Pause/resume recording: the paused stretch is left out and the file has no hole
 - [x] Instant Replay

@@ -1228,8 +1228,7 @@ pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
 
     let tab = s.tab;
     let sheet_r = body.centre;
-    p.rect_filled(sheet_r, kit::CORNER, kit::SURFACE);
-    kit::outline(&p, sheet_r, 1.0, kit::STROKE);
+    kit::panel(&p, sheet_r);
     let head = Rect::from_min_size(sheet_r.min, vec2(sheet_r.width(), 88.0));
     p.text(pos2(head.left() + 28.0, head.top() + 38.0), Align2::LEFT_CENTER, SECTIONS[tab].0, kit::sb(kit::HEADING), kit::TEXT);
     let about = match &s.active_profile {
@@ -1257,7 +1256,7 @@ pub fn show(ui: &mut Ui, body: crate::layout::Body, s: &mut State) {
     let profiles_h = 42.0 + s.profiles.len().clamp(1, PROFILE_ROWS) as f32 * 46.0 + 56.0;
     let profiles_r = Rect::from_min_size(body.right.min, vec2(body.right.width(), profiles_h));
     profiles_tray(ui, profiles_r, s);
-    hotkeys_tray(ui, Rect::from_min_max(pos2(body.right.left(), profiles_r.bottom() + 12.0), body.right.max), s);
+    hotkeys_tray(ui, Rect::from_min_max(pos2(body.right.left(), profiles_r.bottom() + crate::layout::GAP), body.right.max), s);
 }
 
 /// The most profiles the tray shows at once; more scroll inside it.

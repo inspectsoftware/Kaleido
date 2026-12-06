@@ -47,7 +47,7 @@ fn draw(root: &mut Ui, state: &mut State) {
     ui.set_clip_rect(full);
     kit::canvas(ui.painter(), full);
     state.t = ui.input(|i| i.time);
-    let body = layout::body(full, state.page);
+    let body = layout::body(full);
     match state.page {
         Page::Home => home::show(ui, body, state),
         Page::Studio => wall::show(ui, body, state),
@@ -56,9 +56,6 @@ fn draw(root: &mut Ui, state: &mut State) {
         Page::Settings => settings::show(ui, body, state),
     }
     chrome::top(ui, full, state);
-    if state.page != Page::Home {
-        chrome::corners(ui, full, state);
-    }
     annotate::show_modal(ui, full, state);
     updater::show_modal(ui, full, state);
 
@@ -1538,7 +1535,7 @@ mod shots {
     fn sign_centred<P>(painted: &overlay::Painted<P>, button: Rect, pixels_per_point: f32, what: &str) {
         let shown = (button * pixels_per_point).round();
         let luma = |x: usize, y: usize| painted.pixels[y * painted.width + x].to_array()[..3].iter().map(|c| *c as i32).sum::<i32>();
-        let ground = luma(shown.left() as usize + 3, shown.top() as usize + 3);
+        let ground = luma(shown.center().x as usize, shown.top() as usize + 3);
         let inside = shown.shrink(2.0);
         let mut ink = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for y in inside.top() as usize..inside.bottom() as usize {

@@ -1,19 +1,19 @@
-//! The Home page, variant F's: what is running now with the control each needs,
-//! storage and settings at a glance, Kaleido's pipeline drawn as an exploded
-//! blueprint whose parts open the other pages, what is new in this version and the
-//! newest captures.
+//! The Home page, a bento grid: what is running now with the control each needs and
+//! storage and settings at a glance on the left; in the middle a glowing card of what
+//! Kaleido is doing, a card for each kind of file and the newest captures; what is new
+//! on the right. Home never shows the live picture: it would be Kaleido's own window.
 use crate::{
     kit::{self, ico, *},
     layout::Body,
     state::{Action, FileKind, Page, State},
     wall::to_settings,
 };
-use eframe::egui::{epaint::TextShape, text::LayoutJob, *};
-use kaleido_engine::LayerKind;
+use eframe::egui::{text::LayoutJob, *};
 use std::sync::Arc;
 
 const FOOT: f32 = 246.0;
-const STACK: f32 = 12.0;
+const STACK: f32 = crate::layout::GAP;
+const TILE: f32 = 112.0;
 const PAD: f32 = 14.0;
 const RUNNING_ROW: f32 = 56.0;
 const PERF: f32 = 52.0;
@@ -40,10 +40,13 @@ pub fn show(ui: &mut Ui, body: Body, s: &mut State) {
     let [lead, foot] = stack(body.left);
     running(ui, lead, s);
     storage(ui, foot, s);
-    blueprint(ui, body.centre, s);
-    let [news, recent] = stack(body.right);
-    whats_new(ui, news, s);
-    recent_captures(ui, recent, s);
+    let hero_h = (body.centre.height() * 0.4).clamp(220.0, 330.0);
+    let hero_r = Rect::from_min_size(body.centre.min, vec2(body.centre.width(), hero_h));
+    hero(ui, hero_r, s);
+    let tiles_r = Rect::from_min_size(pos2(body.centre.left(), hero_r.bottom() + STACK), vec2(body.centre.width(), TILE));
+    tiles(ui, tiles_r, s);
+    recent_captures(ui, Rect::from_min_max(pos2(body.centre.left(), tiles_r.bottom() + STACK), body.centre.max), s);
+    whats_new(ui, body.right, s);
 }
 
 fn stack(column: Rect) -> [Rect; 2] {
@@ -135,7 +138,7 @@ fn scene_name(s: &State) -> String {
 }
 
 /// One sentence of what is happening now: what replay keeps, what is recorded, where it is live.
-fn now(s: &State) -> String {
+pub fn now(s: &State) -> String {
     let replay = match s.snap.replay {
         Some(_) => format!("Replay keeps the last {}.", clock(s.replay_length().as_secs())),
         None if s.get("replay.on") == 1 => "Replay is starting.".to_owned(),
@@ -156,15 +159,10 @@ fn now(s: &State) -> String {
 
 fn running(ui: &Ui, r: Rect, s: &mut State) {
     let p = ui.painter().clone();
-    p.rect_filled(r, kit::CORNER, SURFACE);
-    outline(&p, r, 1.0, STROKE);
+    kit::panel(&p, r);
     let inner = r.shrink(PAD);
-    p.text(pos2(inner.left(), inner.top() + 14.0), Align2::LEFT_CENTER, "Home", sb(HEADING), TEXT);
-    let said = wrapped(&p, &now(s), f(BODY), MUTED, inner.width(), 19.0, 4);
-    let said_at = pos2(inner.left(), inner.top() + 32.0);
-    let heading_y = said_at.y + said.size().y + 12.0 + 14.0 + 8.5;
-    p.galley(said_at, said, MUTED);
-    p.text(pos2(inner.left(), heading_y), Align2::LEFT_CENTER, "Running now", f(SMALL), FAINT);
+    let heading_y = inner.top() + 11.0;
+    p.text(pos2(inner.left() + 2.0, heading_y), Align2::LEFT_CENTER, "Running now", sb(14.0), TEXT);
     let mut row = Rect::from_min_size(pos2(r.left() + 6.0, heading_y + 12.5), vec2(r.width() - 12.0, RUNNING_ROW));
     let mut next = || {
         let this = row;
@@ -371,7 +369,7 @@ fn whats_new(ui: &Ui, r: Rect, s: &mut State) {
     let width = inner.width() - 16.0;
     let lines: Vec<Arc<Galley>> = NEW.iter().map(|(_, line, _)| wrapped(&p, line, f(SMALL), FAINT, width, 17.0, 2)).collect();
     let heights: Vec<f32> = lines.iter().map(|line| 12.0 + 19.0 + line.size().y).collect();
-    let gap = ((inner.height() - heights.iter().sum::<f32>()) / (NEW.len() - 1) as f32).max(0.0);
+    let gap = ((inner.height() - heights.iter().sum::<f32>()) / (NEW.len() - 1) as f32).clamp(0.0, 24.0);
     let mut top = inner.top();
     for (i, ((title, _, page), line)) in NEW.iter().zip(lines).enumerate() {
         let row = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), heights[i]));
@@ -386,8 +384,80 @@ fn whats_new(ui: &Ui, r: Rect, s: &mut State) {
     }
 }
 
+/// What Kaleido is doing, in a few big words on the one card that glows, with the
+/// time instant replay keeps large behind them.
+fn hero(ui: &Ui, r: Rect, s: &mut State) {
+    let p = ui.painter().with_clip_rect(r);
+    kit::glow_panel(&p, r);
+    let inner = r.shrink(26.0);
+    if s.snap.replay.is_some() {
+        let kept = clock(s.kept());
+        let size = (r.height() * 0.62).min(170.0);
+        num(&p, pos2(inner.right() + 6.0, r.bottom() + size * 0.12), Align2::RIGHT_BOTTOM, &kept, size, Color32::from_rgba_unmultiplied(0x3f, 0xb8, 0xa5, 46));
+    }
+    let on = s.snap.recording.is_some() || s.snap.streaming.is_some() || s.snap.replay.is_some();
+    p.circle_filled(pos2(inner.left() + 4.0, inner.top() + 8.0), 4.0, if on { LIT } else { FAINT });
+    let caption = format!("{} saves a clip", keys_of(s, "key.clip"));
+    p.text(pos2(inner.left() + 16.0, inner.top() + 8.0), Align2::LEFT_CENTER, caption, f(SMALL), MUTED);
+    let heading = match (s.snap.recording, s.snap.streaming, s.snap.replay) {
+        (Some(_), Some(_), _) => "Recording and live.".to_owned(),
+        (Some(_), None, _) => format!("Recording {}.", source_name(s)),
+        (None, Some(_), _) if s.snap.stream_live => format!("Live on {}.", and_list(&places(s))),
+        (None, Some(_), _) => "Going live.".to_owned(),
+        (None, None, Some(_)) => "Ready to clip.".to_owned(),
+        (None, None, None) if s.get("replay.on") == 1 => "Replay is starting.".to_owned(),
+        (None, None, None) => "Replay is off.".to_owned(),
+    };
+    let width = inner.width() * 0.62;
+    let heading = wrapped(&p, &heading, bold(32.0), TEXT, width, 36.0, 2);
+    let heading_at = pos2(inner.left(), inner.top() + 30.0);
+    let heading_h = heading.size().y;
+    p.galley(heading_at, heading, TEXT);
+    let title = if s.snap.source.is_empty() { "Nothing picked to capture".to_owned() } else { source_name(s) };
+    let (w, h) = s.snap.output;
+    let about = if w > 0 { format!("{title}, {w}×{h} at {} fps, scene {}", s.snap.fps, scene_name(s)) } else { title };
+    p.text(pos2(inner.left(), heading_at.y + heading_h + 16.0), Align2::LEFT_CENTER, elide(ui, &about, f(BODY), width), f(BODY), MUTED);
+
+    let go_w = btn_w(ui, "", "Open Studio", Fill::White);
+    let go = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 32.0), vec2(go_w, 32.0));
+    if btn(ui, go, "home-studio", "", "Open Studio", Fill::White).clicked() {
+        open(s, Page::Studio);
+    }
+    let record = if s.snap.recording.is_some() { "Stop recording" } else { "Record" };
+    let record_w = btn_w(ui, "", record, Fill::Raised);
+    let record_at = Rect::from_min_size(pos2(go.right() + 8.0, go.top()), vec2(record_w, 32.0));
+    if btn(ui, record_at, "home-record", "", record, Fill::Raised).clicked() {
+        s.actions.push(Action::Record);
+    }
+}
+
+/// A card for each kind of file: how many there are, large, and the room they take.
+fn tiles(ui: &Ui, r: Rect, s: &mut State) {
+    let kinds = [(FileKind::Clip, "Clips"), (FileKind::Recording, "Recordings"), (FileKind::Screenshot, "Screenshots")];
+    let w = (r.width() - STACK * (kinds.len() - 1) as f32) / kinds.len() as f32;
+    for (i, (kind, name)) in kinds.into_iter().enumerate() {
+        let tile = Rect::from_min_size(pos2(r.left() + i as f32 * (w + STACK), r.top()), vec2(w, r.height()));
+        let p = ui.painter().with_clip_rect(tile);
+        kit::panel(&p, tile);
+        let resp = hit(ui, tile, ("tile", i)).on_hover_text("Open the library");
+        if resp.hovered() {
+            p.rect_stroke(tile, kit::ROUND, Stroke::new(1.0, TEAL_EDGE), StrokeKind::Inside);
+        }
+        if resp.clicked() {
+            open(s, Page::Library);
+        }
+        let of_kind: Vec<&crate::state::Item> = s.items.iter().filter(|item| item.kind == kind).collect();
+        let inner = tile.shrink2(vec2(20.0, 18.0));
+        dot(&p, pos2(inner.left() + 3.5, inner.top() + 8.0), kind_colour(kind));
+        p.text(pos2(inner.left() + 14.0, inner.top() + 8.0), Align2::LEFT_CENTER, name, sb(SMALL), MUTED);
+        num(&p, pos2(inner.left() - 2.0, inner.bottom() + 4.0), Align2::LEFT_BOTTOM, &of_kind.len().to_string(), 44.0, TEXT);
+        let bytes = of_kind.iter().map(|item| item.bytes).sum();
+        p.text(pos2(inner.right(), inner.bottom() - 4.0), Align2::RIGHT_BOTTOM, size(bytes), f(SMALL), FAINT);
+    }
+}
+
 fn recent_captures(ui: &Ui, r: Rect, s: &mut State) {
-    let p = ui.painter().clone();
+    let p = ui.painter().with_clip_rect(r);
     let inner = tray(&p, r, TEXT, "Recent captures", "");
     if link(ui, pos2(r.right() - 8.0, r.top() + 25.0), "home-library", &format!("All {}", s.items.len())).clicked() {
         open(s, Page::Library);
@@ -396,26 +466,38 @@ fn recent_captures(ui: &Ui, r: Rect, s: &mut State) {
         p.text(inner.center(), Align2::CENTER_CENTER, "Nothing saved yet", f(BODY), FAINT);
         return;
     }
-    let shown = 4;
-    let h = inner.height() / shown as f32;
-    let newest: Vec<crate::state::Item> = s.items.iter().take(shown).cloned().collect();
+    const GUTTER: f32 = 10.0;
+    const WORDS: f32 = 44.0;
+    let inner = inner.shrink2(vec2(8.0, 2.0));
+    let across = ((inner.width() + GUTTER) / (190.0 + GUTTER)).floor().clamp(1.0, 6.0) as usize;
+    let card_w = (inner.width() - GUTTER * (across - 1) as f32) / across as f32;
+    let thumb_h = (card_w * 9.0 / 16.0).min(inner.height() - WORDS);
+    if thumb_h < 48.0 {
+        return;
+    }
+    let card_h = thumb_h + WORDS;
+    let down = ((inner.height() + GUTTER) / (card_h + GUTTER)).floor().max(1.0) as usize;
+    let newest: Vec<crate::state::Item> = s.items.iter().take(across * down).cloned().collect();
     for (i, item) in newest.into_iter().enumerate() {
-        let row = Rect::from_min_size(pos2(inner.left(), inner.top() + h * i as f32), vec2(inner.width(), h)).shrink2(vec2(0.0, 0.5));
-        if hover_row(ui, row, ("recent", i)).on_hover_text("Open in the library").clicked() {
+        let card = Rect::from_min_size(inner.min + vec2((i % across) as f32 * (card_w + GUTTER), (i / across) as f32 * (card_h + GUTTER)), vec2(card_w, card_h));
+        let resp = hit(ui, card, ("recent", i)).on_hover_text("Open in the library");
+        if resp.clicked() {
             open(s, Page::Library);
             s.pick(&item.path, false);
         }
-        let thumb = Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 18.0), vec2(64.0, 36.0));
+        let thumb = Rect::from_min_size(card.min, vec2(card_w, thumb_h));
         p.rect_filled(thumb, kit::CORNER, Color32::BLACK);
         match s.thumbnail(&item.path) {
             Some(texture) => drop(picture(ui, thumb, &texture)),
-            None => drop(p.text(thumb.center(), Align2::CENTER_CENTER, if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO }, icon(16.0), FAINT)),
+            None => drop(p.text(thumb.center(), Align2::CENTER_CENTER, if item.kind == FileKind::Screenshot { ico::CAMERA } else { ico::VIDEO }, icon(18.0), FAINT)),
         }
-        let x = thumb.right() + 10.0;
-        let (top_y, low_y) = (row.center().y - 9.0, row.center().y + 9.0);
-        let age = p.text(pos2(row.right() - 8.0, top_y), Align2::RIGHT_CENTER, crate::library::ago(item.modified), f(SMALL), FAINT);
-        p.text(pos2(x, top_y), Align2::LEFT_CENTER, elide(ui, &item.title(), f(BODY), age.left() - x - 8.0), f(BODY), TEXT);
-        dot(&p, pos2(x + 3.5, low_y), kind_colour(item.kind));
+        if resp.hovered() {
+            outline(&p, thumb, 1.5, LIT);
+        }
+        let (top_y, low_y) = (thumb.bottom() + 14.0, thumb.bottom() + 33.0);
+        let age = p.text(pos2(card.right() - 2.0, top_y), Align2::RIGHT_CENTER, crate::library::ago(item.modified), f(SMALL), FAINT);
+        p.text(pos2(card.left() + 2.0, top_y), Align2::LEFT_CENTER, elide(ui, &item.title(), f(BODY), age.left() - card.left() - 10.0), f(BODY), TEXT);
+        dot(&p, pos2(card.left() + 5.5, low_y), kind_colour(item.kind));
         let kind = match item.kind {
             FileKind::Clip => "Clip",
             FileKind::Recording => "Recording",
@@ -423,392 +505,6 @@ fn recent_captures(ui: &Ui, r: Rect, s: &mut State) {
         };
         let length = s.details.get(&item.path).and_then(|detail| detail.info.as_ref()).filter(|_| item.kind != FileKind::Screenshot).map(|info| clock(info.length.as_secs()));
         let line = [Some(kind.to_owned()), length, Some(size(item.bytes))].into_iter().flatten().collect::<Vec<_>>().join(", ");
-        p.text(pos2(x + 12.0, low_y), Align2::LEFT_CENTER, elide(ui, &line, f(SMALL), row.right() - 8.0 - x - 12.0), f(SMALL), FAINT);
-    }
-}
-
-const W: f32 = 300.0;
-const D: f32 = 200.0;
-const RISE: f32 = 110.0;
-const PLATES: usize = 5;
-const VIEW_CENTRE: Vec2 = vec2(360.0, 445.0);
-const VIEW_SIZE: Vec2 = vec2(720.0, 782.0);
-const INK_LINE: Color32 = Color32::from_rgb(230, 230, 232);
-const PLATE_PAGES: [Page; PLATES] = [Page::Library, Page::Settings, Page::Studio, Page::Live, Page::Studio];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Part {
-    Plate(usize),
-    Callout(usize),
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Ink {
-    Line,
-    Fine,
-    Fill,
-    Solid,
-    Dash,
-    Plate,
-}
-
-/// The blueprint's sheet: its viewBox, F's 720 by 782 from y 54, fitted into a rect.
-struct Sheet<'a> {
-    p: &'a Painter,
-    origin: Pos2,
-    k: f32,
-}
-
-impl Sheet<'_> {
-    fn view(&self, x: f32, y: f32) -> Pos2 {
-        self.origin + vec2(x, y) * self.k
-    }
-
-    fn unview(&self, at: Pos2) -> Pos2 {
-        ((at - self.origin) / self.k).to_pos2()
-    }
-
-    fn iso(&self, x: f32, y: f32, z: f32) -> Pos2 {
-        let at = iso_view(x, y, z);
-        self.view(at.x, at.y)
-    }
-
-    fn font(&self, size: f32) -> f32 {
-        (size * self.k).clamp(11.0, 15.0)
-    }
-
-    fn stroke(&self, width: f32, alpha: f32, hot: bool) -> Stroke {
-        let color = if hot { Color32::WHITE } else { INK_LINE.gamma_multiply(alpha) };
-        Stroke::new(width.max(1.0 / self.p.pixels_per_point()), color)
-    }
-
-    fn lead(&self, points: [Pos2; 2], hot: bool) {
-        self.p.line_segment(points, self.stroke(0.8, 0.6, hot));
-    }
-
-    fn shape(&self, points: Vec<Pos2>, closed: bool, ink: Ink, hot: bool) {
-        let fine = self.stroke(0.8, 0.72, hot);
-        match ink {
-            Ink::Plate => drop(self.p.add(Shape::convex_polygon(points, if hot { Color32::from_rgb(20, 20, 22) } else { GROUND }, self.stroke(1.0, 1.0, hot)))),
-            Ink::Fill => drop(self.p.add(Shape::convex_polygon(points, INK_LINE.gamma_multiply(0.16), fine))),
-            Ink::Solid => drop(self.p.add(Shape::convex_polygon(points, INK_LINE.gamma_multiply(if hot { 0.8 } else { 0.55 }), Stroke::NONE))),
-            Ink::Dash => {
-                let mut path = points;
-                if closed {
-                    path.push(path[0]);
-                }
-                self.p.extend(Shape::dashed_line(&path, self.stroke(1.0, 0.5, hot), 3.0 * self.k, 4.0 * self.k));
-            }
-            Ink::Line | Ink::Fine => {
-                let stroke = if ink == Ink::Line { self.stroke(1.0, 1.0, hot) } else { fine };
-                self.p.add(if closed { Shape::closed_line(points, stroke) } else { Shape::line(points, stroke) });
-            }
-        }
-    }
-}
-
-fn iso_view(x: f32, y: f32, z: f32) -> Pos2 {
-    pos2(345.0 + (x - y) * 0.866, 520.0 + (x + y) * 0.5 - z)
-}
-
-/// One plate of the drawing, at its height, lit while the pointer is on it.
-struct Plate<'a> {
-    sheet: &'a Sheet<'a>,
-    z: f32,
-    hot: bool,
-}
-
-impl Plate<'_> {
-    fn quad(&self, x: f32, y: f32, w: f32, d: f32, ink: Ink) {
-        let corners = [(x, y), (x + w, y), (x + w, y + d), (x, y + d)];
-        self.sheet.shape(corners.iter().map(|&(x, y)| self.sheet.iso(x, y, self.z)).collect(), true, ink, self.hot);
-    }
-
-    fn line(&self, points: &[(f32, f32)], ink: Ink) {
-        self.sheet.shape(points.iter().map(|&(x, y)| self.sheet.iso(x, y, self.z)).collect(), false, ink, self.hot);
-    }
-
-    fn disc(&self, cx: f32, cy: f32, r: f32) {
-        let around = (0..28).map(|i| i as f32 / 28.0 * std::f32::consts::TAU).map(|a| self.sheet.iso(cx + r * a.cos(), cy + r * a.sin(), self.z));
-        self.sheet.shape(around.collect(), true, Ink::Fine, self.hot);
-    }
-
-    fn base(&self) {
-        self.quad(0.0, 0.0, W, D, Ink::Plate);
-    }
-
-    fn turned(&self, text: &str, x: f32, y: f32, degrees: f32) {
-        let p = self.sheet.p;
-        let galley = p.layout_no_wrap(text.to_owned(), f(self.sheet.font(13.0)), MUTED);
-        let at = self.sheet.iso(x, y, self.z) - galley.rect.center_bottom().to_vec2();
-        p.add(TextShape::new(at, galley, MUTED).with_angle_and_anchor(degrees.to_radians(), Align2::CENTER_BOTTOM));
-    }
-}
-
-/// What the blueprint shows, from the window's state.
-struct Facts {
-    notes: [(String, String); PLATES],
-    capture: (u32, u32),
-    kept: f32,
-    places: usize,
-    live: bool,
-    files: bool,
-    scene: Option<kaleido_engine::Scene>,
-}
-
-fn facts(s: &State) -> Facts {
-    let places = places(s);
-    let files = plural(s.items.len(), "file", "files");
-    let stream = match s.snap.streaming {
-        Some(_) if s.snap.stream_live => format!("{files}, {} live", plural(places.len(), "place", "places")),
-        Some(_) => format!("{files}, connecting"),
-        None => format!("{files}, off air"),
-    };
-    let encoder = match s.snap.encoder.as_str() {
-        "" => "Idle".to_owned(),
-        name => format!("{}, {:.1} ms", crate::studio::encoder(name), s.snap.encode_ms),
-    };
-    let replay = match s.snap.replay {
-        Some((_, bytes)) => format!("{} kept, {} MB", clock(s.kept()), bytes >> 20),
-        None => "Off".to_owned(),
-    };
-    let scene = s.scenes.get(s.active_scene).cloned();
-    let transition = ["Cut", "Fade", "Slide", "Wipe"][s.get("scene.transition").min(3)];
-    let layers = scene.as_ref().map_or(0, |scene| scene.layers.len());
-    let (w, h) = s.snap.input;
-    let display = match source_name(s) {
-        name if name.is_empty() => ("Capture".to_owned(), "Not running".to_owned()),
-        name => (name, format!("{w}×{h}, {} fps", s.snap.fps)),
-    };
-    Facts {
-        notes: [
-            ("Files and stream".to_owned(), stream),
-            ("Encoder".to_owned(), encoder),
-            ("Replay buffer".to_owned(), replay),
-            (format!("Scene {}", scene_name(s)), format!("{}, {transition}", plural(layers, "layer", "layers"))),
-            display,
-        ],
-        capture: s.snap.input,
-        kept: s.kept() as f32 / s.replay_length().as_secs().max(1) as f32,
-        places: places.len().clamp(1, 4),
-        live: s.snap.stream_live,
-        files: !s.items.is_empty(),
-        scene,
-    }
-}
-
-fn draw_plate(plate: &Plate, i: usize, facts: &Facts) {
-    plate.base();
-    match i {
-        0 => {
-            plate.line(&[(W / 2.0, 10.0), (W / 2.0, D - 10.0)], Ink::Fine);
-            for (c, r) in (0..3).flat_map(|c| (0..2).map(move |r| (c, r))) {
-                let newest = c + r == 0 && facts.files;
-                plate.quad(18.0 + c as f32 * 40.0, 24.0 + r as f32 * 82.0, 32.0, 70.0, if newest { Ink::Fill } else { Ink::Fine });
-            }
-            for place in 0..facts.places {
-                plate.quad(168.0, 26.0 + place as f32 * 40.0, 114.0, 26.0, if facts.live { Ink::Fill } else { Ink::Fine });
-            }
-        }
-        1 => {
-            let (cx, cy) = (170.0, 92.0);
-            plate.quad(cx, cy, 80.0, 80.0, Ink::Line);
-            plate.quad(cx + 16.0, cy + 16.0, 48.0, 48.0, Ink::Fill);
-            for pin in 0..5 {
-                let t = 9.0 + pin as f32 * 15.5;
-                plate.line(&[(cx + t, cy), (cx + t, cy - 14.0)], Ink::Fine);
-                plate.line(&[(cx + t, cy + 80.0), (cx + t, cy + 94.0)], Ink::Fine);
-                plate.line(&[(cx, cy + t), (cx - 14.0, cy + t)], Ink::Fine);
-                plate.line(&[(cx + 80.0, cy + t), (cx + 94.0, cy + t)], Ink::Fine);
-            }
-            plate.line(&[(cx - 14.0, cy + 40.0), (60.0, cy + 40.0), (60.0, 180.0)], Ink::Fine);
-            plate.line(&[(cx + 40.0, cy + 94.0), (cx + 40.0, 192.0)], Ink::Fine);
-            plate.line(&[(cx + 94.0, cy + 24.0), (290.0, cy + 24.0)], Ink::Fine);
-        }
-        2 => {
-            let bars = 30;
-            let filled = (bars as f32 * facts.kept).round() as usize;
-            for bar in 0..bars {
-                plate.quad(20.0 + bar as f32 * 8.7, 112.0, 5.0, 52.0, if bar < filled { Ink::Solid } else { Ink::Fine });
-            }
-            plate.line(&[(20.0, 180.0), (281.0, 180.0)], Ink::Fine);
-            plate.line(&[(20.0, 174.0), (20.0, 186.0)], Ink::Fine);
-            plate.line(&[(281.0, 174.0), (281.0, 186.0)], Ink::Fine);
-            plate.line(&[(281.0, 100.0), (281.0, 172.0)], Ink::Line);
-        }
-        3 => {
-            let (fx, fy, fw, fd) = (16.0, 16.0, 268.0, 168.0);
-            plate.quad(fx, fy, fw, fd, Ink::Line);
-            for layer in facts.scene.iter().flat_map(|scene| &scene.layers) {
-                let [x, y, w, h] = layer.rect;
-                let whole = x <= 0.001 && y <= 0.001 && w >= 0.999 && h >= 0.999;
-                if layer.kind == LayerKind::MainCapture && whole {
-                    continue;
-                }
-                let (x, y, w, d) = (fx + x * fw, fy + y * fd, w * fw, h * fd);
-                let ink = match (&layer.kind, layer.visible) {
-                    (_, false) => Ink::Dash,
-                    (LayerKind::MainCapture | LayerKind::Color(_), true) => Ink::Fine,
-                    _ => Ink::Fill,
-                };
-                plate.quad(x, y, w, d, ink);
-                if matches!(layer.kind, LayerKind::Text(_) | LayerKind::Web { .. }) && layer.visible {
-                    plate.line(&[(x + w * 0.15, y + d / 2.0), (x + w * 0.85, y + d / 2.0)], Ink::Fine);
-                }
-            }
-        }
-        _ => {
-            plate.quad(12.0, 12.0, 276.0, 176.0, Ink::Line);
-            plate.line(&[(12.0, 124.0), (64.0, 84.0), (112.0, 112.0), (160.0, 70.0), (218.0, 116.0), (256.0, 92.0), (288.0, 108.0)], Ink::Fine);
-            plate.line(&[(12.0, 140.0), (288.0, 140.0)], Ink::Fine);
-            plate.disc(186.0, 74.0, 15.0);
-            plate.line(&[(86.0, 150.0), (86.0, 172.0), (92.0, 166.0), (98.0, 176.0)], Ink::Line);
-            plate.line(&[(0.0, -18.0), (W, -18.0)], Ink::Fine);
-            plate.line(&[(0.0, -24.0), (0.0, -12.0)], Ink::Fine);
-            plate.line(&[(W, -24.0), (W, -12.0)], Ink::Fine);
-            plate.line(&[(-18.0, 0.0), (-18.0, D)], Ink::Fine);
-            plate.line(&[(-24.0, 0.0), (-12.0, 0.0)], Ink::Fine);
-            plate.line(&[(-24.0, D), (-12.0, D)], Ink::Fine);
-            let (w, h) = facts.capture;
-            let side = |n: u32| if n == 0 { "–".to_owned() } else { n.to_string() };
-            plate.turned(&side(w), W / 2.0, -26.0, 30.0);
-            plate.turned(&side(h), -26.0, D / 2.0, -30.0);
-        }
-    }
-}
-
-/// A lettered callout: where its leader starts, where its circle sits, and the page it opens.
-struct Callout {
-    letter: &'static str,
-    label: &'static str,
-    page: Page,
-    from: Pos2,
-    circle: Pos2,
-}
-
-fn callouts() -> [Callout; 4] {
-    let side = |letter, label, page, from: Pos2| Callout { letter, label, page, from, circle: pos2(640.0, from.y) };
-    let below = |letter, label, page, from: Pos2, y| Callout { letter, label, page, from, circle: pos2(from.x, y) };
-    [
-        side("A", "Studio", Page::Studio, iso_view(W, 40.0, RISE * 4.0)),
-        below("B", "Live", Page::Live, iso_view(225.0, 140.0, 0.0), 800.0),
-        below("C", "Library", Page::Library, iso_view(75.0, 140.0, 0.0), 788.0),
-        side("D", "Settings", Page::Settings, iso_view(W, 40.0, RISE)),
-    ]
-}
-
-/// Kaleido's pipeline as an exploded isometric line drawing on the canvas: the display,
-/// the scene, the replay buffer, the encoder, and the files and stream, each plate
-/// labelled with what it is doing now. A plate or a lettered callout opens its page.
-fn blueprint(ui: &Ui, r: Rect, s: &mut State) {
-    let k = (r.width() / VIEW_SIZE.x).min(r.height() / VIEW_SIZE.y);
-    let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-    let sheet = Sheet { p: &p, origin: r.center() - VIEW_CENTRE * k, k };
-    let facts = facts(s);
-    let calls = callouts();
-    let font = f(sheet.font(13.0));
-    let label_rect = |call: &Callout| {
-        let size = p.layout_no_wrap(call.label.to_owned(), font.clone(), TEXT).size();
-        let circle = Rect::from_center_size(sheet.view(call.circle.x, call.circle.y), Vec2::splat(22.0 * k));
-        circle.union(Rect::from_min_size(sheet.view(call.circle.x + 16.0, call.circle.y) - vec2(0.0, size.y / 2.0), size))
-    };
-
-    let resp = ui.interact(r, ui.scope_id().with(("home", "blueprint")), Sense::click());
-    let hot = resp.hover_pos().and_then(|at| {
-        let callout = calls.iter().position(|call| label_rect(call).expand(3.0).contains(at)).map(Part::Callout);
-        callout.or_else(|| {
-            let v = sheet.unview(at);
-            (0..PLATES).rev().find(|&i| {
-                let (across, along) = ((v.x - 345.0) / 0.866, (v.y - 520.0 + RISE * i as f32) / 0.5);
-                let (x, y) = ((across + along) / 2.0, (along - across) / 2.0);
-                (0.0..=W).contains(&x) && (0.0..=D).contains(&y)
-            })
-            .map(Part::Plate)
-        })
-    });
-    if hot.is_some() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if resp.clicked() {
-        match hot {
-            Some(Part::Plate(i)) => open(s, PLATE_PAGES[i]),
-            Some(Part::Callout(i)) => open(s, calls[i].page),
-            None => {}
-        }
-    }
-
-    for i in 0..PLATES {
-        let z = RISE * i as f32;
-        draw_plate(&Plate { sheet: &sheet, z, hot: hot == Some(Part::Plate(i)) }, i, &facts);
-        if i + 1 < PLATES {
-            for (x, y) in [(0.0, 0.0), (W, 0.0), (W, D), (0.0, D)] {
-                sheet.shape(vec![sheet.iso(x, y, z), sheet.iso(x, y, z + RISE)], false, Ink::Dash, false);
-            }
-        }
-    }
-
-    for (i, (name, value)) in facts.notes.iter().enumerate() {
-        let corner = iso_view(0.0, D, RISE * i as f32);
-        sheet.lead([sheet.view(corner.x - 6.0, corner.y), sheet.view(22.0, corner.y)], false);
-        let room = (corner.x - 6.0 - 22.0) * k;
-        let at = sheet.view(22.0, corner.y);
-        p.text(at - vec2(0.0, 5.0 * k), Align2::LEFT_BOTTOM, elide(ui, name, font.clone(), room), font.clone(), TEXT);
-        p.text(at + vec2(0.0, 5.0 * k), Align2::LEFT_TOP, elide(ui, value, font.clone(), room), font.clone(), MUTED);
-    }
-
-    let letter_font = din(sheet.font(12.0));
-    for (i, call) in calls.iter().enumerate() {
-        let lit = hot == Some(Part::Callout(i));
-        let circle = sheet.view(call.circle.x, call.circle.y);
-        let leader_end = if call.circle.y == call.from.y { pos2(call.circle.x - 12.0, call.circle.y) } else { pos2(call.circle.x, call.circle.y - 10.0) };
-        sheet.lead([sheet.view(call.from.x, call.from.y), sheet.view(leader_end.x, leader_end.y)], lit);
-        p.rect(Rect::from_center_size(circle, Vec2::splat(20.0 * k)), 0.0, if lit { Color32::WHITE } else { GROUND }, sheet.stroke(1.0, 1.0, lit), StrokeKind::Middle);
-        p.text(circle, Align2::CENTER_CENTER, call.letter, letter_font.clone(), if lit { Color32::BLACK } else { TEXT });
-        p.text(sheet.view(call.circle.x + 16.0, call.circle.y), Align2::LEFT_CENTER, call.label, font.clone(), if lit { Color32::WHITE } else { TEXT });
-    }
-
-    p.text(sheet.view(698.0, 832.0), Align2::RIGHT_BOTTOM, format!("Kaleido {VERSION}, exploded view, not to scale"), font, MUTED);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::layout;
-    use std::{cell::RefCell, path::PathBuf, rc::Rc};
-
-    #[test]
-    fn the_blueprints_parts_open_their_pages() {
-        let state = Rc::new(RefCell::new(State::new(PathBuf::from("C:\\Clips"))));
-        let (shown, mut ready) = (state.clone(), false);
-        let window = Rect::from_min_size(Pos2::ZERO, layout::DESIGN);
-        let mut harness = egui_kittest::Harness::builder().with_size(layout::DESIGN).build_ui(move |ui| {
-            if !std::mem::replace(&mut ready, true) {
-                return kit::install(ui.ctx());
-            }
-            let ui = &mut ui.new_child(UiBuilder::new().max_rect(window));
-            show(ui, layout::body(window, Page::Home), &mut shown.borrow_mut());
-        });
-        let centre = layout::body(window, Page::Home).centre;
-        let k = (centre.width() / VIEW_SIZE.x).min(centre.height() / VIEW_SIZE.y);
-        let at = |view: Pos2| centre.center() + (view.to_vec2() - VIEW_CENTRE) * k;
-        let calls = callouts();
-        let cases = [
-            (at(calls[0].circle), Page::Studio),
-            (at(calls[1].circle), Page::Live),
-            (at(calls[2].circle), Page::Library),
-            (at(calls[3].circle), Page::Settings),
-            (at(iso_view(W / 2.0, D / 2.0, 0.0)), Page::Library),
-            (at(iso_view(W / 2.0, D / 2.0, RISE * 2.0)), Page::Studio),
-            (at(iso_view(W / 2.0, D / 2.0, RISE * 3.0)), Page::Live),
-        ];
-        harness.run_steps(2);
-        for (point, page) in cases {
-            state.borrow_mut().page = Page::Home;
-            harness.hover_at(point);
-            harness.drag_at(point);
-            harness.drop_at(point);
-            harness.run_steps(2);
-            assert_eq!(state.borrow().page, page, "a click at {point:?}");
-        }
+        p.text(pos2(card.left() + 14.0, low_y), Align2::LEFT_CENTER, elide(ui, &line, f(SMALL), card.width() - 16.0), f(SMALL), FAINT);
     }
 }

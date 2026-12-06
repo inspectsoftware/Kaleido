@@ -1,25 +1,22 @@
-//! Where things go in the main window: the top cluster along the top, a page's
-//! three columns under it, and the corner stats under the side columns.
-use crate::state::Page;
+//! Where things go in the main window: the top bar along the top and a page's three
+//! columns under it, each a column of cards in one bento grid.
 use eframe::egui::*;
 
 /// The window the layout is drawn for, in points. The window zooms it to fit
 /// (`zoom_for` in `main.rs`), one factor for every page.
 pub const DESIGN: Vec2 = vec2(1440.0, 900.0);
-/// From the window's edges to the trays.
-pub const MARGIN: f32 = 24.0;
-/// From the window's top to the columns: the top cluster is above.
-pub const TOP: f32 = 72.0;
-/// Between two columns.
-pub const GAP: f32 = 20.0;
+/// The top bar's height: the cards start under it.
+pub const BAR: f32 = 44.0;
+/// From the window's sides and bottom to the cards.
+pub const MARGIN: f32 = 10.0;
+/// Between two cards.
+pub const GAP: f32 = 10.0;
 /// The width of each side column.
 pub const SIDE: f32 = 300.0;
-/// Under the side columns, the corner stats.
-pub const UNDER: f32 = 124.0;
 
 /// A page's body: three columns, the left and right 300 points wide and the centre
-/// taking the rest, `GAP` apart. A page draws only inside them; every column runs
-/// from under the top cluster to its own bottom, which `body` sets per page.
+/// taking the rest, `GAP` apart, from under the top bar to the margin. A page draws
+/// only inside them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {
     pub left: Rect,
@@ -27,15 +24,12 @@ pub struct Body {
     pub right: Rect,
 }
 
-/// The body of `page` in a window of `window`. Home has no corner stats, so its
-/// side columns run down to the margin; the centre column always does.
-pub fn body(window: Rect, page: Page) -> Body {
-    let top = window.top() + TOP;
-    let side_bottom = window.bottom() - if page == Page::Home { MARGIN } else { UNDER };
-    let centre_bottom = window.bottom() - MARGIN;
-    let left = Rect::from_min_max(pos2(window.left() + MARGIN, top), pos2(window.left() + MARGIN + SIDE, side_bottom));
-    let right = Rect::from_min_max(pos2(window.right() - MARGIN - SIDE, top), pos2(window.right() - MARGIN, side_bottom));
-    let centre = Rect::from_min_max(pos2(left.right() + GAP, top), pos2(right.left() - GAP, centre_bottom));
+/// The body of every page in a window of `window`.
+pub fn body(window: Rect) -> Body {
+    let (top, bottom) = (window.top() + BAR, window.bottom() - MARGIN);
+    let left = Rect::from_min_max(pos2(window.left() + MARGIN, top), pos2(window.left() + MARGIN + SIDE, bottom));
+    let right = Rect::from_min_max(pos2(window.right() - MARGIN - SIDE, top), pos2(window.right() - MARGIN, bottom));
+    let centre = Rect::from_min_max(pos2(left.right() + GAP, top), pos2(right.left() - GAP, bottom));
     Body { left, centre, right }
 }
 
@@ -44,13 +38,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_columns_are_f_s() {
-        let window = Rect::from_min_size(Pos2::ZERO, DESIGN);
-        let studio = body(window, Page::Studio);
-        assert_eq!(studio.left, Rect::from_min_max(pos2(24.0, 72.0), pos2(324.0, 776.0)));
-        assert_eq!(studio.centre, Rect::from_min_max(pos2(344.0, 72.0), pos2(1096.0, 876.0)));
-        assert_eq!(studio.right.right(), 1416.0);
-        let home = body(window, Page::Home);
-        assert_eq!((home.left.bottom(), home.centre.bottom()), (876.0, 876.0));
+    fn the_columns_are_one_grid_with_even_gaps() {
+        let body = body(Rect::from_min_size(Pos2::ZERO, DESIGN));
+        assert_eq!(body.left, Rect::from_min_max(pos2(10.0, 44.0), pos2(310.0, 890.0)));
+        assert_eq!(body.centre, Rect::from_min_max(pos2(320.0, 44.0), pos2(1120.0, 890.0)));
+        assert_eq!(body.right, Rect::from_min_max(pos2(1130.0, 44.0), pos2(1430.0, 890.0)));
     }
 }
